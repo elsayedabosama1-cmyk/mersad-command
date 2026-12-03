@@ -2,6 +2,13 @@
 <html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0a1428">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="مرصد">
 <title>مرصد | مركز القيادة الإعلامية</title>
 <style>
 html, body { margin: 0; min-height: 100%; background: #0a1428; }
@@ -50,6 +57,7 @@ a{color:inherit}
 </style></head><body>
 <div class="mcc" id="app" dir="rtl">
 <header class="mcc-head"><div><div class="mcc-en">MERSAD MEDIA COMMAND CENTER</div><h1>مرصد | مركز القيادة الإعلامية</h1></div><span class="mcc-badge">المرحلة ١</span></header>
+<p class="mcc-snap" id="stale" hidden style="color:#d9a93a">أنت غير متصل أو تعذر جلب البيانات. الأرقام المعروضة قد تكون قديمة.</p>
 <p class="mcc-snap" id="snap">جاري تحميل البيانات...</p>
 <section class="mcc-hub" aria-label="خريطة المنصات"><svg viewBox="0 0 100 100" preserveAspectRatio="none" class="mcc-lines" id="lines" aria-hidden="true"></svg><div class="mcc-core"><b>مرصد</b><span>المركز</span></div><div id="nodes"></div></section>
 <div class="mcc-sides" id="sides"></div>
@@ -92,7 +100,7 @@ async function load(){
  const parts=[];
  if(fb)parts.push('الصفحات '+dayhm(fb.updated));
  if(ss)parts.push('الموقع '+dayhm(ss.at));
- $('snap').textContent=parts.length?('آخر تحديث للبيانات: '+parts.join('، ')):'تعذر تحميل البيانات. لا أرقام تظهر بدونها.';
+ $('stale').hidden=!!(fb&&ss)&&navigator.onLine;$('snap').textContent=parts.length?('آخر تحديث للبيانات: '+parts.join('، ')):'تعذر تحميل البيانات. لا أرقام تظهر بدونها.';
  const P=fb&&fb.pages||{};const rows=['mirsad','btw'].filter(k=>P[k]).map(k=>{const ps=P[k].posts||[];const now=fb.updated;return{name:P[k].name,last:ps.length?ps[0].at:null,h24:ps.filter(x=>now-x.at<864e5).length,posts:ps}});
  const tiles=$('tiles');tiles.textContent='';
  const T=[['المنصات',num(8),'مسجلة في المنظومة'],['بيانات حقيقية',num((fb?2:0)+(ss?1:0)),'مرصد، By the Way، الموقع'],['منشورات آخر ٢٤ ساعة',fb?num(rows.reduce((a,r)=>a+r.h24,0)):'—',fb?'صفحتان مربوطتان':'غير متاح'],['أخبار الموقع',ss?num(ss.published):'—',ss?('في الانتظار '+num(ss.queued)):'غير متاح'],['المتابعون','—','غير متاح بعد'],['الوصول والتفاعل','—','غير متاح بعد']];
@@ -117,4 +125,6 @@ async function load(){
  [[ss?'ok':'unk','مزامنة الموقع كل ٣٠ دقيقة',ss?('آخر تشغيل '+hm(ss.at)):'غير معروف'],[fb?'ok':'unk','مزامنة صفحات فيسبوك',fb?('آخر تشغيل '+hm(fb.updated)):'غير معروف'],[ss?'ok':'unk','مصادر الأخبار',ss?(num(ok)+' من '+num(ss.sources.length)+' تعمل'):'غير معروف'],['unk','تطبيق مرصد','غير معروف']].forEach(([c,t,v])=>{const l=el('li');l.appendChild(el('i',c));l.appendChild(document.createTextNode(t));l.appendChild(el('em',null,v));svc.appendChild(l)});
 }
 drawStatic();load();setInterval(load,300000);
+function _st(){$('stale').hidden=navigator.onLine}addEventListener('online',()=>{_st();load()});addEventListener('offline',_st);_st();
+if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
 </script></body></html>
