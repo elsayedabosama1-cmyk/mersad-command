@@ -1,0 +1,15 @@
+{
+  "name": "mersad-platform",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "MIRSAD PLATFORM backend: database, API and approval rules. No external dependencies; uses node:sqlite.",
+  "scripts": {
+    "migrate": "node db/migrate.js",
+    "test": "node --test tests/*.test.js",
+    "api": "node api/server.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  }
+}
