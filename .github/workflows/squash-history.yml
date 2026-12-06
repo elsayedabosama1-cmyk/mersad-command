@@ -1,0 +1,28 @@
+name: Squash history
+# التحديثات الدورية (enc.json كل ~5 دقائق) بتكبّر التاريخ بسرعة. الشغل ده بيحوّل التاريخ لـcommit واحد
+# لما يزيد عن الحد، من غير ما يغيّر أي ملف. الموقع بيفضل زي ما هو.
+on:
+  schedule:
+    - cron: '0 1 * * *'   # 03:00 بتوقيت القاهرة تقريبا
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: squash-history
+  cancel-in-progress: false
+jobs:
+  squash:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - name: Squash if history is long
+        run: |
+          n=$(git rev-list --count HEAD)
+          echo "commits: $n"
+          if [ "$n" -le 150 ]; then echo "short enough"; exit 0; fi
+          git config user.name "mersad-bot"
+          git config user.email "mersad-bot@users.noreply.github.com"
+          tree=$(git rev-parse HEAD^{tree})
+          new=$(git commit-tree "$tree" -m "Squash history ($n commits) [skip ci]")
+          git push --force-with-lease=main:"$(git rev-parse HEAD)" origin "$new:refs/heads/main"
