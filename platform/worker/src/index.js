@@ -5,6 +5,9 @@
 const enc = new TextEncoder();
 // حد Cloudflare Workers لتكرارات PBKDF2 هو 100000، وأي قيمة أعلى ترفض الطلب كله.
 const ITER = 100000;
+// جلسة طويلة للمالك على هاتفه: ستة أشهر، وتُجدَّد تلقائياً مع الاستخدام.
+const SESSION_DAYS = 180;
+const SESSION_MS = SESSION_DAYS * 24 * 3600 * 1000;
 
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), {
@@ -70,7 +73,14 @@ async function userFromRequest(env, request) {
     .bind(hash)
     .first();
   if (!row || !row.active) return null;
-  if (new Date(row.expires_at).getTime() < Date.now()) return null;
+  const expiresAt = new Date(row.expires_at).getTime();
+  if (expiresAt < Date.now()) return null;
+  // تجديد انزلاقي: ما دام يستخدم المنصة تبقى الجلسة ممتدة، فلا يعود إلى شاشة الدخول.
+  if (expiresAt - Date.now() < SESSION_MS / 2) {
+    const next = new Date(Date.now() + SESSION_MS).toISOString();
+    await env.DB.prepare('UPDATE sessions SET expires_at = ? WHERE token_hash = ?').bind(next, hash).run();
+    row.expires_at = next;
+  }
   return { user: row, tokenHash: hash };
 }
 
@@ -224,7 +234,7 @@ export default {
           return json({ error: 'invalid credentials' }, 401);
         }
         const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
-        const expires = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+        const expires = new Date(Date.now() + SESSION_MS).toISOString();
         await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)')
           .bind(await sha256hex(token), user.id, expires)
           .run();
@@ -238,6 +248,17 @@ export default {
       const me = auth.user;
 
       if (path === '/api/me' && method === 'GET') return json({ user: me });
+
+      if (path === '/api/me/password' && method === 'POST') {
+        const current = String(body.current || '');
+        const next = String(body.next || '');
+        const full = await env.DB.prepare('SELECT id, email, password_hash FROM users WHERE id = ?').bind(me.id).first();
+        if (!full || !(await verifyPassword(full.password_hash, current))) return json({ error: 'current password is wrong' }, 403);
+        if (next.length < 10) return json({ error: 'new password must be at least 10 characters' }, 400);
+        await env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(await hashPassword(next), me.id).run();
+        await audit(env, me.email, 'auth.password', 'users', me.id);
+        return json({ ok: true, sessions_kept: true });
+      }
 
       if (path === '/api/sessions' && method === 'DELETE') {
         await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(auth.tokenHash).run();
