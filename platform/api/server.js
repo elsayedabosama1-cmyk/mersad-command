@@ -20,6 +20,7 @@ import * as gp from '../lib/gaps.js';
 import * as fu from '../lib/followups.js';
 import * as iv from '../lib/investigations.js';
 import * as tw from '../lib/tower.js';
+import * as lc from '../lib/licensing.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -331,6 +332,13 @@ export function createServer({ db }) {
     ['POST', /^\/api\/cases\/(\d+)\/timeline$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: iv.addTimeline(db, c.user.id, Number(c.params[0]), c.body) })],
     ['GET', /^\/api\/cases\/(\d+)\/access-log$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: { log: iv.accessLog(db, c.user.id, Number(c.params[0])) } })],
     ['GET', /^\/api\/tower$/, {}, () => ({ status: 200, body: tw.tower(db) })],
+
+    // ترخيص المحتوى للخارج: طلب، قرار، واستخدام لا يمر بلا فحص.
+    ['GET', /^\/api\/licenses$/, {}, () => ({ status: 200, body: lc.summary(db) })],
+    ['GET', /^\/api\/licenses\/renewals$/, {}, (c) => ({ status: 200, body: { renewals: lc.renewals(db, Number(c.url.searchParams.get('days') || 30)) } })],
+    ['POST', /^\/api\/licenses$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: lc.createRequest(db, c.user.id, c.body) })],
+    ['POST', /^\/api\/licenses\/(\d+)\/decide$/, { role: ['owner'] }, (c) => ({ status: 200, body: lc.decide(db, c.user.id, Number(c.params[0]), c.body) })],
+    ['POST', /^\/api\/licenses\/(\d+)\/use$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: lc.recordUsage(db, c.user.id, Number(c.params[0]), c.body) })],
 
 
     // Best time predictor (real comment engagement by hour)
