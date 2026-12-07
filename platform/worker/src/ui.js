@@ -45,6 +45,13 @@ textarea{min-height:180px;resize:vertical;line-height:1.8}
 label{display:block;font-size:12.5px;color:var(--mut);margin:10px 0 5px}
 .err{color:var(--bad);font-size:13px;margin-top:8px}
 .empty{text-align:center;color:var(--mut);padding:22px 10px;font-size:13.5px}
+details.card>summary{cursor:pointer;font-weight:700;list-style:none;display:flex;justify-content:space-between;align-items:center;gap:8px}
+details.card>summary::-webkit-details-marker{display:none}
+details.card>summary::after{content:'+';color:var(--gold);font-size:19px;line-height:1}
+details.card[open]>summary::after{content:'\2013'}
+details.card[open]>summary{margin-bottom:9px;border-bottom:1px solid var(--ln);padding-bottom:8px}
+.it{border:1px solid var(--ln);border-radius:11px;padding:10px;margin:8px 0;background:var(--card2)}
+.it:first-of-type{margin-top:10px}
 .stat{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 10px}
 .stat div{background:var(--card);border:1px solid var(--ln);border-radius:12px;padding:10px 12px}
 .stat b{display:block;font-size:21px;color:var(--gold)}
@@ -69,7 +76,7 @@ border-radius:12px;padding:11px 14px;font-size:13.5px;opacity:0;transform:transl
 <div class="toast" id="toast"></div>
 <script>
 var K='mersad_token';
-var TA=[['assets','الأصول'],['agenda','النشر'],['content','المحتوى'],['radar','الرصد'],['claims','الادعاءات'],['ai','الذكاء الصناعي'],['numbers','الأرقام']];
+var TA=[['assets','الأصول'],['agenda','النشر'],['content','المحتوى'],['radar','الرصد'],['claims','الادعاءات'],['intel','المركز الاستخباراتي'],['numbers','الأرقام']];
 var TB=[['prices','الأسعار'],['videos','الفيديوهات'],['rights','الحقوق'],['tasks','المهام والسجل'],['settings','الإعدادات']];
 var A='٠١٢٣٤٥٦٧٨٩';
 function ar(n){return String(n==null?'':n).replace(/[0-9]/g,function(d){return A[+d]})}
@@ -472,6 +479,115 @@ function settings(){
 }
 
 /* ---------- التوجيه ---------- */
+function intel(){
+ setTab('intel');loading();
+ api('/api/intel').then(function(d){
+  var L=d.modules_summary||{total:d.modules.length,live:0,off:d.modules.length};
+  var s='<div class="card"><div class="sub">كل وحدة هنا سطحها حقيقي على بياناتك. اللي مش شغال مكتوب «غير مفعّل» والمطلوب لتشغيله بالضبط.</div>'+
+   '<div class="m" style="margin-top:8px"><span class="chip ok">'+ar(L.live)+' شغالة</span><span class="chip warn">'+ar(L.off)+' غير مفعّلة</span>'+
+   '<span class="chip">'+ar(d.stats.claims)+' ادعاء</span><span class="chip">'+ar(d.stats.sources)+' مصدر</span>'+
+   '<span class="chip">'+ar(d.stats.comments)+' تعليق</span></div>'+
+   '<div class="sub" style="margin-top:6px">آخر تحديث للبيانات: '+(d.generated_at?fmt(d.generated_at):'غير متاح')+'</div></div>';
+
+  s+='<details class="card" open><summary>رادار القصص ('+ar(d.stories.length)+')</summary>';
+  if(!d.stories.length)s+='<div class="empty">لا قصص في الرصد.</div>';
+  d.stories.forEach(function(x){
+   var act=x.kind==='intake'?'open-radar':'open-editor';
+   s+='<div class="it"><div style="font-weight:600">'+esc((x.title||'بلا عنوان').slice(0,120))+'</div>'+
+    '<div class="m" style="margin:5px 0">'+(x.platform?'<span class="chip">'+esc(x.platform)+'</span>':'')+
+    (x.publisher?'<span class="chip">'+esc(x.publisher)+'</span>':'')+
+    (x.claims?'<span class="chip warn">'+ar(x.claims)+' ادعاء</span>':'<span class="chip">لا ادعاءات</span>')+
+    (x.verification?'<span class="chip">'+esc(x.verification==='checking'?'التحقق: قيد الفحص':x.verification)+'</span>':'')+'</div>'+
+    '<div class="sub">ليه في الرصد: '+esc(x.why||'ورد من المصدر '+((x.source_name||x.publisher)||'غير معروف'))+'</div>'+
+    '<div class="sub">الوقت: '+((x.published_at)?fmt(x.published_at):'غير متاح')+'</div>'+
+    '<div class="btns"><button class="ghost" data-act="'+act+'" data-id="'+x.id+'">افتح المادة</button></div></div>';
+  });
+  s+='</details>';
+
+  s+='<details class="card" open><summary>استخبارات المصادر ('+ar(d.sources.length)+')</summary>'+
+   '<div class="sub">كل مصدر: اللي أنتجه فعلاً وآخر إنتاج وحالته. الإيقاف والحذف بيتنفّذوا على دورة الجمع القادمة.</div>';
+  d.sources.forEach(function(x){
+   s+='<div class="it"><div style="font-weight:600">'+esc(x.name)+'</div>'+
+    '<div class="m" style="margin:5px 0"><span class="chip '+(x.active?'ok':'bad')+'">'+(x.active?'شغال':'موقوف')+'</span>'+
+    '<span class="chip">'+ar(x.produced==null?0:x.produced)+' عنصر أنتجه</span>'+
+    '<span class="chip">'+(x.trust_score==null?'غير مُقيَّم':ar(x.trust_score)+'/100')+'</span></div>'+
+    '<div class="sub">آخر إنتاج: '+(x.last_at?fmt(x.last_at):'غير متاح')+'</div>'+
+    '<div class="btns"><button class="ghost" data-act="src-state" data-id="'+x.id+'" data-v="'+(x.active?0:1)+'">'+(x.active?'إيقاف':'تشغيل')+'</button>'+
+    '<button class="ghost" data-act="src-del" data-id="'+x.id+'">حذف</button></div></div>';
+  });
+  s+='<div class="it"><div style="font-weight:600">إضافة مصدر</div>'+
+   '<input id="sn" placeholder="اسم المصدر">'+
+   '<input id="su" placeholder="رابط RSS" dir="ltr" style="margin-top:6px">'+
+   '<div class="btns"><button class="act" data-act="src-add">أضف المصدر</button></div></div></details>';
+
+  s+='<details class="card"><summary>مدقق الادعاءات ('+ar(d.claims.total)+')</summary>';
+  if(!d.claims.items.length)s+='<div class="empty">لا ادعاءات مستخرجة بعد.</div>';
+  d.claims.items.forEach(function(c){
+   s+='<div class="it"><div style="font-weight:600">'+esc((c.title||('العنصر #'+c.item_id)).slice(0,110))+'</div>'+
+    '<div class="m" style="margin:5px 0"><span class="chip">'+ar(c.n)+' ادعاء</span>'+
+    '<span class="chip '+(c.ok?'ok':'warn')+'">'+ar(c.ok||0)+' محسوم</span>'+
+    '<span class="chip warn">'+ar((c.n||0)-(c.ok||0))+' لسه</span></div>'+
+    '<div class="btns"><button class="ghost" data-act="open-claims" data-id="'+c.item_id+'">افحص الادعاءات</button></div></div>';
+  });
+  s+='</details>';
+
+  s+='<details class="card"><summary>العقل التحريري ('+ar(d.editorial.length)+')</summary>'+
+   '<div class="sub">لكل قصة: المادة اللي عندك، حالة ادعاءاتها وحقوقها، والناقص للنشر.</div>';
+  if(!d.editorial.length)s+='<div class="empty">لا قصص مرتبطة بادعاءات بعد.</div>';
+  d.editorial.forEach(function(e){
+   s+='<div class="it"><div style="font-weight:600">'+esc((e.title||('العنصر #'+e.id)).slice(0,120))+'</div>'+
+    '<div class="sub" style="margin:4px 0">'+esc((e.body||'').slice(0,180))+'</div>'+
+    '<div class="m" style="margin:5px 0"><span class="chip">'+ar(e.claims)+' ادعاء</span>'+
+    '<span class="chip '+(e.rights_pending?'warn':'ok')+'">'+(e.rights_pending?ar(e.rights_pending)+' حق معلّق':'الحقوق مبرأة')+'</span>'+
+    '<span class="chip">'+esc(e.status||'draft')+'</span></div>'+
+    '<div class="sub" style="color:var(--warn)">الناقص للنشر: '+esc(e.missing)+'</div>'+
+    '<div class="btns"><button class="ghost" data-act="open-editor" data-id="'+e.id+'">افتح المحرر</button></div></div>';
+  });
+  s+='</details>';
+
+  s+='<details class="card"><summary>ذكاء التعليقات ('+ar(d.comments.total)+')</summary>'+
+   '<div class="sub">لكل صفحة: عدد التعليقات، مزاج الجمهور، وأكتر ساعة بيتفاعل فيها.</div>';
+  if(!d.comments.pages.length)s+='<div class="empty">لا تعليقات محفوظة بعد.</div>';
+  d.comments.pages.forEach(function(p){
+   s+='<div class="it"><div style="font-weight:600">'+esc(p.name)+'</div>'+
+    '<div class="m" style="margin:5px 0"><span class="chip">'+ar(p.n)+' تعليق</span>'+
+    '<span class="chip ok">'+ar(p.pos)+' إيجابي</span><span class="chip bad">'+ar(p.neg)+' سلبي</span><span class="chip">'+ar(p.neu)+' محايد</span>'+
+    '<span class="chip warn">'+(p.best_hour==null?'أفضل ساعة غير متاحة':('أفضل ساعة: '+ar(p.best_hour)+':٠٠'))+'</span></div>';
+   (p.top||[]).forEach(function(c){
+    s+='<div class="sub" style="border-top:1px solid var(--ln);padding-top:5px;margin-top:5px">«'+esc((c.message||'').slice(0,120))+'» · '+
+     (c.polarity==='positive'?'إيجابي':c.polarity==='negative'?'سلبي':'محايد')+' · '+ar(c.likes||0)+' تفاعل</div>';
+   });
+   s+='</div>';
+  });
+  s+='</details>';
+
+  s+='<details class="card"><summary>سجل الحقوق ('+ar(d.rights.length)+')</summary>';
+  if(!d.rights.length)s+='<div class="empty">لا مقاطع مسجلة.</div>';
+  d.rights.forEach(function(r){
+   s+='<div class="it"><div style="font-weight:600" dir="ltr">'+esc(r.ref)+'</div>'+
+    '<div class="m" style="margin:5px 0"><span class="chip '+(r.status==='cleared'?'ok':r.status==='denied'?'bad':'warn')+'">'+
+    (r.status==='cleared'?'مبرأ':r.status==='denied'?'ممنوع':'قيد المراجعة')+'</span>'+
+    (r.title?'<span class="chip">'+esc(r.title.slice(0,40))+'</span>':'<span class="chip">غير مرتبط بعنصر</span>')+'</div>'+
+    '<div class="sub">'+esc(r.note||'لا مستند ترخيص مسجل')+'</div></div>';
+  });
+  s+='<div class="btns"><button class="ghost" data-act="tab" data-id="rights">افتح سجل الحقوق</button></div></details>';
+
+  s+='<details class="card"><summary>الوحدات الخمس والثلاثون</summary>';
+  d.modules.forEach(function(m){
+   s+='<div class="it"><div style="font-weight:600">'+ar(m.n)+'. '+esc(m.ar)+'</div>'+
+    '<div class="m" style="margin:5px 0">'+(m.state==='live'
+      ?'<span class="chip ok">شغالة</span>'
+      :'<span class="chip warn">غير مفعّل</span>')+'</div>'+
+    (m.state==='live'
+      ?'<div class="btns"><button class="ghost" data-act="tab" data-id="'+m.surface.replace('#/','')+'">افتح</button></div>'
+      :'<div class="sub" style="color:var(--warn)">المطلوب لتشغيلها: '+esc(m.need)+'</div>')+'</div>';
+  });
+  s+='</details>';
+
+  q('#app').innerHTML=s;
+ }).catch(function(e){fail('المركز الاستخباراتي',e)});
+}
+
 function route(){
  var h=(location.hash||'#/assets').replace(/^#\/?/,'');var p=h.split('/');
  var t=p[0]||'assets';ST.tab=t;
@@ -481,7 +597,8 @@ function route(){
  if(t==='content')return p[1]?editorItem(p[1]):content();
  if(t==='radar')return p[1]?radarItem(p[1]):radar();
  if(t==='claims')return p[1]?claimsItem(p[1]):claims();
- if(t==='ai')return ai();
+ if(t==='intel')return intel();
+ if(t==='ai')return intel();
  if(t==='numbers')return numbers();
  if(t==='prices')return prices();
  if(t==='videos')return videos();
@@ -539,6 +656,9 @@ document.addEventListener('click',function(ev){
   api('/api/publish/cancel',{method:'POST',body:{id:+id}})
    .then(function(){toast('أُلغيت الجدولة');agenda()})
    .catch(function(e){b.disabled=false;toast('تعذّر الإلغاء: '+e.message,1)});return}
+ if(act==='src-state'){b.disabled=true;api('/api/sources/'+id+'/state',{method:'POST',body:{active:Number(v)}}).then(function(){toast('تم — يتنفّذ في دورة الجمع القادمة');intel()}).catch(function(e){b.disabled=false;toast(e.message,1)});return}
+ if(act==='src-del'){if(!confirm('حذف المصدر من القائمة؟'))return;b.disabled=true;api('/api/sources/'+id,{method:'DELETE'}).then(function(){toast('اتحذف — يتنفّذ في دورة الجمع القادمة');intel()}).catch(function(e){b.disabled=false;toast(e.message,1)});return}
+ if(act==='src-add'){b.disabled=true;api('/api/sources',{method:'POST',body:{name:(q('#sn')||{}).value,url:(q('#su')||{}).value}}).then(function(){toast('تمت الإضافة');intel()}).catch(function(e){b.disabled=false;toast(e.message,1)});return}
  if(act==='revoke-link'){b.disabled=true;
   api('/api/admin/login-links/'+id+'/revoke',{method:'POST',body:{}})
    .then(function(){toast('أُبطل الرابط');settings()})

@@ -123,6 +123,47 @@ async function userFromRequest(env, request) {
 
 const now = () => new Date().toISOString();
 
+// سجل الوحدات الخمس والثلاثين من توجيه المالك (٢:١٥ ص). كل وحدة: شغالة بسطح حقيقي،
+// أو «غير مفعّل» مع الشيء الواحد المطلوب لتشغيلها. لا عدّاد بلا سطح.
+const INTEL_MODULES = [
+  { n: 1, ar: 'لوحة مرصد', state: 'live', surface: '#/assets' },
+  { n: 2, ar: 'الاستخبارات الإعلامية', state: 'live', surface: '#/intel' },
+  { n: 3, ar: 'التنبيهات', state: 'off', need: 'قناة إشعار مربوطة بالعامل (بريد أو تيليجرام)؛ دلوقتي التنبيهات بتتجمّع في ملف خارجي بس.' },
+  { n: 4, ar: 'غرفة الأخبار', state: 'live', surface: '#/content' },
+  { n: 5, ar: 'المساعد الذكي', state: 'off', need: 'مفتاح Google AI Studio مربوط بالعامل (المفتاح موجود عندك، مش محمول على العامل).' },
+  { n: 6, ar: 'مركز الإبداع', state: 'off', need: 'حساب Canva أو CapCut، أو رفع ملفات جاهزة يدويًا.' },
+  { n: 7, ar: 'التواصل الاجتماعي', state: 'live', surface: '#/assets' },
+  { n: 8, ar: 'التحليلات', state: 'live', surface: '#/numbers' },
+  { n: 9, ar: 'مركز الحسابات', state: 'off', need: 'صلاحية نشر (Graph API) لكل صفحة؛ القراءة شغالة، النشر لأ.' },
+  { n: 10, ar: 'الأرشيف', state: 'live', surface: '#/content' },
+  { n: 11, ar: 'مركز الإجراءات', state: 'live', surface: '#/tasks' },
+  { n: 12, ar: 'تحليلات المنشورات', state: 'live', surface: '#/numbers' },
+  { n: 13, ar: 'إدارة الهوية', state: 'off', need: 'ملفات الهوية (شعار وألوان وخطوط) معتمدة منك.' },
+  { n: 14, ar: 'العلامة المائية الآلية', state: 'off', need: 'ffmpeg على سيرفر دائم؛ العامل مابيشغّلش ffmpeg.' },
+  { n: 15, ar: 'الأجندة التحريرية', state: 'off', need: 'موافقتك على جدول نشر ثابت (أيام وساعات لكل صفحة).' },
+  { n: 16, ar: 'رادار الترند', state: 'live', surface: '#/intel' },
+  { n: 17, ar: 'إدارة سير العمل', state: 'off', need: 'أدوار تانية (محرر ومراجع)؛ مفيش غير حساب المالك.' },
+  { n: 18, ar: 'مكتبة الوسائط', state: 'off', need: 'تخزين دائم للملفات (R2)؛ الملفات دلوقتي على جهاز واحد بس.' },
+  { n: 19, ar: 'إدارة المجتمع', state: 'live', surface: '#/intel' },
+  { n: 20, ar: 'مركز التقارير', state: 'off', need: 'تحديد التقارير المطلوبة ودوريتها منك.' },
+  { n: 21, ar: 'إدارة المهام', state: 'live', surface: '#/tasks' },
+  { n: 22, ar: 'مركز الموافقات', state: 'live', surface: '#/agenda' },
+  { n: 23, ar: 'جهات الاتصال', state: 'off', need: 'دفتر جهات؛ مفيش بيانات جهات محفوظة.' },
+  { n: 24, ar: 'قاعدة المعرفة', state: 'off', need: 'محتوى القاعدة منك (مصطلحات وسياسات تحريرية).' },
+  { n: 25, ar: 'مركز الأمان', state: 'off', need: 'سجل أمني للأحداث الحساسة؛ الموجود سجل تدقيق للتغييرات بس.' },
+  { n: 26, ar: 'التكاملات', state: 'off', need: 'مفاتيح كل خدمة عايز توصلها (بتتخزن في الخزنة، مش في الكود).' },
+  { n: 27, ar: 'مراقبة المنافسين', state: 'off', need: 'تحديد المنافسين ومصادرهم.' },
+  { n: 28, ar: 'إدارة SEO', state: 'off', need: 'بيانات الموقع والكلمات المفتاحية.' },
+  { n: 29, ar: 'طابور النشر', state: 'live', surface: '#/agenda' },
+  { n: 30, ar: 'مراقبة الأزمات', state: 'off', need: 'تعريف الأزمة والعتبات اللي تنبّه عليها.' },
+  { n: 31, ar: 'النسخ الاحتياطي', state: 'off', need: 'مساحة نسخ احتياطي معتمدة.' },
+  { n: 32, ar: 'صحة النظام', state: 'live', surface: '#/settings' },
+  { n: 33, ar: 'ملف القصة', state: 'off', need: 'تجميع القصص المتشابهة في قصة واحدة؛ جدول القصص موجود وفاضي.' },
+  { n: 34, ar: 'محرك العلامات المتعددة', state: 'off', need: 'تخصيص لكل علامة (مرصد، بتوقيت المحلة، By The Way).' },
+  { n: 35, ar: 'الاتفاقيات والسياسات', state: 'off', need: 'نصوص الاتفاقيات والسياسات اللي تعتمدها.' },
+];
+
+
 // ===== جداول الوحدات =====
 // D1 لا يدعم CREATE TRIGGER، والقواعد الحقيقية في الشيفرة. هذه الجداول تُنشأ عند أول
 // طلب في كل نسخة من العامل، فلا تحتاج خطوة نشر يدوية.
@@ -158,6 +199,12 @@ async function ensureModules(env) {
     `CREATE TABLE IF NOT EXISTS tasks (
        id INTEGER PRIMARY KEY, item_id INTEGER, kind TEXT, body TEXT NOT NULL, reason TEXT, assignee INTEGER,
        due_on TEXT, status TEXT NOT NULL DEFAULT 'open', response TEXT, created_at TEXT, closed_at TEXT)`,
+    `CREATE TABLE IF NOT EXISTS intel_comments (
+       id INTEGER PRIMARY KEY, page_key TEXT, message TEXT, likes INTEGER, replies INTEGER,
+       created_at TEXT, hour INTEGER, polarity TEXT, category TEXT)`,
+    `CREATE TABLE IF NOT EXISTS intel_stats (key TEXT PRIMARY KEY, payload TEXT, at TEXT)`,
+    `CREATE TABLE IF NOT EXISTS source_overrides (
+       id INTEGER PRIMARY KEY AUTOINCREMENT, op TEXT NOT NULL, source_id INTEGER, payload TEXT, at TEXT, applied_at TEXT)`,
   ];
   await env.DB.batch(t.map((x) => env.DB.prepare(x)));
   MODULES_READY = true;
@@ -1111,6 +1158,173 @@ export default {
         await env.DB.prepare('DELETE FROM destinations WHERE id = ?').bind(id).run();
         await audit(env, me.email, 'destination.delete', 'destinations', id, dest.key);
         return json({ ok: true, deleted: id });
+      }
+
+      // ===== المركز الاستخباراتي =====
+      // سطح لكل وحدة على البيانات الحقيقية: القصص، المصادر، الادعاءات، العقل التحريري،
+      // التعليقات، الحقوق، وباقي الوحدات بحالتها الصادقة.
+      if (path === '/api/intel' && method === 'GET') {
+        await ensureModules(env);
+        const one = async (sql, ...a) => await env.DB.prepare(sql).bind(...a).first();
+        const all = async (sql, ...a) => (await env.DB.prepare(sql).bind(...a).all()).results;
+        const stats = await one(`SELECT
+            (SELECT count(*) FROM content_items) AS items,
+            (SELECT count(*) FROM sources) AS sources,
+            (SELECT count(*) FROM sources WHERE active = 1) AS sources_on,
+            (SELECT count(*) FROM claims) AS claims,
+            (SELECT count(*) FROM intake) AS intake,
+            (SELECT count(*) FROM rights) AS rights,
+            (SELECT count(*) FROM intel_comments) AS comments,
+            (SELECT count(*) FROM tasks WHERE status = 'open') AS tasks`);
+        const stRow = await one("SELECT payload, at FROM intel_stats WHERE key = 'main'");
+        let extra = {};
+        try { extra = stRow && stRow.payload ? JSON.parse(stRow.payload) : {}; } catch (_) { extra = {}; }
+        const srcStats = {};
+        for (const s of (extra.source_stats || [])) srcStats[s.id] = s;
+
+        const sources = (await all('SELECT id,name,url,kind,trust_score,active FROM sources ORDER BY name')).map((s) => {
+          const e = srcStats[s.id] || {};
+          return { id: s.id, name: s.name, url: s.url, kind: s.kind, trust_score: s.trust_score, active: s.active,
+                   produced: e.produced == null ? null : e.produced, last_at: e.last_at || null };
+        });
+
+        const intakeRows = (await all(`SELECT i.id, i.item_id, i.platform, i.publisher, i.title, i.published_at, i.url, i.state,
+            (SELECT count(*) FROM claims c WHERE c.item_id = i.item_id) AS claims,
+            (SELECT count(*) FROM claim_evidence e JOIN claims c2 ON c2.id = e.claim_id WHERE c2.item_id = i.item_id) AS evidence,
+            (SELECT reason FROM tasks t WHERE t.item_id = i.item_id ORDER BY t.id LIMIT 1) AS why
+          FROM intake i ORDER BY i.id DESC LIMIT 50`)).map((x) => Object.assign({}, x, { kind: 'intake' }));
+        const feedRows = (await all(`SELECT c.id, c.title, c.source_name, c.source_url, c.created_at, c.verification,
+            (SELECT count(*) FROM claims cl WHERE cl.item_id = c.id) AS claims,
+            (SELECT reason FROM tasks t WHERE t.item_id = c.id ORDER BY t.id LIMIT 1) AS why
+          FROM content_items c WHERE c.story_ref LIKE 'snapshot:%' ORDER BY c.id DESC LIMIT 15`))
+          .map((x) => Object.assign({}, x, { kind: 'feed', publisher: x.source_name, published_at: x.created_at }));
+        const stories = intakeRows.concat(feedRows);
+
+        const editorial = await all(`SELECT c.id, c.title, c.status, c.source_name, substr(c.body,1,500) AS body,
+            (SELECT count(*) FROM claims cl WHERE cl.item_id = c.id) AS claims,
+            (SELECT count(*) FROM claims cl WHERE cl.item_id = c.id AND cl.status IN ('verified','supported')) AS ok_claims,
+            (SELECT count(*) FROM rights r WHERE r.item_id = c.id AND r.status <> 'cleared') AS rights_pending
+          FROM content_items c
+          WHERE c.id IN (SELECT item_id FROM claims WHERE item_id IS NOT NULL)
+             OR c.id IN (SELECT item_id FROM intake WHERE item_id IS NOT NULL)
+          ORDER BY c.id DESC LIMIT 12`);
+        for (const e of editorial) {
+          e.missing = e.rights_pending > 0
+            ? 'الحقوق: ' + e.rights_pending + ' مقطع لسه قيد المراجعة'
+            : (e.claims > e.ok_claims ? (e.claims - e.ok_claims) + ' ادعاء غير محسوم' : (e.claims ? 'الادعاءات محسومة' : 'لا ادعاءات مستخرجة'));
+        }
+
+        const claimStatus = await all('SELECT status, count(*) AS n FROM claims GROUP BY status');
+        const claimItems = await all(`SELECT c.item_id, (SELECT title FROM content_items ci WHERE ci.id = c.item_id) AS title,
+            count(*) AS n, sum(CASE WHEN c.status IN ('verified','supported') THEN 1 ELSE 0 END) AS ok
+          FROM claims c GROUP BY c.item_id ORDER BY c.item_id DESC`);
+
+        const pages = await all(`SELECT page_key, count(*) AS n,
+            sum(CASE WHEN polarity = 'positive' THEN 1 ELSE 0 END) AS pos,
+            sum(CASE WHEN polarity = 'negative' THEN 1 ELSE 0 END) AS neg,
+            sum(CASE WHEN polarity = 'neutral' THEN 1 ELSE 0 END) AS neu
+          FROM intel_comments GROUP BY page_key ORDER BY n DESC`);
+        const assets = await all('SELECT key, name FROM assets');
+        const nameOf = {};
+        for (const a of assets) nameOf[a.key] = a.name;
+        const hours = extra.page_hours || [];
+        for (const p of pages) {
+          p.name = nameOf[p.page_key] || p.page_key;
+          const h = hours.filter((x) => x.page === p.page_key)[0];
+          p.best_hour = h ? h.hour : null;
+          p.best_hour_n = h ? h.n : null;
+          p.top = await all('SELECT message, likes, polarity, created_at FROM intel_comments WHERE page_key = ? ORDER BY likes DESC, id DESC LIMIT 3', p.page_key);
+        }
+
+        const rightsRows = await all(`SELECT r.id, r.ref, r.item_id, r.holder, r.basis, r.status, r.note, r.updated_at,
+            (SELECT title FROM content_items ci WHERE ci.id = r.item_id) AS title FROM rights r ORDER BY r.id`);
+        const runs = await all('SELECT key, name, last_run_at, detail, count, status, note FROM modules ORDER BY id');
+        const live = INTEL_MODULES.filter((x) => x.state === 'live').length;
+        return json({
+          generated_at: extra.generated_at || (stRow ? stRow.at : null),
+          stats, sources, stories, editorial,
+          claims: { byStatus: claimStatus, items: claimItems, total: stats.claims },
+          comments: { pages, total: stats.comments },
+          rights: rightsRows,
+          runs,
+          modules: INTEL_MODULES,
+          modules_summary: { total: INTEL_MODULES.length, live, off: INTEL_MODULES.length - live },
+        });
+      }
+
+      // رفع لقطة المركز الاستخباراتي: التعليقات بحالتها، وإحصاءات المصادر وساعات التفاعل.
+      if (path === '/api/sync/intel' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureModules(env);
+        const comments = Array.isArray(body.comments) ? body.comments : [];
+        await env.DB.prepare('DELETE FROM intel_comments').run();
+        const stmts = comments.map((c) => env.DB.prepare(
+          'INSERT OR REPLACE INTO intel_comments (id,page_key,message,likes,replies,created_at,hour,polarity,category) VALUES (?,?,?,?,?,?,?,?,?)'
+        ).bind(Number(c.id), String(c.page_key || ''), String(c.message || '').slice(0, 600), Number(c.likes || 0), Number(c.replies || 0),
+          c.created_at == null ? null : String(c.created_at), c.hour == null ? null : Number(c.hour),
+          c.polarity == null ? null : String(c.polarity), c.category == null ? null : String(c.category)));
+        for (let i = 0; i < stmts.length; i += 60) await env.DB.batch(stmts.slice(i, i + 60));
+        const payload = JSON.stringify({ source_stats: body.source_stats || [], page_hours: body.page_hours || [], generated_at: body.generated_at || now() });
+        await env.DB.prepare("INSERT INTO intel_stats (key,payload,at) VALUES ('main',?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload, at=excluded.at")
+          .bind(payload, now()).run();
+        await audit(env, me.email, 'intel.sync', 'intel_comments', comments.length, 'sources ' + (body.source_stats || []).length);
+        return json({ ok: true, comments: comments.length, sources: (body.source_stats || []).length });
+      }
+
+      // المصادر: إضافة وإيقاف وحذف. التغيير يُسجَّل كأمر وينفَّذ على دورة الجمع القادمة.
+      if (path === '/api/sources' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureModules(env);
+        const name = String(body.name || '').trim();
+        const url = String(body.url || '').trim();
+        if (!name || !url) return json({ error: 'الاسم والرابط مطلوبان' }, 400);
+        if (!/^https?:\/\//i.test(url)) return json({ error: 'الرابط لازم يبدأ بـ http' }, 400);
+        const mx = await env.DB.prepare('SELECT coalesce(max(id),0) AS n FROM sources').first();
+        const id = Number(mx.n) + 1;
+        await env.DB.prepare('INSERT INTO sources (id,name,url,kind,trust_score,active,created_at) VALUES (?,?,?,?,?,1,?)')
+          .bind(id, name, url, String(body.kind || 'rss'), null, now()).run();
+        await env.DB.prepare("INSERT INTO source_overrides (op,source_id,payload,at) VALUES ('add',?,?,?)")
+          .bind(id, JSON.stringify({ name, url, kind: String(body.kind || 'rss') }), now()).run();
+        await audit(env, me.email, 'source.add', 'sources', id, name);
+        return json({ ok: true, id }, 201);
+      }
+      if ((m = path.match(/^\/api\/sources\/(\d+)\/state$/)) && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureModules(env);
+        const id = Number(m[1]);
+        const active = Number(body.active) ? 1 : 0;
+        const row = await env.DB.prepare('SELECT id, name FROM sources WHERE id = ?').bind(id).first();
+        if (!row) return json({ error: 'المصدر غير موجود' }, 404);
+        await env.DB.prepare('UPDATE sources SET active = ? WHERE id = ?').bind(active, id).run();
+        await env.DB.prepare("INSERT INTO source_overrides (op,source_id,payload,at) VALUES ('state',?,?,?)")
+          .bind(id, JSON.stringify({ active }), now()).run();
+        await audit(env, me.email, active ? 'source.resume' : 'source.pause', 'sources', id, row.name);
+        return json({ ok: true, id, active });
+      }
+      if ((m = path.match(/^\/api\/sources\/(\d+)$/)) && method === 'DELETE') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureModules(env);
+        const id = Number(m[1]);
+        const row = await env.DB.prepare('SELECT id, name FROM sources WHERE id = ?').bind(id).first();
+        if (!row) return json({ error: 'المصدر غير موجود' }, 404);
+        await env.DB.prepare('DELETE FROM sources WHERE id = ?').bind(id).run();
+        await env.DB.prepare("INSERT INTO source_overrides (op,source_id,payload,at) VALUES ('delete',?,?,?)")
+          .bind(id, JSON.stringify({}), now()).run();
+        await audit(env, me.email, 'source.delete', 'sources', id, row.name);
+        return json({ ok: true, deleted: id });
+      }
+      if (path === '/api/intel/source-overrides' && method === 'GET') {
+        await ensureModules(env);
+        const { results } = await env.DB.prepare(
+          'SELECT id, op, source_id, payload, at FROM source_overrides WHERE applied_at IS NULL ORDER BY id'
+        ).all();
+        return json({ overrides: results });
+      }
+      if (path === '/api/intel/source-overrides/ack' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(Number.isFinite) : [];
+        if (ids.length) await env.DB.prepare('UPDATE source_overrides SET applied_at = ? WHERE id IN (' + ids.join(',') + ')').bind(now()).run();
+        return json({ ok: true, acked: ids.length });
       }
 
       if ((m = path.match(/^\/api\/audit\/([a-z_]+)\/([^/]+)$/)) && method === 'GET') {

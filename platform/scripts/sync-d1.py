@@ -281,6 +281,85 @@ def load_snapshot(snap_dir, items, extra_known=None, min_id=0):
                    'snapshot_mode': meta.get('mode'), 'posts_skipped_already_known': skipped}
 
 
+
+def load_intel(db_path):
+    """لقطة المركز الاستخباراتي: التعليقات بمزاجها، إنتاج كل مصدر، وأفضل ساعة تفاعل.
+
+    لا رقم مخترع هنا: إنتاج المصدر يُحسب من عناصر المنصة الفعلية، وأفضل ساعة من
+    توقيتات التعليقات الحقيقية (بتوقيت القاهرة) مرجّحة بعدد التفاعلات.
+    """
+    db = sqlite3.connect(str(db_path))
+    db.row_factory = sqlite3.Row
+    rows = [dict(r) for r in db.execute(
+        'SELECT c.id, c.page_key, c.message, c.likes, c.replies, c.created_cairo, c.created_at, c.category, '
+        's.polarity FROM audience_comments c LEFT JOIN comment_sentiment s ON s.comment_id = c.id ORDER BY c.id')]
+    comments = []
+    for r in rows:
+        hour = None
+        try:
+            hour = int(str(r.get('created_cairo') or '')[11:13])
+        except Exception:
+            hour = None
+        comments.append({'id': r['id'], 'page_key': r['page_key'], 'message': (r['message'] or '')[:400],
+                         'likes': r['likes'], 'replies': r['replies'], 'created_at': r['created_at'],
+                         'hour': hour, 'polarity': r['polarity'], 'category': r['category']})
+    srcs = [dict(r) for r in db.execute('SELECT id, name FROM sources ORDER BY id')]
+    prod = {}
+    for r in db.execute('SELECT source_name, count(*) AS n, max(created_at) AS last FROM content_items '
+                        'WHERE source_name IS NOT NULL GROUP BY source_name'):
+        prod[(r['source_name'] or '').strip()] = (r['n'], r['last'])
+    source_stats = []
+    for s_ in srcs:
+        n, last = prod.get((s_['name'] or '').strip(), (0, None))
+        source_stats.append({'id': s_['id'], 'produced': n, 'last_at': last})
+    weights = {}
+    for c in comments:
+        if c['hour'] is None:
+            continue
+        k = (c['page_key'], c['hour'])
+        weights[k] = weights.get(k, 0) + 1 + int(c['likes'] or 0)
+    best = {}
+    for (page, h), w in weights.items():
+        if page not in best or w > best[page][1]:
+            best[page] = (h, w)
+    page_hours = [{'page': page, 'hour': h, 'n': weights[(page, h)]} for page, (h, w) in best.items()]
+    db.close()
+    return {'comments': comments, 'source_stats': source_stats, 'page_hours': page_hours,
+            'generated_at': datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')}
+
+
+def apply_overrides(worker, token, db_path):
+    """أوامر المالك على المصادر (إضافة/إيقاف/حذف) تُنفَّذ على القاعدة المحلية قبل الجمع."""
+    st, res = http_json(worker + '/api/intel/source-overrides', token=token)
+    if st != 200:
+        return {'ok': False, 'status': st}
+    ov = res.get('overrides') or []
+    if not ov:
+        return {'ok': True, 'applied': 0}
+    db = sqlite3.connect(str(db_path))
+    ids = []
+    for o in ov:
+        op, sid = o.get('op'), o.get('source_id')
+        try:
+            pl = json.loads(o.get('payload') or '{}')
+        except Exception:
+            pl = {}
+        if op == 'delete':
+            db.execute('DELETE FROM sources WHERE id = ?', (sid,))
+        elif op == 'state':
+            db.execute('UPDATE sources SET active = ? WHERE id = ?', (int(pl.get('active', 1)), sid))
+        elif op == 'add':
+            db.execute('INSERT OR REPLACE INTO sources (id,name,url,kind,trust_score,active,created_at) '
+                       'VALUES (?,?,?,?,NULL,1,?)',
+                       (sid, pl.get('name'), pl.get('url'), pl.get('kind', 'rss'),
+                        datetime.now(timezone.utc).isoformat(' ')))
+        ids.append(o['id'])
+    db.commit()
+    db.close()
+    http_json(worker + '/api/intel/source-overrides/ack', {'ids': ids}, token=token)
+    return {'ok': True, 'applied': len(ids)}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--db', default=str(DEFAULT_DB))
@@ -315,6 +394,10 @@ def main():
         if a.token_out:
             Path(a.token_out).write_text(token, encoding='utf-8')
             Path(a.token_out).chmod(0o600)
+
+    overrides = apply_overrides(a.worker, token, a.db) if token else {'ok': False, 'reason': 'no token'}
+    summary_overrides = overrides
+    sources, destinations, items = load_local(a.db)
 
     # حالة D1: أعلى معرّف موجود وروابط المحتوى المعروفة، حتى لا تتكرر عناصر اللقطات
     d1_max, d1_urls = 0, set()
@@ -390,6 +473,11 @@ def main():
         first = False
 
     summary['sync'] = {'chunks': len(results), 'statements': total_statements, 'last': results[-1]['response'] if results else None}
+
+    intel = load_intel(a.db)
+    st, res = http_json(a.worker + '/api/sync/intel', intel, token=token)
+    summary['intel'] = res if st == 200 else {'status': st, 'body': res}
+    summary['source_overrides'] = summary_overrides
 
     # وحدات المنصة (الرصد والادعاءات والمهام والحقوق) في طلب واحد.
     cmd = load_command(a.db)
