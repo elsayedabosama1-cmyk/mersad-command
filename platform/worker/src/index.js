@@ -191,6 +191,44 @@ async function fbAccounts(env, force) {
   }
 }
 
+// ---------- إنشاء منشور مباشر من الصفحة: نص / صور / فيديو ----------
+async function fbTarget(env, dest) {
+  const a = await safeFirst(env, 'SELECT url FROM assets WHERE key = ?', ASSET_LINK[dest.key] || '');
+  const pid = pageIdOf(a && a.url) || pageIdOf(dest.url);
+  if (!pid) return { error: 'الصفحة مالهاش معرّف في D1، فمش ممكن النشر عليها', status: 409 };
+  const acct = await fbAccounts(env);
+  if (!acct.ok) return { error: acct.reason || 'تعذّر قراءة صفحات فيسبوك', status: 503 };
+  const page = acct.pages.find((p) => p.id === pid) || null;
+  if (!page) return { error: 'الصفحة مش ظاهرة في /me/accounts بالرمز الحالي، فمش ممكن النشر عليها', status: 409 };
+  if (!page.can_post || !page.access_token) return { error: 'الرمز مالوش صلاحية CREATE_CONTENT على الصفحة دي', status: 409 };
+  return { page, pid };
+}
+
+async function composeItem(env, me, dest, kind, title, text) {
+  const r = await env.DB.prepare(
+    'INSERT INTO content_items (destination_id, kind, title, body, status, current_version, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)'
+  ).bind(dest.id, kind, title, text, 'draft', 1, me.id, now(), now()).run();
+  return r.meta.last_row_id;
+}
+
+// ضغطة النشر من المالك على منشوره هي الموافقة نفسها: بنسجّلها مع النشر.
+async function composeDone(env, me, dest, itemId, extId, fbUrl, via) {
+  await env.DB.prepare('INSERT INTO approvals (item_id, version, decision, reason, decided_by) VALUES (?,?,?,?,?)')
+    .bind(itemId, 1, 'approved', 'نشر مباشر من المالك (' + via + ')', me.id).run();
+  await env.DB.prepare('UPDATE content_items SET status = ?, updated_at = ? WHERE id = ?').bind('published', now(), itemId).run();
+  const r = await env.DB.prepare('INSERT INTO posts (item_id, destination_id, version, external_id, url, published_by) VALUES (?,?,?,?,?,?)')
+    .bind(itemId, dest.id, 1, String(extId), fbUrl, me.id).run();
+  await audit(env, me.email, 'content.compose_publish', 'content_items', itemId, dest.key + ' ' + via + ' ' + extId);
+  return r.meta.last_row_id;
+}
+
+async function composeFailed(env, me, dest, itemId, reason, via) {
+  await env.DB.prepare('UPDATE content_items SET status = ?, updated_at = ? WHERE id = ?').bind('rejected', now(), itemId).run();
+  await env.DB.prepare('INSERT INTO posts (item_id, destination_id, version, published_by, status) VALUES (?,?,?,?,?)')
+    .bind(itemId, dest.id, 1, me.id, 'failed').run();
+  await audit(env, me.email, 'content.compose_failed', 'content_items', itemId, via + ': ' + String(reason).slice(0, 180));
+}
+
 async function userFromRequest(env, request) {
   const header = request.headers.get('authorization') || '';
   const m = header.match(/^Bearer\s+([a-f0-9]{64})$/i);
@@ -433,7 +471,8 @@ export default {
       }
 
       let body = {};
-      if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(method)) {
+      const ctype = (request.headers.get('content-type') || '').toLowerCase();
+      if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(method) && (ctype === '' || ctype.indexOf('application/json') >= 0)) {
         body = await request.json().catch(() => ({}));
       }
 
@@ -1200,6 +1239,186 @@ export default {
           .run();
         await audit(env, me.email, `content.${decision}`, 'content_items', id, reason);
         return json({ ok: true });
+      }
+
+      // ===== مساعد الكتابة: عناوين / هاشتاجات / إعادة صياغة =====
+      if (path === '/api/ai/assist' && method === 'POST') {
+        const mode = String(body.mode || '');
+        const text = String(body.text || '').trim().slice(0, 4000);
+        const pageName = String(body.page || '').slice(0, 80);
+        const PROMPTS = {
+          titles: 'اقترح ٥ عناوين قصيرة (أقل من ٦٠ حرف) بالعربية المصرية لمنشور فيسبوك عن النص ده. اكتب كل عنوان في سطر لوحده من غير ترقيم ولا شرح.',
+          hashtags: 'اقترح ١٢ هاشتاج مناسب لمنشور فيسبوك عن النص ده، بالعربي والإنجليزي، كل هاشتاج في سطر لوحده من غير شرح.',
+          rewrite: 'أعد صياغة النص ده بالعربية المصرية الواضحة، بنفس المعنى والأرقام من غير أي إضافة أو اختراع، وارجع بالنص الجديد بس.',
+        };
+        if (!PROMPTS[mode]) return json({ ok: false, error: 'نوع الطلب غير معروف' }, 400);
+        if (!text) return json({ ok: false, error: 'اكتب النص الأول وبعدين اطلب المساعدة.' }, 400);
+        const key = env.ANTHROPIC_API_KEY || '';
+        if (!key) {
+          return json({
+            ok: false,
+            configured: false,
+            reason: 'مفيش مفتاح ذكاء اصطناعي مضبوط على الخادم (ANTHROPIC_API_KEY)، فالزرار ده مش هيشتغل لحد ما المفتاح يتضاف كسر على Cloudflare. المحرر والنشر شغالين عادي من غيره.',
+          });
+        }
+        try {
+          const r = await fetch('https://api.anthropic.com/v1/messages', {
+            method: 'POST',
+            headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+            body: JSON.stringify({
+              model: env.ANTHROPIC_MODEL || 'claude-sonnet-4-5',
+              max_tokens: 900,
+              messages: [{ role: 'user', content: (pageName ? ('الصفحة: ' + pageName + '\n') : '') + PROMPTS[mode] + '\n\nالنص:\n' + text }],
+            }),
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) return json({ ok: false, configured: true, reason: 'خدمة الذكاء الاصطناعي رفضت الطلب: ' + String((j.error && j.error.message) || r.status) });
+          const out = (j.content || []).map((x) => x.text || '').join('').trim();
+          await audit(env, me.email, 'ai.assist', 'platform', null, mode + ' chars ' + out.length);
+          if (mode === 'rewrite') return json({ ok: true, configured: true, text: out });
+          const items = out.split('\n').map((x) => x.replace(/^[-*\d.)\s]+/, '').trim()).filter(Boolean).slice(0, 12);
+          return json({ ok: true, configured: true, items });
+        } catch (e) {
+          return json({ ok: false, configured: true, reason: 'تعذّر الوصول لخدمة الذكاء الاصطناعي: ' + String((e && e.message) || e) });
+        }
+      }
+
+      // ===== إنشاء منشور من الصفحة: نص أو صور =====
+      if (path === '/api/compose/publish' && method === 'POST') {
+        if (!['owner', 'editor'].includes(me.role)) return json({ error: 'الدور ده مش مسموح له بالنشر' }, 403);
+        let form;
+        try { form = await request.formData(); } catch (e) { return json({ error: 'تعذّر قراءة الرفع: ' + String((e && e.message) || e) }, 400); }
+        const destKey = String(form.get('key') || '');
+        const text = String(form.get('text') || '').trim().slice(0, 6000);
+        const images = form.getAll('images').filter((f) => f && typeof f === 'object' && f.size > 0);
+        const dest = await env.DB.prepare('SELECT * FROM destinations WHERE key = ?').bind(destKey).first();
+        if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
+        if (dest.kind !== 'facebook_page') return json({ error: 'الإنشاء المباشر متاح لصفحات فيسبوك بس' }, 409);
+        if (!text && !images.length) return json({ error: 'اكتب نص أو ضيف صورة الأول' }, 400);
+        if (images.length > 10) return json({ error: 'فيسبوك بيقبل ١٠ صور كحد أقصى في المنشور الواحد' }, 400);
+        const totalBytes = images.reduce((n, f) => n + (f.size || 0), 0);
+        if (totalBytes > 40 * 1024 * 1024) return json({ error: 'مجموع الصور أكبر من ٤٠ ميجا. قلّل عدد الصور أو صغّرها.' }, 413);
+        const target = await fbTarget(env, dest);
+        if (target.error) return json({ error: target.error }, target.status || 409);
+        const page = target.page;
+        const pid = target.pid;
+        const title = (text.split('\n')[0] || 'صور من الصفحة').slice(0, 120);
+        const itemId = await composeItem(env, me, dest, 'post', title, text);
+        try {
+          let extId = null;
+          if (images.length) {
+            const mediaIds = [];
+            for (const f of images) {
+              const fd = new FormData();
+              fd.append('published', 'false');
+              fd.append('access_token', page.access_token);
+              fd.append('source', f, f.name || 'photo.jpg');
+              const pr = await fetch(FB_API + '/' + pid + '/photos', { method: 'POST', body: fd });
+              const pj = await pr.json().catch(() => ({}));
+              if (!pr.ok || pj.error || !pj.id) {
+                const why = String((pj.error && pj.error.message) || ('HTTP ' + pr.status));
+                await composeFailed(env, me, dest, itemId, why, 'photos');
+                return json({ error: 'فيسبوك رفض رفع الصورة: ' + why, itemId }, 502);
+              }
+              mediaIds.push(pj.id);
+            }
+            const fd2 = new FormData();
+            fd2.append('message', text);
+            fd2.append('attached_media', JSON.stringify(mediaIds.map((id) => ({ media_fbid: id }))));
+            fd2.append('access_token', page.access_token);
+            const fr = await fetch(FB_API + '/' + pid + '/feed', { method: 'POST', body: fd2 });
+            const fj = await fr.json().catch(() => ({}));
+            if (!fr.ok || fj.error || !fj.id) {
+              const why = String((fj.error && fj.error.message) || ('HTTP ' + fr.status));
+              await composeFailed(env, me, dest, itemId, why, 'feed+photos');
+              return json({ error: 'فيسبوك رفض المنشور: ' + why, itemId }, 502);
+            }
+            extId = fj.id;
+          } else {
+            const fr = await fetch(FB_API + '/' + pid + '/feed', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ message: text, access_token: page.access_token }),
+            });
+            const fj = await fr.json().catch(() => ({}));
+            if (!fr.ok || fj.error || !fj.id) {
+              const why = String((fj.error && fj.error.message) || ('HTTP ' + fr.status));
+              await composeFailed(env, me, dest, itemId, why, 'feed');
+              return json({ error: 'فيسبوك رفض المنشور: ' + why, itemId }, 502);
+            }
+            extId = fj.id;
+          }
+          const fbUrl = 'https://www.facebook.com/' + String(extId);
+          const postId = await composeDone(env, me, dest, itemId, extId, fbUrl, images.length ? 'photos' : 'text');
+          return json({ ok: true, postId, itemId, external: true, platform: 'facebook', url: fbUrl }, 201);
+        } catch (e) {
+          const why = String((e && e.message) || e);
+          await composeFailed(env, me, dest, itemId, why, 'exception');
+          return json({ error: 'تعذّر النشر: ' + why, itemId }, 502);
+        }
+      }
+
+      // ===== إنشاء منشور فيديو: الجسم نفسه هو ملف الفيديو، وبيتبعت لفيسبوك كتيار =====
+      if (path === '/api/compose/video' && method === 'POST') {
+        if (!['owner', 'editor'].includes(me.role)) return json({ error: 'الدور ده مش مسموح له بالنشر' }, 403);
+        const destKey = url.searchParams.get('key') || '';
+        const text = String(url.searchParams.get('text') || '').slice(0, 4000);
+        const fname = String(url.searchParams.get('name') || 'video.mp4').replace(/[\r\n"]/g, '');
+        const ftype = request.headers.get('content-type') || 'video/mp4';
+        const clen = Number(request.headers.get('content-length') || 0);
+        if (!clen) return json({ error: 'الطلب جاله بدون حجم معروف، جرّب ترفع الفيديو تاني.' }, 400);
+        if (clen > 95 * 1024 * 1024) return json({ error: 'الفيديو أكبر من ٩٥ ميجا. Cloudflare بيرفض أي طلب أكبر من ١٠٠ ميجا قبل ما يوصل للخادم، فالحد ده هو السقف.' }, 413);
+        const dest = await env.DB.prepare('SELECT * FROM destinations WHERE key = ?').bind(destKey).first();
+        if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
+        if (dest.kind !== 'facebook_page') return json({ error: 'الإنشاء المباشر متاح لصفحات فيسبوك بس' }, 409);
+        const target = await fbTarget(env, dest);
+        if (target.error) return json({ error: target.error }, target.status || 409);
+        const page = target.page;
+        const pid = target.pid;
+        const title = (text.split('\n')[0] || 'فيديو من الصفحة').slice(0, 120);
+        const itemId = await composeItem(env, me, dest, 'video', title, text);
+        const BOUND = '----mersad' + Math.random().toString(16).slice(2);
+        const enc = new TextEncoder();
+        const head = enc.encode(
+          '--' + BOUND + '\r\nContent-Disposition: form-data; name="access_token"\r\n\r\n' + page.access_token +
+          '\r\n--' + BOUND + '\r\nContent-Disposition: form-data; name="description"\r\n\r\n' + text +
+          '\r\n--' + BOUND + '\r\nContent-Disposition: form-data; name="source"; filename="' + fname + '"\r\nContent-Type: ' + ftype + '\r\n\r\n'
+        );
+        const tail = enc.encode('\r\n--' + BOUND + '--\r\n');
+        const total = head.byteLength + clen + tail.byteLength;
+        try {
+          const bodyStream = new ReadableStream({
+            async start(controller) {
+              controller.enqueue(head);
+              const reader = request.body.getReader();
+              for (;;) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                controller.enqueue(value);
+              }
+              controller.enqueue(tail);
+              controller.close();
+            },
+          });
+          const fr = await fetch(FB_API + '/' + pid + '/videos', {
+            method: 'POST',
+            headers: { 'content-type': 'multipart/form-data; boundary=' + BOUND, 'content-length': String(total) },
+            body: bodyStream,
+          });
+          const fj = await fr.json().catch(() => ({}));
+          if (!fr.ok || fj.error || !fj.id) {
+            const why = String((fj.error && fj.error.message) || ('HTTP ' + fr.status));
+            await composeFailed(env, me, dest, itemId, why, 'video');
+            return json({ error: 'فيسبوك رفض الفيديو: ' + why, itemId }, 502);
+          }
+          const fbUrl = 'https://www.facebook.com/' + String(fj.id);
+          const postId = await composeDone(env, me, dest, itemId, fj.id, fbUrl, 'video');
+          return json({ ok: true, postId, itemId, external: true, platform: 'facebook', url: fbUrl }, 201);
+        } catch (e) {
+          const why = String((e && e.message) || e);
+          await composeFailed(env, me, dest, itemId, why, 'video-exception');
+          return json({ error: 'تعذّر نشر الفيديو: ' + why, itemId }, 502);
+        }
       }
 
       if ((m = path.match(/^\/api\/items\/(\d+)\/publish$/)) && method === 'POST') {

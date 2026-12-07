@@ -219,6 +219,42 @@ function content(){
   q('#app').innerHTML=s;
  }).catch(function(e){fail('المحتوى',e)});
 }
+function composeView(key){
+ loading();
+ Promise.all([api('/api/fb/status'),api('/api/accounts/'+encodeURIComponent(key))]).then(function(res){
+  var fb=res[0]||{},acc=res[1]||{},a=acc.account||{};
+  var page=((fb.pages||[]).filter(function(x){return x.key===key})[0])||null;
+  var ok=!!(page&&page.connected);
+  var s='<button class="back" data-act="open-account" data-id="'+esc(key)+'">→ '+esc(a.name||key)+'</button>';
+  s+='<div class="card"><h3>إنشاء منشور — '+esc(a.name||key)+'</h3>'+
+   '<div class="sub" style="margin-top:4px">'+(ok?'الصفحة مربوطة والرمز عليه CREATE_CONTENT. اللي هتنشره هنا بيروح على الصفحة نفسها، وضغطة النشر هي موافقتك.':'الصفحة مش مربوطة: '+esc((page&&page.reason)||'السبب غير معروف')+' — تقدر تكتب وتشوف المعاينة، والنشر هيترفض بسببه.')+'</div>'+
+   '<label>النص</label><textarea id="cpText" rows="6" placeholder="اكتب المنشور..."></textarea>'+
+   '<label>صور (لحد ١٠ صور، مجموع ٤٠ ميجا)</label><input id="cpImg" type="file" accept="image/*" multiple>'+
+   '<label>فيديو (ملف واحد، لحد ٩٥ ميجا)</label><input id="cpVid" type="file" accept="video/*">'+
+   '<div class="btns"><button class="ghost" data-act="ai" data-v="titles">اقترح عناوين</button>'+
+   '<button class="ghost" data-act="ai" data-v="hashtags">اقترح هاشتاجات</button>'+
+   '<button class="ghost" data-act="ai" data-v="rewrite">أعد الصياغة</button></div>'+
+   '<div class="sub" id="cpAi" style="margin-top:6px"></div>'+
+   '<div class="btns"><button class="act" data-act="compose-publish" data-id="'+esc(key)+'">انشر على الصفحة</button></div>'+
+   '<div class="status" id="cpMsg"></div></div>';
+  s+='<div class="card"><h3>معاينة</h3><div id="cpPrev"></div></div>';
+  q('#app').innerHTML=s;
+  var t=q('#cpText'),im=q('#cpImg'),vi=q('#cpVid');
+  function drawPrev(){
+   var txt=t.value||'',imgs=im.files?[].slice.call(im.files):[],vid=vi.files&&vi.files[0];
+   var h='<div class="it" style="border:1px solid #1b2b4c;border-radius:10px;padding:10px">'+
+    '<div style="font-weight:600;margin-bottom:6px">'+esc(a.name||key)+'</div>'+
+    '<div style="white-space:pre-wrap">'+(txt?esc(txt):'<span class="sub">النص هيظهر هنا</span>')+'</div>';
+   if(imgs.length)h+='<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">'+imgs.map(function(f,i){return '<img data-prev="'+i+'" style="width:96px;height:96px;object-fit:cover;border-radius:8px">'}).join('')+'</div>';
+   if(vid)h+='<div class="sub" style="margin-top:8px">فيديو: '+esc(vid.name)+' · '+ar(Math.round(vid.size/1048576))+' ميجا</div>';
+   h+='</div>';
+   q('#cpPrev').innerHTML=h;
+   imgs.forEach(function(f,i){var el=q('[data-prev="'+i+'"]');if(el)el.src=URL.createObjectURL(f)});
+  }
+  t.oninput=drawPrev;im.onchange=drawPrev;vi.onchange=drawPrev;drawPrev();
+ }).catch(function(e){fail('إنشاء منشور',e)});
+}
+
 function editorItem(id){
  loading();
  Promise.all([api('/api/items/'+id),api('/api/fb/status').catch(function(){return {pages:[]}})]).then(function(res){
@@ -710,6 +746,8 @@ function accountView(key){
    '<div class="sub">'+esc(a.kind_ar)+' · '+(a.page_id?('ID '+esc(a.page_id)):'ID غير متاح')+' · '+esc(a.publish_mode_ar)+'</div></div></div>';
   if(a.url)s+='<div class="sub" style="margin-top:6px" dir="ltr"><a href="'+esc(a.url)+'" target="_blank" rel="noopener">'+esc(a.url)+'</a></div>';
   s+='</div>';
+  if(a.kind==='facebook_page')s+='<div class="card"><div class="btns"><button class="act" data-act="compose" data-id="'+esc(a.key)+'">إنشاء منشور</button></div>'+
+   '<div class="sub" style="margin-top:6px">محرر منشور للصفحة دي: نص، صور، فيديو، معاينة قبل النشر، ومساعدة في العناوين والهاشتاجات.</div></div>';
   s+='<div class="tabbar">'+ACC_TABS.map(function(t,i){return '<button class="'+(i===ST.at?'on':'')+'" data-act="acc-tab" data-id="'+i+'">'+t+'</button>'}).join('')+'</div><div id="accc"></div>';
   q('#app').innerHTML=s;
   accTab(ST.at);
@@ -997,6 +1035,7 @@ function route(){
  var t=p[0]||'assets';ST.tab=t;
  if(!token())return loginView();
  if(t==='home')return p[1]?accountView(p[1]):dash();
+ if(t==='compose')return p[1]?composeView(p[1]):dash();
  if(t==='studio')return studioView(p[1]?Number(p[1]):null);
  if(t==='week')return weekView(p[1]||null);
  if(t==='assets')return assets();
@@ -1030,6 +1069,32 @@ document.addEventListener('click',function(ev){
   api('/api/ai/ask',{method:'POST',body:{question:aq}})
    .then(function(r){aa.textContent=r.ok?(r.answer||''):(r.reason||'غير متاح');})
    .catch(function(e){aa.textContent='غير متاح: '+e.message});return}
+ if(act==='compose'){location.hash='#/compose/'+id;return}
+ if(act==='ai'){var md=b.getAttribute('data-v'),box=q('#cpAi'),tx=q('#cpText').value||'';
+  box.textContent='جاري...';b.disabled=true;
+  api('/api/ai/assist',{method:'POST',body:{mode:md,text:tx,page:(ST.acc&&ST.acc.account?ST.acc.account.name:'')}})
+   .then(function(r){b.disabled=false;
+    if(!r.ok){box.textContent=r.reason||r.error||'مفيش مساعدة متاحة';return}
+    if(md==='rewrite'){q('#cpText').value=r.text||tx;box.textContent='اتكتبت صياغة جديدة في مربع النص.';return}
+    box.innerHTML=(r.items||[]).map(function(x){return '<button class="chip" data-act="ai-use" data-v="'+esc(x)+'">'+esc(x)+'</button>'}).join(' ');})
+   .catch(function(e){b.disabled=false;box.textContent='تعذّرت المساعدة: '+e.message});return}
+ if(act==='ai-use'){var v=b.getAttribute('data-v'),ta=q('#cpText');if(ta){ta.value=(ta.value?ta.value+'\n':'')+v;ta.oninput&&ta.oninput()}return}
+ if(act==='compose-publish'){var k2=b.getAttribute('data-id'),msg=q('#cpMsg'),tx2=q('#cpText').value||'';
+  var imgs=q('#cpImg').files,vid=q('#cpVid').files&&q('#cpVid').files[0];
+  if(!tx2.trim()&&(!imgs||!imgs.length)&&!vid){toast('اكتب نص أو ضيف صورة أو فيديو الأول',1);return}
+  if(vid&&imgs&&imgs.length){toast('فيسبوك مش بيقبل صور وفيديو في نفس المنشور: اختار واحد',1);return}
+  b.disabled=true;msg.textContent='جاري النشر على الصفحة...';
+  var hd={authorization:'Bearer '+token()},rq;
+  if(vid){
+   rq=fetch('/api/compose/video?key='+encodeURIComponent(k2)+'&text='+encodeURIComponent(tx2)+'&name='+encodeURIComponent(vid.name),{method:'POST',headers:Object.assign({'content-type':vid.type||'video/mp4'},hd),body:vid});
+  }else{
+   var fd=new FormData();fd.append('key',k2);fd.append('text',tx2);
+   if(imgs)for(var i=0;i<imgs.length;i++)fd.append('images',imgs[i]);
+   rq=fetch('/api/compose/publish',{method:'POST',headers:hd,body:fd});
+  }
+  rq.then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})
+   .then(function(j){b.disabled=false;msg.textContent=j.url?('اتنشر على فيسبوك: '+j.url):'اتنشر';toast('اتنشر على الصفحة')})
+   .catch(function(e){b.disabled=false;msg.textContent='فشل النشر: '+e.message;toast('فشل النشر: '+e.message,1)});return}
  if(act==='approve'){b.disabled=true;
   api('/api/items/'+id+'/decisions',{method:'POST',body:{decision:'approved'}})
    .then(function(){toast('اتعتمد الإصدار الحالي');editorItem(id)})
