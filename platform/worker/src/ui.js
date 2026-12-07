@@ -8,6 +8,7 @@ export const PAGE = String.raw`<!doctype html><html lang="ar" dir="rtl"><head><m
 :root{--gold:#d9a93a;--navy:#0a1428;--card:#12203d;--card2:#0f1c36;--ln:#243a66;--tx:#eef1fa;--mut:#9aa8c6;--ok:#4cc38a;--bad:#ff8a8a;--warn:#e8c26a}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0}
+html{scroll-padding-top:120px}
 body{background:radial-gradient(120% 60% at 50% 0,#14305f 0,#0a1428 60%);color:var(--tx);
 font-family:"IBM Plex Sans Arabic","Noto Sans Arabic",system-ui,-apple-system,sans-serif;min-height:100vh;font-size:15px;line-height:1.6}
 header{position:sticky;top:0;z-index:20;background:rgba(10,20,40,.97);backdrop-filter:blur(8px);
@@ -643,7 +644,7 @@ function dash(){
   var d=r[0],h=r[1],c=d.counts||{};
   var s='<div class="stat">'+
    '<div><b>'+ar(c.destinations||0)+'</b><span>وجهة مسجّلة · '+ar(c.measured||0)+' ليها أصل مقيس</span></div>'+
-   '<div><b>'+ar(c.projects||0)+'</b><span>مشاريع استوديو محفوظة في D1</span></div>'+
+   '<div><b>'+ar(c.projects||0)+'</b><span>'+((c.projects||0)===1?'مشروع استوديو محفوظ في D1':'مشاريع استوديو محفوظة في D1')+'</span></div>'+
    '<div><b>'+ar(c.posts_today||0)+'</b><span>منشور النهاردة على الصفحات المرصودة</span></div>'+
    '<div><b style="font-size:15px;color:'+(h.ok?'var(--ok)':'var(--bad)')+'">'+(h.ok?'يعمل':'متوقف')+'</b><span>حالة النظام · '+esc(String(h.db||''))+'</span></div></div>';
   s+='<div class="card"><h3>حساباتك وصفحاتك</h3><div class="sub">كل صف من D1. اللي مفيش له مصدر مكتوب «غير متاح» وجنبه السبب.</div>';
@@ -957,6 +958,7 @@ function taskDetail(id){
 
 function route(){
  var h=(location.hash||'#/home').replace(/^#\/?/,'');var p=h.split('/');
+ try{window.scrollTo(0,0)}catch(e){}
  var t=p[0]||'assets';ST.tab=t;
  if(!token())return loginView();
  if(t==='home')return p[1]?accountView(p[1]):dash();
