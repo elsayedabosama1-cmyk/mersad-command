@@ -373,6 +373,34 @@ export default {
         return json({ postId: r.meta.last_row_id }, 201);
       }
 
+      if ((m = path.match(/^\/api\/items\/(\d+)$/)) && method === 'DELETE') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const id = Number(m[1]);
+        const item = await env.DB.prepare('SELECT id, title FROM content_items WHERE id = ?').bind(id).first();
+        if (!item) return json({ error: 'item not found' }, 404);
+        await env.DB.batch([
+          env.DB.prepare('DELETE FROM posts WHERE item_id = ?').bind(id),
+          env.DB.prepare('DELETE FROM approvals WHERE item_id = ?').bind(id),
+          env.DB.prepare('DELETE FROM publish_queue WHERE item_id = ?').bind(id),
+          env.DB.prepare('DELETE FROM content_versions WHERE item_id = ?').bind(id),
+          env.DB.prepare('DELETE FROM content_items WHERE id = ?').bind(id),
+        ]);
+        await audit(env, me.email, 'content.delete', 'content_items', id, item.title);
+        return json({ ok: true, deleted: id });
+      }
+
+      if ((m = path.match(/^\/api\/destinations\/(\d+)$/)) && method === 'DELETE') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const id = Number(m[1]);
+        const dest = await env.DB.prepare('SELECT id, key FROM destinations WHERE id = ?').bind(id).first();
+        if (!dest) return json({ error: 'destination not found' }, 404);
+        const used = await env.DB.prepare('SELECT count(*) AS n FROM posts WHERE destination_id = ?').bind(id).first();
+        if (used && used.n) return json({ error: 'destination has posts' }, 409);
+        await env.DB.prepare('DELETE FROM destinations WHERE id = ?').bind(id).run();
+        await audit(env, me.email, 'destination.delete', 'destinations', id, dest.key);
+        return json({ ok: true, deleted: id });
+      }
+
       if ((m = path.match(/^\/api\/audit\/([a-z_]+)\/([^/]+)$/)) && method === 'GET') {
         const { results } = await env.DB.prepare('SELECT at, actor, action, entity, entity_id FROM audit_log WHERE entity = ? AND entity_id = ? ORDER BY id')
           .bind(m[1], m[2])
