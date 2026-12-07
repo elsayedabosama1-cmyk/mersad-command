@@ -85,23 +85,46 @@ const grabSql = async (env, f) => {
   if (!r.ok) throw new Error('fetch failed ' + f + ' ' + r.status);
   return await r.text();
 };
-const splitSql = (sql) => {
-  const out = []; let cur = ''; let q = false; let i = 0;
+// التعليقات في المخطط عربية وفيها علامات اقتباس مفردة، فكانت تخلط عدّاد النصوص
+// ويقسّم العبارات في منتصفها (فيصل «BEGIN» وحده إلى D1). نحذف التعليقات أولاً
+// مع احترام النصوص، ثم نقسّم على الفواصل المنقوطة خارج النصوص.
+const stripComments = (sql) => {
+  let out = ''; let q = false; let i = 0;
   while (i < sql.length) {
-    const ch = sql[i];
+    const ch = sql[i]; const nx = sql[i + 1];
+    if (q) {
+      out += ch;
+      if (ch === "'") { if (nx === "'") { out += nx; i += 2; continue; } q = false; }
+      i += 1; continue;
+    }
+    if (ch === "'") { q = true; out += ch; i += 1; continue; }
+    if (ch === '-' && nx === '-') { while (i < sql.length && sql[i] !== '\n') i += 1; out += '\n'; continue; }
+    if (ch === '/' && nx === '*') { i += 2; while (i < sql.length && !(sql[i] === '*' && sql[i + 1] === '/')) i += 1; i += 2; continue; }
+    out += ch; i += 1;
+  }
+  return out;
+};
+const splitSql = (sql) => {
+  const src = stripComments(sql);
+  const out = []; let cur = ''; let q = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
     if (q) {
       cur += ch;
-      if (ch === "'") { if (sql[i + 1] === "'") { cur += sql[i + 1]; i += 1; } else { q = false; } }
-    } else if (ch === "'") { q = true; cur += ch; }
-    else if (ch === ';') {
+      if (ch === "'") { if (src[i + 1] === "'") { cur += src[++i]; } else { q = false; } }
+      continue;
+    }
+    if (ch === "'") { q = true; cur += ch; continue; }
+    if (ch === ';') {
       const t = cur.trim();
       const isTrigger = /^create\s+trigger/i.test(t);
       if (t && (!isTrigger || /\bend$/i.test(t))) { out.push(t); cur = ''; } else { cur += ch; }
-    } else { cur += ch; }
-    i += 1;
+      continue;
+    }
+    cur += ch;
   }
   if (cur.trim()) out.push(cur.trim());
-  return out.filter((s) => s && !s.startsWith('--'));
+  return out;
 };
 const applySchemaAndSeed = async (env) => {
   // D1 does not support CREATE TRIGGER (its parser reads the trigger body's BEGIN as a
