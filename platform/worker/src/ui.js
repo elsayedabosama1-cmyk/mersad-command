@@ -276,7 +276,7 @@ function rights(){
   s+='<div class="sec">سجل الحقوق ('+ar(d.items.length)+')</div>';
   if(!d.items.length)s+='<div class="card empty">لا مقاطع مسجلة بعد.</div>';
   d.items.forEach(function(r){
-   s+='<div class="card"><div style="font-weight:600">'+esc(r.ref)+'</div>'+
+   s+='<div class="card"><div style="font-weight:600" dir="ltr">'+esc(r.ref)+'</div>'+
     '<div class="m" style="margin:6px 0"><span class="chip '+(r.status==='cleared'?'ok':r.status==='denied'?'bad':'warn')+'">'+
     (r.status==='cleared'?'مبرأ':r.status==='denied'?'ممنوع':'قيد المراجعة')+'</span>'+
     (r.item_id?'<span class="chip">العنصر #'+ar(r.item_id)+'</span>':'<span class="chip">غير مرتبط بعنصر</span>')+'</div>'+
@@ -300,7 +300,7 @@ function tasks(){
    s+='<div class="card"><div style="font-weight:600">'+esc(t.body)+'</div>'+
     '<div class="m" style="margin:6px 0"><span class="chip '+(t.status==='open'?'warn':'ok')+'">'+esc(taskAr(t.status))+'</span>'+
     '<span class="chip">'+esc(taskKind(t.kind))+'</span>'+(t.item_id?'<span class="chip">عنصر #'+ar(t.item_id)+'</span>':'')+'</div>'+
-    '<div class="sub">السبب: '+esc(t.reason||'غير متاح')+'</div>'+
+    '<div class="sub">السبب: '+esc(reasonAr(t.reason))+'</div>'+
     '<div class="btns">'+(t.status==='open'?'<button class="ghost" data-act="task" data-id="'+t.id+'" data-v="closed">إغلاق</button>':
       '<button class="ghost" data-act="task" data-id="'+t.id+'" data-v="open">إعادة فتح</button>')+'</div></div>';
   });
@@ -308,6 +308,14 @@ function tasks(){
  }).catch(function(e){q('#app').innerHTML='<div class="card err">تعذّر تحميل المهام: '+esc(e.message)+'</div>'});
 }
 function taskAr(s){return {open:'مفتوحة',sent:'مرسلة',answered:'تم الرد',closed:'مغلقة'}[s]||s}
+function reasonAr(r){
+ if(!r)return 'غير متاح';
+ var i=String(r).indexOf(':'),k=i<0?String(r):String(r).slice(0,i),v=i<0?'':String(r).slice(i+1);
+ var M={source_name_used:'اعتماد على اسم المصدر بدل الرابط',number_in_text:'رقم في النص يحتاج تحققاً',
+  missing_source:'لا يوجد رابط مصدر',no_source:'لا يوجد مصدر مسجل',low_trust_source:'مصدر منخفض الثقة'};
+ if(M[k])return M[k]+(v?': '+ar(v):'');
+ return String(r);
+}
 function taskKind(k){return {question:'سؤال',missing_info:'معلومة ناقصة',comment_request:'طلب تعليق',assignment:'تكليف'}[k]||k}
 
 /* ---------- ٦. النشر ---------- */
