@@ -28,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]  # platform/
 DEFAULT_DB = ROOT / 'data' / 'mersad.db'
 DEFAULT_SNAP = Path('/downloads/pagedata/current')
 WORKER = 'https://mersadplatform.elsayedabosama1.workers.dev'
-CHUNK = 150
+CHUNK = 300
 
 
 def http_json(url, payload=None, token=None, timeout=120):
@@ -96,7 +96,7 @@ def load_local(db_path):
     return sources, destinations, items
 
 
-def load_snapshot(snap_dir, items):
+def load_snapshot(snap_dir, items, extra_known=None, min_id=0):
     """منشورات اللقطة التي لم يُرصد رابطها بعد، كعناصر draft جديدة."""
     meta_path = snap_dir / 'meta.json'
     pages_path = snap_dir / 'pages.json'
@@ -105,7 +105,8 @@ def load_snapshot(snap_dir, items):
     meta = json.loads(meta_path.read_text(encoding='utf-8'))
     pages = {p['key']: p for p in json.loads(pages_path.read_text(encoding='utf-8'))['pages']}
     known = {i['source_url'] for i in items if i.get('source_url')}
-    next_id = max((i['id'] for i in items), default=0) + 1
+    known |= set(extra_known or ())
+    next_id = max(max((i['id'] for i in items), default=0), min_id) + 1
     added, skipped = [], 0
     posts_dir = snap_dir / 'posts'
     for f in sorted(posts_dir.glob('*.json')) if posts_dir.exists() else []:
@@ -161,9 +162,37 @@ def main():
     a = ap.parse_args()
 
     sources, destinations, items = load_local(a.db)
+
+    token = None
+    if a.token_file:
+        token = Path(a.token_file).read_text(encoding='utf-8').strip()
+    if not token and not a.dry_run:
+        if not (a.email and a.password_file):
+            print(json.dumps({'error': 'يلزم --token-file أو --email مع --password-file'}, ensure_ascii=False))
+            return 2
+        pw = Path(a.password_file).read_text(encoding='utf-8').strip()
+        st, body = http_json(a.worker + '/api/sessions', {'email': a.email, 'password': pw})
+        if st != 200 or not body.get('token'):
+            print(json.dumps({'error': 'login failed', 'status': st, 'body': body}, ensure_ascii=False))
+            return 3
+        token = body['token']
+        if a.token_out:
+            Path(a.token_out).write_text(token, encoding='utf-8')
+            Path(a.token_out).chmod(0o600)
+
+    # حالة D1: أعلى معرّف موجود وروابط المحتوى المعروفة، حتى لا تتكرر عناصر اللقطات
+    d1_max, d1_urls = 0, set()
+    if token:
+        st, res = http_json(a.worker + '/api/items?limit=500', token=token)
+        if st == 200:
+            for it in res.get('items', []):
+                d1_max = max(d1_max, int(it.get('id') or 0))
+                if it.get('source_url'):
+                    d1_urls.add(it['source_url'])
+
     snap_items, snap_info = ([], {'ok': False, 'reason': 'مُعطّل'})
     if not a.no_snapshot:
-        snap_items, snap_info = load_snapshot(Path(a.snapshot), items)
+        snap_items, snap_info = load_snapshot(Path(a.snapshot), items, extra_known=d1_urls, min_id=d1_max)
     payload_items = items + snap_items
 
     summary = {
@@ -180,23 +209,6 @@ def main():
             summary['sample_snapshot_item'] = {k: snap_items[0][k] for k in ('id', 'title', 'source_name', 'source_url', 'observed_at')}
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
-
-    token = None
-    if a.token_file:
-        token = Path(a.token_file).read_text(encoding='utf-8').strip()
-    if not token:
-        if not (a.email and a.password_file):
-            print(json.dumps({'error': 'يلزم --token-file أو --email مع --password-file'}, ensure_ascii=False))
-            return 2
-        pw = Path(a.password_file).read_text(encoding='utf-8').strip()
-        st, body = http_json(a.worker + '/api/sessions', {'email': a.email, 'password': pw})
-        if st != 200 or not body.get('token'):
-            print(json.dumps({'error': 'login failed', 'status': st, 'body': body}, ensure_ascii=False))
-            return 3
-        token = body['token']
-        if a.token_out:
-            Path(a.token_out).write_text(token, encoding='utf-8')
-            Path(a.token_out).chmod(0o600)
 
     # أول دفعة تحمل المصادر والوجهات وأعلام الاستبدال، ثم بقية العناصر.
     first = True
