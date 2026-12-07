@@ -504,7 +504,7 @@ function intel(){
   });
   s+='</details>';
 
-  s+='<details class="card" open><summary>استخبارات المصادر ('+ar(d.sources.length)+')</summary>'+
+  s+='<details class="card"><summary>استخبارات المصادر ('+ar(d.sources.length)+')</summary>'+
    '<div class="sub">كل مصدر: اللي أنتجه فعلاً وآخر إنتاج وحالته. الإيقاف والحذف بيتنفّذوا على دورة الجمع القادمة.</div>';
   d.sources.forEach(function(x){
    s+='<div class="it"><div style="font-weight:600">'+esc(x.name)+'</div>'+
