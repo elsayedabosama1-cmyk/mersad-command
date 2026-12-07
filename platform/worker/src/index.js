@@ -1013,7 +1013,11 @@ async function aiJson(env, prompt, maxTokens) {
       ],
       max_tokens: maxTokens || 700,
     });
-    let txt = (r && (r.response || r.text)) || '';
+    let txt = '';
+    if (typeof r === 'string') txt = r;
+    else if (r && typeof r.response === 'string') txt = r.response;
+    else if (r && typeof r.text === 'string') txt = r.text;
+    else if (r && r.choices && r.choices[0] && r.choices[0].message && typeof r.choices[0].message.content === 'string') txt = r.choices[0].message.content;
     txt = String(txt).replace(/```json/gi, '').replace(/```/g, '').trim();
     const i = txt.indexOf('{');
     const j = txt.lastIndexOf('}');
