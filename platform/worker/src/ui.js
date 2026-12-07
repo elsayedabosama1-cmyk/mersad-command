@@ -100,7 +100,20 @@ border-radius:12px;padding:11px 14px;font-size:13.5px;opacity:0;transform:transl
 .cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 @media(max-width:520px){.cards{grid-template-columns:1fr}}
 .acc{display:flex;align-items:center;gap:10px}
-.av{width:42px;height:42px;flex:0 0 42px;border-radius:50%;display:grid;place-items:center;background:#1c3358;color:var(--gold);font-weight:800;font-size:18px;border:1px solid #2f4c7d}
+.av{width:42px;height:42px;flex:0 0 42px;border-radius:50%;display:grid;place-items:center;background:#1c3358;color:var(--gold);font-weight:800;font-size:18px;border:1px solid #2f4c7d;position:relative;overflow:hidden}
+.av img{position:relative;z-index:2;width:100%;height:100%;object-fit:cover;border-radius:50%;display:block;background:#1c3358}
+.av .avl{position:absolute;inset:0;display:grid;place-items:center;z-index:1}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(148px,1fr));gap:10px;margin-bottom:12px}
+.kpi{background:#0e1d33;border:1px solid #1c3358;border-radius:14px;padding:12px 14px;display:flex;flex-direction:column;gap:3px;min-width:0}
+.kpi b{font-size:25px;color:var(--gold);font-weight:800;line-height:1.15;word-break:break-word}
+.kpi b.na{font-size:15px;color:#8aa0bf}
+.kpi .t{font-size:12px;color:#9fb3d1}
+.kpi .s{font-size:11px;color:#6f86a8;line-height:1.5}
+.kpi .dl{font-size:11px;color:#8aa0bf}
+.kpi .dl.up{color:var(--ok)}
+.kpi .dl.down{color:var(--bad)}
+.cover{width:100%;height:118px;object-fit:cover;border-radius:12px;display:block;margin-bottom:8px;background:#1c3358}
+.kpifoot{font-size:11px;color:#6f86a8;margin:-6px 0 12px}
 .tabbar{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
 .tabbar button{background:var(--card2);color:var(--mut);border:1px solid var(--ln);border-radius:99px;padding:7px 11px;font:inherit;font-size:12px;cursor:pointer;min-height:34px}
 .tabbar button.on{background:var(--gold);color:#0b1426;border-color:var(--gold);font-weight:700}
@@ -843,11 +856,36 @@ function na(reason){return '<span class="chip warn">غير متاح</span>'+(rea
 function metricRow(label,val,unit,reason){
  return '<div class="kv"><b>'+esc(label)+'</b><span>'+(val==null?na(reason):(ar(val)+(unit?' '+esc(unit):'')))+'</span></div>';
 }
+function avHtml(name,pic){
+ var L=esc(String(name||'؟').slice(0,1));
+ return '<span class="av">'+(pic?'<img src="'+esc(pic)+'" alt="" loading="lazy" onerror="this.remove()">':'')+'<span class="avl">'+L+'</span></span>';
+}
+function kpiCards(dd){
+ if(!dd||!dd.kpi)return '<div class="card"><h3>أرقام المنصة</h3><div class="sub" style="color:var(--bad);margin-top:6px">تعذّر قراءة /api/dashboard. مفيش أرقام بديلة، واللي مش مقروء بيظهر «غير متاح».</div></div>';
+ var k=dd.kpi;
+ function dl(v){
+  if(v==null)return '<span class="dl">مفيش فترة سابقة للمقارنة</span>';
+  if(v===0)return '<span class="dl">بدون تغيير عن آخر قياس</span>';
+  return '<span class="dl '+(v>0?'up':'down')+'">'+(v>0?'+':'−')+ar(Math.abs(v))+' عن آخر قياس</span>';
+ }
+ function c(o,t){
+  if(!o)return '';
+  var na=(o.known===false||o.value==null);
+  var v=na?'<b class="na">غير متاح</b>':'<b>'+ar(o.value)+'</b>';
+  return '<div class="kpi"><span class="t">'+esc(t)+'</span>'+v+dl(o.delta)+'<span class="s">'+esc(o.label||'')+'</span></div>';
+ }
+ var h='<div class="kpis">'+c(k.followers,'المتابعين')+c(k.views,'مشاهدات الصفحة')+c(k.interactions,'التفاعلات')+c(k.published,'منشورات اتنشرت')+c(k.news,'مواد إخبارية (٢٤ ساعة)')+'</div>';
+ h+='<div class="kpifoot">المصدر: /api/dashboard من D1 ولقطات القياس · آخر توليد: '+(dd.generated_at?fmt(dd.generated_at):'غير متاح')+'</div>';
+ return h;
+}
+function dashPics(dd){var m={};(dd&&dd.pages||[]).forEach(function(p){if(p.id)m[String(p.id)]={picture:p.picture,cover:p.cover}});return m}
 function dash(){
  setTab('home');loading();
- Promise.all([api('/api/accounts'),api('/api/health'),api('/api/fb/status').catch(function(){return {pages:[],configured:false,reason:'تعذّر قراءة حالة فيسبوك'}})]).then(function(r){
-  var d=r[0],h=r[1],c=d.counts||{},fb=r[2]||{};
-  var s='<div class="stat">'+
+ Promise.all([api('/api/accounts'),api('/api/health'),api('/api/fb/status').catch(function(){return {pages:[],configured:false,reason:'تعذّر قراءة حالة فيسبوك'}}),api('/api/dashboard').catch(function(){return null})]).then(function(r){
+  var d=r[0],h=r[1],c=d.counts||{},fb=r[2]||{},dd=r[3]||null;
+  var pics=dashPics(dd);ST.pics=pics;
+  var s=kpiCards(dd);
+  s+='<div class="stat">'+
    '<div><b>'+ar(c.destinations||0)+'</b><span>وجهة مسجّلة · '+ar(c.measured||0)+' ليها أصل مقيس</span></div>'+
    '<div><b>'+ar(c.projects||0)+'</b><span>'+((c.projects||0)===1?'مشروع استوديو محفوظ في D1':'مشاريع استوديو محفوظة في D1')+'</span></div>'+
    '<div><b>'+ar(c.posts_today||0)+'</b><span>منشور النهاردة على الصفحات المرصودة</span></div>'+
@@ -855,7 +893,7 @@ function dash(){
   s+='<div class="card"><h3>حساباتك وصفحاتك</h3><div class="sub">كل صف من D1. اللي مفيش له مصدر مكتوب «غير متاح» وجنبه السبب.</div>';
   (d.accounts||[]).forEach(function(a){
    s+='<button class="row acc" data-act="open-account" data-id="'+esc(a.key)+'">'+
-    '<span class="av">'+esc(String(a.name||'؟').slice(0,1))+'</span>'+
+    avHtml(a.name,(pics[String(a.page_id||'')]||{}).picture)+
     '<span style="flex:1"><span class="t">'+esc(a.name)+'</span>'+
     '<span class="m"><span class="chip">'+esc(a.kind_ar)+'</span>'+
     (a.page_id?'<span class="chip">ID '+esc(a.page_id)+'</span>':'<span class="chip warn">ID غير متاح</span>')+
@@ -870,7 +908,7 @@ function dash(){
   s+='<div class="card"><h3>حالة الربط بفيسبوك</h3><div class="sub">قراءة مباشرة من /me/accounts في كل فتح، مش قائمة ثابتة.</div>';
   if(!fb||!fb.configured)s+='<div class="sub" style="color:var(--bad);margin-top:6px">'+esc((fb&&fb.reason)||'مفيش رمز على الخادم')+'</div>';
   fbp.forEach(function(p){
-   s+='<div class="it"><div style="font-weight:600">'+esc(p.name)+' <span class="chip '+(p.connected?'ok':'bad')+'">'+(p.connected?'مربوط':'غير مربوط')+'</span></div>'+
+   s+='<div class="it"><div style="font-weight:600;display:flex;align-items:center;gap:8px">'+avHtml(p.graph_name||p.name,(pics[String(p.page_id||'')]||{}).picture)+'<span>'+esc(p.name)+' <span class="chip '+(p.connected?'ok':'bad')+'">'+(p.connected?'مربوط':'غير مربوط')+'</span></span></div>'+
     '<div class="m" style="margin-top:4px"><span class="chip">ID '+esc(p.page_id)+'</span>'+
     (p.graph_name?'<span class="chip">اسم فيسبوك: '+esc(p.graph_name)+'</span>':'')+
     '<span class="chip '+(p.connected?'ok':'warn')+'">'+(p.connected?'CREATE_CONTENT موجود':'CREATE_CONTENT غير موجود')+'</span></div>'+
@@ -896,11 +934,13 @@ function dash(){
 
 function accountView(key){
  setTab('home');loading();ST.at=ST.at||0;
- api('/api/accounts/'+key).then(function(d){
+ Promise.all([api('/api/accounts/'+key),(ST.pics&&Object.keys(ST.pics).length)?Promise.resolve(null):api('/api/dashboard').catch(function(){return null})]).then(function(rr){
+  var d=rr[0];if(rr[1])ST.pics=dashPics(rr[1]);
   var a=d.account;ST.acc=d;
+  var pm=(ST.pics||{})[String(a.page_id||'')]||{};
   var s='<button class="back" data-act="tab" data-id="home">→ كل الحسابات</button>';
-  s+='<div class="card"><div class="acc" style="display:flex">'+
-   '<span class="av">'+esc(String(a.name||'؟').slice(0,1))+'</span><div>'+
+  s+='<div class="card">'+(pm.cover?'<img class="cover" src="'+esc(pm.cover)+'" alt="" loading="lazy" onerror="this.remove()">':'')+'<div class="acc" style="display:flex">'+
+   avHtml(a.name,pm.picture)+'<div>'+
    '<div style="font-weight:700;font-size:17px">'+esc(a.name)+'</div>'+
    '<div class="sub">'+esc(a.kind_ar)+' · '+(a.page_id?('ID '+esc(a.page_id)):'ID غير متاح')+' · '+esc(a.publish_mode_ar)+'</div></div></div>';
   if(a.url)s+='<div class="sub" style="margin-top:6px" dir="ltr"><a href="'+esc(a.url)+'" target="_blank" rel="noopener">'+esc(a.url)+'</a></div>';
