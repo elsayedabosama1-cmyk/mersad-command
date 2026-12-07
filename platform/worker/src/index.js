@@ -548,7 +548,7 @@ async function ensureInit(env) {
    التتبع ورصد الأخبار والتنبؤ: الشغل كله من العامل نفسه ويتحفظ في D1.
    كل رقم في الجداول دي جاي من استدعاء حقيقي؛ اللي مابقاش متاح بيتسجل سببه.
    ========================================================================= */
-const AI_MODEL = '@cf/meta/llama-3.1-8b-instruct';
+const AI_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const NEWS_PER_RUN = 10;
 const POSTS_PER_RUN = 15;
 

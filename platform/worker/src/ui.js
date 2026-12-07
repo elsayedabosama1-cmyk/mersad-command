@@ -1530,7 +1530,7 @@ function newsView(){
   s+='<div class="sec">حالة كل مصدر</div><div class="card">';
   d.sources.forEach(function(x){
    s+='<div class="sub" style="border-bottom:1px solid var(--ln);padding:6px 0;display:flex;justify-content:space-between;gap:8px">'+
-    '<span>'+esc(x.name)+'</span><span>'+(x.last_error?'<span class="chip bad">'+esc(String(x.last_error).slice(0,60))+'</span>':'<span class="chip ok">'+ar(x.last_count||0)+' مادة</span>')+
+    '<span>'+esc(x.name)+'</span><span>'+(x.last_error?'<span class="chip bad">'+esc(String(x.last_error).slice(0,60))+'</span>':(x.last_fetch_at?'<span class="chip ok">'+ar(x.last_count||0)+' مادة</span>':'<span class="chip">لسه ما اتجربش</span>'))+
     ' <span class="chip">'+(x.last_fetch_at?fmt(x.last_fetch_at):'لسه')+'</span></span></div>';
   });
   s+='</div>';
