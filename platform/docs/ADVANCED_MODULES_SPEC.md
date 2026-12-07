@@ -1,27 +1,9 @@
-# MIRSAD PLATFORM — ADVANCED MODULES (نص المالك كما وصل)
+MIRSAD PLATFORM
+ADVANCED MODULES — TECHNICAL IMPLEMENTATION ADDENDUM
+Version 1.0 — Approved Scope
 
-المصدر: رسائل المالك على تيليجرام في 7 ديسمبر 2026، من 2:34:10 إلى 2:34:29 صباحاً بتوقيت القاهرة.
-النص منقول كما هو دون تحرير، وهو المرجع التنفيذي لهذه الوحدة. أي تعارض بين هذا النص وأي ملخص لاحق يُحسم لصالح هذا النص.
-
----
-
-### رسالة — Monday, December 7, 2026, 2:34:10 AM EET
-
-تم اعتماد الإضافات الخمس عشرة رسميًا ضمن مواصفات MIRSAD PLATFORM، وستُعامل باعتبارها أجزاء من المنصة الرئيسية، وليست تطبيقات مستقلة.
-
-جهزت لك ملحقًا تنفيذيًا تقنيًا شاملًا لإرساله إلى الـ AI المتصل بـ GitHub. صغته بحيث يفهم المطلوب على مستوى قاعدة البيانات والـ Backend والواجهات والصلاحيات والاختبارات، وليس مجرد إضافة أسماء وحدات للقائمة.
-
-MIRSAD ADVANCED MODULES
-
-Technical Implementation Addendum · V1.0
-
-15 وحدة معتمدة
-
-# MIRSAD PLATFORM
-# ADVANCED MODULES — TECHNICAL IMPLEMENTATION ADDENDUM
-## Version 1.0 — Approved Scope
-
-Instruction: Integrate all 15 approved modules into the existing MIRSAD PLATFORM repository.
+INSTRUCTION
+Integrate all 15 approved modules into the existing MIRSAD PLATFORM repository.
 
 This is an approved extension of the existing project, not a new application.
 
@@ -31,9 +13,9 @@ Do not create duplicate modules or duplicate business logic.
 
 Do not stop after creating UI mockups or documentation. Implement working features, test them, and commit the changes to the existing GitHub repository.
 
----
-
-# PART 1 — MANDATORY REPOSITORY AUDIT
+============================================================
+PART 1 — MANDATORY REPOSITORY AUDIT
+============================================================
 
 Before implementation:
 
@@ -53,25 +35,21 @@ Before implementation:
 10. Implement in small, testable increments.
 
 Create or update:
+- docs/ADVANCED_MODULES_ARCHITECTURE.md
+- docs/ADVANCED_MODULES_IMPLEMENTATION_STATUS.md
+- docs/ADVANCED_MODULES_API.md
+- docs/ADVANCED_MODULES_TEST_PLAN.md
 
-docs/ADVANCED_MODULES_ARCHITECTURE.md
+============================================================
+PART 2 — THE 15 APPROVED MODULES
+============================================================
 
-docs/ADVANCED_MODULES_IMPLEMENTATION_STATUS.md
+MODULE 01 — MIRSAD EARLY WARNING
 
-docs/ADVANCED_MODULES_API.md
-
-docs/ADVANCED_MODULES_TEST_PLAN.md
-
----
-
-# PART 2 — THE 15 APPROVED MODULES
-
-## MODULE 01 — MIRSAD EARLY WARNING
-
-### Purpose
+Purpose:
 An evidence-based early-warning system that detects emerging developments before they become major news events.
 
-### Required functionality
+Required functionality:
 - Monitor incoming news, RSS feeds, approved public sources, and connected social data.
 - Detect abnormal increases in coverage volume.
 - Detect repeated reports concerning the same location, entity, or issue.
@@ -84,7 +62,6 @@ An evidence-based early-warning system that detects emerging developments before
 - Create alerts and link them to Story Profiles.
 - Track warning accuracy over time.
 
-### Required output
 Each warning must contain:
 - Warning ID.
 - Related story or topic.
@@ -100,14 +77,14 @@ Each warning must contain:
 
 Never present probabilistic forecasts as confirmed facts.
 
----
+------------------------------------------------------------
 
-## MODULE 02 — MIRSAD KNOWLEDGE GRAPH
+MODULE 02 — MIRSAD KNOWLEDGE GRAPH
 
-### Purpose
-Create a structured relationship network connecting entities, people, organizations, locations, stories, sources, and events.
+Purpose:
+Create a structured relationship network connecting entities, people, organizations, locations, sources, stories, and events.
 
-### Required functionality
+Required functionality:
 - Entity extraction.
 - Entity disambiguation.
 - Person profiles.
@@ -122,7 +99,7 @@ Create a structured relationship network connecting entities, people, organizati
 - Manual relationship correction.
 - Provenance tracking.
 
-### Relationship examples
+Relationship examples:
 - PERSON → WORKS_FOR → ORGANIZATION
 - ORGANIZATION → LOCATED_IN → LOCATION
 - STORY → INVOLVES → PERSON
@@ -130,22 +107,18 @@ Create a structured relationship network connecting entities, people, organizati
 - SOURCE → REPORTED → STORY
 - EVENT → RELATED_TO → EVENT
 
----
-
-### رسالة — Monday, December 7, 2026, 2:34:11 AM EET
-
 Every relationship must preserve its source and evidence.
 
 Do not infer sensitive or unsupported relationships.
 
----
+------------------------------------------------------------
 
-## MODULE 03 — MIRSAD MEDIA FORENSICS
+MODULE 03 — MIRSAD MEDIA FORENSICS
 
-### Purpose
+Purpose:
 Provide a media verification workspace for images and videos.
 
-### Required functionality
+Required functionality:
 - Image and video metadata extraction.
 - File hashing and duplicate detection.
 - Perceptual image similarity.
@@ -160,7 +133,7 @@ Provide a media verification workspace for images and videos.
 - Suspicious modification indicators.
 - Human verification notes.
 
-### Important safeguards
+Important safeguards:
 - Do not classify AI-generated or manipulated content with certainty based on unreliable detectors.
 - Do not treat missing EXIF data as proof of manipulation.
 - Do not claim reverse-image search is available unless a real provider is connected.
@@ -168,7 +141,7 @@ Provide a media verification workspace for images and videos.
 - Store analysis results separately from original media.
 - Preserve chain-of-custody metadata.
 
-### Required output
+Required output:
 A media verification report with:
 - Original file reference.
 - Hash.
@@ -180,14 +153,14 @@ A media verification report with:
 - Reviewer decision.
 - Evidence references.
 
----
+------------------------------------------------------------
 
-## MODULE 04 — INVESTIGATION DESK
+MODULE 04 — INVESTIGATION DESK
 
-### Purpose
+Purpose:
 Provide a dedicated workspace for investigative journalism and long-running editorial investigations.
 
-### Required functionality
+Required functionality:
 - Create investigation cases.
 - Assign case owners and collaborators.
 - Store documents, links, photos, videos, and evidence.
@@ -203,7 +176,7 @@ Provide a dedicated workspace for investigative journalism and long-running edit
 - Maintain internal comments and review history.
 - Export investigation reports.
 
-### Security
+Security:
 - Strict role-based access.
 - Restricted case visibility.
 - Sensitive-source protection.
@@ -213,14 +186,14 @@ Provide a dedicated workspace for investigative journalism and long-running edit
 
 Never expose confidential sources through public APIs or ordinary search results.
 
----
+------------------------------------------------------------
 
-## MODULE 05 — NEWS GAP DETECTOR
+MODULE 05 — NEWS GAP DETECTOR
 
-### Purpose
+Purpose:
 Identify important stories and developments that have not received sufficient coverage across MIRSAD destinations.
 
-### Required functionality
+Required functionality:
 - Compare monitored stories against published content.
 - Identify stories covered by monitored sources but missing from MIRSAD.
 - Identify topics with insufficient follow-up.
@@ -231,7 +204,7 @@ Identify important stories and developments that have not received sufficient co
 - Rank opportunities by relevance, importance, and freshness.
 - Link each suggestion to supporting stories and sources.
 
-### Required output
+Required output:
 - Coverage gap.
 - Related story.
 - Missing destination.
@@ -242,14 +215,14 @@ Identify important stories and developments that have not received sufficient co
 
 Do not treat competitor coverage as proof that a story is true.
 
----
+------------------------------------------------------------
 
-## MODULE 06 — FOLLOW-UP GENERATOR
+MODULE 06 — FOLLOW-UP GENERATOR
 
-### Purpose
+Purpose:
 Turn published and developing stories into structured follow-up opportunities.
 
-### Required functionality
+Required functionality:
 - Generate follow-up questions.
 - Identify missing information.
 - Track unanswered questions.
@@ -262,23 +235,19 @@ Turn published and developing stories into structured follow-up opportunities.
 - Record responses and evidence.
 - Suggest update notifications for previously published content.
 
-### Workflow
+Workflow:
 Published Story → Follow-up Suggestions → Editorial Review → Assignment → Research → Verification → Update Approval → Publication.
 
 The system must not automatically publish allegations or unverified follow-up claims.
 
----
+------------------------------------------------------------
 
-## MODULE 07 — MIRSAD AD MANAGER
+MODULE 07 — MIRSAD AD MANAGER
 
-### Purpose
+Purpose:
 Manage advertising operations across MIRSAD brands and destinations.
 
----
-
-### رسالة — Monday, December 7, 2026, 2:34:11 AM EET
-
-### Required functionality
+Required functionality:
 - Advertiser profiles.
 - Client contacts.
 - Campaign creation.
@@ -296,24 +265,24 @@ Manage advertising operations across MIRSAD brands and destinations.
 - Contract and document attachments.
 - Campaign history.
 
-### Campaign statuses
+Campaign statuses:
 DRAFT, PROPOSAL, APPROVED, SCHEDULED, ACTIVE, PAUSED, COMPLETED, CANCELLED.
 
-### Requirements
+Requirements:
 - Support multiple brands and destinations.
 - Separate editorial content from paid advertising.
 - Identify sponsored content clearly.
 - Track campaign obligations.
 - Do not claim advertising revenue has been collected unless a payment record confirms it.
 
----
+------------------------------------------------------------
 
-## MODULE 08 — MIRSAD BUSINESS INTELLIGENCE
+MODULE 08 — MIRSAD BUSINESS INTELLIGENCE
 
-### Purpose
+Purpose:
 Provide financial and operational performance analysis for MIRSAD brands.
 
-### Required functionality
+Required functionality:
 - Revenue tracking.
 - Expense tracking.
 - Production costs.
@@ -327,7 +296,7 @@ Provide financial and operational performance analysis for MIRSAD brands.
 - Cost-center management.
 - Financial export.
 
-### Key indicators
+Key indicators:
 - Total revenue.
 - Operating expenses.
 - Production expenses.
@@ -337,21 +306,21 @@ Provide financial and operational performance analysis for MIRSAD brands.
 - Campaign profitability.
 - Revenue by brand.
 
-### Safeguards
+Safeguards:
 - Separate actual figures from estimates.
 - Record data source and calculation method.
 - Restrict financial access by role.
 - Preserve accounting history.
 - Never fabricate revenue or payment information.
 
----
+------------------------------------------------------------
 
-## MODULE 09 — CONTENT LICENSING MARKETPLACE
+MODULE 09 — CONTENT LICENSING MARKETPLACE
 
-### Purpose
+Purpose:
 Manage licensing and permitted reuse of MIRSAD media and editorial content.
 
-### Required functionality
+Required functionality:
 - Content ownership records.
 - Rights-holder information.
 - Licensing packages.
@@ -367,21 +336,21 @@ Manage licensing and permitted reuse of MIRSAD media and editorial content.
 - Approval workflow.
 - Licensing revenue records.
 
-### Required safeguards
+Required safeguards:
 - Do not assume MIRSAD owns uploaded content.
 - Require ownership or authorization evidence.
 - Prevent use after license expiration where applicable.
 - Record restrictions and attribution requirements.
 - Maintain a complete licensing audit trail.
 
----
+------------------------------------------------------------
 
-## MODULE 10 — DISTRIBUTION ENGINE
+MODULE 10 — DISTRIBUTION ENGINE
 
-### Purpose
+Purpose:
 Manage content distribution across connected publishing destinations.
 
-### Required functionality
+Required functionality:
 - Destination-specific content formatting.
 - Platform-specific metadata.
 - Media transformation.
@@ -397,7 +366,7 @@ Manage content distribution across connected publishing destinations.
 - Link published items to original content.
 - Track destination-specific versions.
 
-### Critical publishing rules
+Critical publishing rules:
 - Preserve the existing MIRSAD approval policies.
 - Never bypass manual approval.
 - A scheduled item must still satisfy its approval requirements.
@@ -407,19 +376,19 @@ Manage content distribution across connected publishing destinations.
 - Respect platform API limitations and rate limits.
 - Log the destination, timestamp, result, and external post ID.
 
-### Platform integration
+Platform integration:
 Use official APIs and authorized OAuth connections only.
 
 A configured destination is not automatically a connected destination.
 
----
+------------------------------------------------------------
 
-## MODULE 11 — SMART THUMBNAIL LAB
+MODULE 11 — SMART THUMBNAIL LAB
 
-### Purpose
+Purpose:
 Create and manage video thumbnail variations and evaluate their performance.
 
-### Required functionality
+Required functionality:
 - Generate thumbnail concepts.
 - Create multiple design variations.
 - Use destination-specific dimensions.
@@ -431,11 +400,7 @@ Create and manage video thumbnail variations and evaluate their performance.
 - Record publishing and testing history.
 - Compare performance where platform metrics are available.
 
----
-
-### رسالة — Monday, December 7, 2026, 2:34:12 AM EET
-
-### Testing
+Testing:
 Support controlled experiments when platform policies and available APIs permit them.
 
 Track:
@@ -448,14 +413,14 @@ Track:
 
 Never claim that a thumbnail is the best-performing option without sufficient measured evidence.
 
----
+------------------------------------------------------------
 
-## MODULE 12 — CONTENT ACCESSIBILITY
+MODULE 12 — CONTENT ACCESSIBILITY
 
-### Purpose
+Purpose:
 Make MIRSAD content accessible and improve usability across devices and audiences.
 
-### Required functionality
+Required functionality:
 - Generate subtitle drafts.
 - Support subtitle editing.
 - Store SRT and VTT files.
@@ -468,19 +433,19 @@ Make MIRSAD content accessible and improve usability across devices and audience
 - Support keyboard navigation checks.
 - Accessibility report per content item.
 
-### Workflow
+Workflow:
 Generate → Review → Correct → Approve → Publish.
 
 AI-generated descriptions and subtitles must remain editable and subject to review.
 
----
+------------------------------------------------------------
 
-## MODULE 13 — CONTENT SYNDICATION
+MODULE 13 — CONTENT SYNDICATION
 
-### Purpose
+Purpose:
 Distribute authorized MIRSAD content to partner websites and external publishing systems.
 
-### Required functionality
+Required functionality:
 - RSS feeds.
 - Custom feed configuration.
 - Partner profiles.
@@ -495,7 +460,7 @@ Distribute authorized MIRSAD content to partner websites and external publishing
 - Usage analytics.
 - Revocation and expiration handling.
 
-### Security
+Security:
 - API authentication.
 - Rate limiting.
 - Partner-level permissions.
@@ -505,15 +470,14 @@ Distribute authorized MIRSAD content to partner websites and external publishing
 
 Only distribute content that MIRSAD is authorized to syndicate.
 
----
+------------------------------------------------------------
 
-## MODULE 14 — MIRSAD CONTROL TOWER
+MODULE 14 — MIRSAD CONTROL TOWER
 
-### Purpose
+Purpose:
 Build the unified command center for the entire MIRSAD platform.
 
-### Main dashboard sections
-
+Main dashboard sections:
 1. Breaking News.
 2. Early Warnings.
 3. Stories Under Verification.
@@ -533,7 +497,7 @@ Build the unified command center for the entire MIRSAD platform.
 17. Backup Status.
 18. Integration Health.
 
-### Required functionality
+Required functionality:
 - Real-time or appropriately refreshed status.
 - Priority-based alerts.
 - Drill-down into the relevant module.
@@ -547,14 +511,14 @@ Do not display fabricated live status.
 
 Show the last successful synchronization timestamp for external data.
 
----
+------------------------------------------------------------
 
-## MODULE 15 — AUTONOMOUS WORKFLOW AGENT
+MODULE 15 — AUTONOMOUS WORKFLOW AGENT
 
-### Purpose
+Purpose:
 Create a controlled AI agent that can execute approved multi-step workflows within MIRSAD.
 
-### Supported capabilities
+Supported capabilities:
 - Monitor assigned topics.
 - Research connected sources.
 - Create story summaries.
@@ -569,10 +533,10 @@ Create a controlled AI agent that can execute approved multi-step workflows with
 - Notify responsible users.
 - Prepare approval requests.
 
-### Workflow architecture
+Workflow architecture:
 Trigger → Task Planning → Permission Check → Data Retrieval → AI Processing → Validation → Human Review → Authorized Action → Audit Log.
 
-### Required controls
+Required controls:
 - Explicit permission scopes.
 - Human approval for sensitive actions.
 - Manual approval before publishing where required.
@@ -586,11 +550,7 @@ Trigger → Task Planning → Permission Check → Data Retrieval → AI Process
 - Retry and failure handling.
 - Idempotent execution.
 
----
-
-### رسالة — Monday, December 7, 2026, 2:34:13 AM EET
-
-### Agent modes
+Agent modes:
 1. OBSERVE: read and monitor only.
 2. ASSIST: prepare drafts and recommendations.
 3. EXECUTE APPROVED TASKS: execute explicitly authorized non-publishing operations.
@@ -598,16 +558,15 @@ Trigger → Task Planning → Permission Check → Data Retrieval → AI Process
 
 The agent must never override the approval engine or destination policies.
 
----
-
-# PART 3 — SHARED DATA ARCHITECTURE
+============================================================
+PART 3 — SHARED DATA ARCHITECTURE
+============================================================
 
 Reuse existing tables wherever possible.
 
 Extend the database only when necessary.
 
 Potential new entities include:
-
 - early_warnings
 - warning_indicators
 - warning_evidence
@@ -660,9 +619,9 @@ All records must support appropriate:
 
 Use database constraints and indexes where appropriate.
 
----
-
-# PART 4 — CROSS-MODULE INTEGRATION
+============================================================
+PART 4 — CROSS-MODULE INTEGRATION
+============================================================
 
 The modules must work together.
 
@@ -686,9 +645,9 @@ Use shared event schemas and background jobs where appropriate.
 
 Avoid tightly coupling unrelated modules.
 
----
-
-# PART 5 — USER INTERFACE REQUIREMENTS
+============================================================
+PART 5 — USER INTERFACE REQUIREMENTS
+============================================================
 
 All interfaces must:
 - Support Arabic RTL.
@@ -704,9 +663,9 @@ All interfaces must:
 
 Every dashboard card must open the relevant functional page.
 
----
-
-# PART 6 — SECURITY AND PRIVACY
+============================================================
+PART 6 — SECURITY AND PRIVACY
+============================================================
 
 Implement:
 - Role-based access control.
@@ -725,35 +684,121 @@ Do not expose private sources, confidential investigations, payment data, OAuth 
 
 Respect applicable privacy laws and third-party platform terms.
 
----
-
-# PART 7 — TESTING AND ACCEPTANCE CRITERIA
+============================================================
+PART 7 — TESTING AND ACCEPTANCE CRITERIA
+============================================================
 
 For every module:
-
 1. Unit tests.
 2. API tests.
 3. Database tests.
-4. Authorization tes
+4. Authorization tests.
+5. Workflow tests.
+6. Failure and retry tests.
+7. UI smoke tests where applicable.
 
----
+Required cross-module tests:
+- A warning creates a valid alert and story reference.
+- Entity relationships preserve provenance.
+- Media reports preserve original file integrity.
+- Investigation permissions prevent unauthorized access.
+- Coverage gaps do not create duplicate tasks.
+- Follow-up tasks link to their original stories.
+- Advertising revenue matches recorded financial transactions.
+- Expired licenses prevent unauthorized distribution.
+- Publishing cannot bypass approval.
+- Thumbnail experiments preserve their measured data.
+- Accessibility reports identify missing required assets.
+- Syndication respects partner permissions.
+- Control Tower reflects actual system states.
+- Autonomous agents cannot exceed assigned permissions.
+- Every consequential operation creates an audit record.
 
-### رسالة — Monday, December 7, 2026, 2:34:29 AM EET
+No module is considered complete solely because its page exists.
 
-Consolidated status before I stop for the night. Nothing published to any destination, nothing touched in the mirsad repo.
+============================================================
+PART 8 — IMPLEMENTATION PRIORITY
+============================================================
 
-THE ONE ACTION FOR HIM AT 11:00 (ready to hand over, ~8 taps)
-Create a Cloudflare API token with two permissions (Account → Workers Scripts → Edit, and Account → D1 → Edit), then add it in GitHub as a repository secret named CLOUDFLARE_API_TOKEN. Exact path: dash.cloudflare.com → profile menu → API Tokens → Create Token → Create Custom Token → name it anything, add those two Account permissions → Create → copy. Then github.com/elsayedabosama1-cmyk/mersad-command → Settings → Secrets and variables → Actions → New repository secret → name CLOUDFLARE_API_TOKEN → paste → Add. After that he never pastes code again: every push to platform-dev that touches the worker deploys it automatically.
+Implement in this order:
 
-DEPLOY SETUP (52dc3e8, pushed)
-platform/worker/wrangler.toml names the worker mersadplatform, points at src/index.js, and binds D1 as DB → mirsad_db. .github/workflows/deploy-platform.yml deploys on push to platform-dev (and has a manual Run workflow button). The first run already fired on that commit and failed at exactly one step, "wrangler deploy", because the secret does not exist yet; setup and checkout passed, so the plumbing is right. Once he adds the secret I re-run it, then the worker seeds its own schema on first request, I set the owner password and verify a real login as role owner.
+PHASE A — Foundation:
+- Repository audit.
+- Shared data architecture.
+- Permissions.
+- Event and audit infrastructure.
 
-MODULES SINCE THE LAST CONSOLIDATED REPORT (all pushed, all tested against the real database)
-534b6ad listening, e61d47f sentiment on 1,974 comments, 86253af one story → six platform drafts, 51e9080+bded3eb best publishing hour (a real bug fixed there: Facebook's +0000 timestamps collapsed every hour into one bucket; now 24 hours with data, strongest 12:00 Cairo), 3179af6 media rights, 9e806e4 team collaboration, 6063230 content DNA. Tests: 77 passing, 0 failing.
+PHASE B — Intelligence:
+- EARLY WARNING.
+- KNOWLEDGE GRAPH.
+- MEDIA FORENSICS.
+- NEWS GAP DETECTOR.
 
-WHAT IS HONESTLY EMPTY
-Content DNA returns "not enough published content" because all 1,137 items in the database are drafts, none approved or published. It builds a style fingerprint only from our own published text, so it refuses rather than learning our voice from other outlets' copy. That resolves itself the first time he approves and publishes a story.
+PHASE C — Editorial Operations:
+- INVESTIGATION DESK.
+- FOLLOW-UP GENERATOR.
 
-STILL BLOCKED, unchanged: modules that need platform or financial credentials he has not supplied stay visibly labelled as blocked in the product rather than faked. The Cloudflare account API still returns 404 for every account-scoped route from my side, which is why the repository route matters; if the workflow fails after the secret is added, its log will name the real reason and I will report that exact text.
+PHASE D — Business:
+- AD MANAGER.
+- BUSINESS INTELLIGENCE.
+- CONTENT LICENSING MARKETPLACE.
 
-Next run: continue the priority list with crisis room (#24) and newsletter (#28), one module, one commit, short report.
+PHASE E — Distribution:
+- DISTRIBUTION ENGINE.
+- SMART THUMBNAIL LAB.
+- CONTENT ACCESSIBILITY.
+- CONTENT SYNDICATION.
+
+PHASE F — Unified Operations:
+- CONTROL TOWER.
+- AUTONOMOUS WORKFLOW AGENT.
+
+Complete and test each phase before expanding the next.
+
+Do not block independent work unnecessarily, but preserve dependency order.
+
+============================================================
+PART 9 — GITHUB DELIVERY
+============================================================
+
+For each implementation phase:
+
+1. Commit working changes with meaningful commit messages.
+2. Run tests and builds.
+3. Update documentation.
+4. Report actual test results.
+5. Push changes through the authorized GitHub workflow.
+6. Create or update a Pull Request when appropriate.
+7. Verify GitHub Actions results.
+8. Preserve existing automated jobs and repository safeguards.
+
+Do not claim a push, deployment, integration, or test succeeded unless it was actually verified.
+
+============================================================
+FINAL ACCEPTANCE
+============================================================
+
+The deliverable is one integrated MIRSAD PLATFORM.
+
+All 15 approved modules must be represented in the architecture and implementation plan.
+
+Each module must have a clearly documented implementation status:
+- IMPLEMENTED AND TESTED
+- IMPLEMENTED — EXTERNAL CREDENTIALS REQUIRED
+- PARTIALLY IMPLEMENTED
+- NOT IMPLEMENTED
+
+Distinguish functional implementation from UI-only work.
+
+Provide:
+- Repository and branch links.
+- Pull Request links.
+- Commit references.
+- Test results.
+- Database migration status.
+- Integration status.
+- Remaining blockers.
+- Deployment status.
+
+START INSTRUCTION:
+Start by auditing the existing repository and integrating these approved requirements into the current architecture. Execute the work; do not return only a plan.
