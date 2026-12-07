@@ -35,6 +35,8 @@ def http_json(url, payload=None, token=None, timeout=120):
     data = None if payload is None else json.dumps(payload).encode('utf-8')
     req = urllib.request.Request(url, data=data, method='POST' if data is not None else 'GET')
     req.add_header('content-type', 'application/json')
+    # Cloudflare يحجب وكيل urllib الافتراضي (error 1010) فيجب وكيل صريح.
+    req.add_header('user-agent', 'mersad-sync/1.0')
     if token:
         req.add_header('authorization', 'Bearer ' + token)
     try:

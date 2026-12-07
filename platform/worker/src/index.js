@@ -3,7 +3,8 @@
 // سجل تدقيق، وإصدارات محتوى غير قابلة للتعديل (مفروضة في مخطط قاعدة البيانات).
 
 const enc = new TextEncoder();
-const ITER = 210000;
+// حد Cloudflare Workers لتكرارات PBKDF2 هو 100000، وأي قيمة أعلى ترفض الطلب كله.
+const ITER = 100000;
 
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), {
