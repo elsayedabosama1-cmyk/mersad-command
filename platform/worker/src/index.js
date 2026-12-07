@@ -212,13 +212,17 @@ function freeSuggest(rawText, pageName) {
   const clean = text.replace(/https?:\/\/\S+/g, ' ').replace(/[#@]\S+/g, ' ');
   const norm = arNorm(clean);
   const sentences = clean.split(/[.!؟?\n]+/).map((x) => x.trim()).filter((x) => x.length > 1);
+  const head = clean.slice(0, 140);
   const freq = new Map();
   const display = new Map();
-  (clean.match(/[\u0600-\u06FF]{3,}/g) || []).forEach((w) => {
-    const n = arNorm(w);
-    if (AR_STOP.has(w) || AR_STOP.has(n)) return;
-    freq.set(n, (freq.get(n) || 0) + 1);
-    if (!display.has(n)) display.set(n, w);
+  (clean.match(/[\u0621-\u064A]{3,}/g) || []).forEach((w) => {
+    if (AR_STOP.has(w)) return;
+    const bare = w.replace(/^ال/, '');
+    const n = arNorm(bare);
+    if (n.length < 3 || AR_STOP.has(n) || AR_STOP.has(w)) return;
+    const boost = head.includes(w) ? 2 : 1;
+    freq.set(n, (freq.get(n) || 0) + boost);
+    if (!display.has(n) || w.length > display.get(n).length) display.set(n, w);
   });
   const keywords = [...freq.entries()]
     .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
@@ -231,26 +235,33 @@ function freeSuggest(rawText, pageName) {
     if (hits > catHits) { catHits = hits; cat = c.key; }
   });
   const cut = (str, n) => {
-    const t = String(str || '').trim();
+    const t = String(str || '').trim().replace(/[،,;؛:\s]+$/, '');
     if (t.length <= n) return t;
-    const head = t.slice(0, n);
-    const i = head.lastIndexOf(' ');
-    return (i > 20 ? head.slice(0, i) : head).trim() + '…';
+    const h = t.slice(0, n);
+    const k = h.lastIndexOf(' ');
+    return (k > 20 ? h.slice(0, k) : h).trim() + '…';
   };
   const score = (str) => keywords.reduce((n, k) => n + (arNorm(str).includes(arNorm(k)) ? 1 : 0), 0);
   const best = sentences.slice().sort((a, b) => score(b) - score(a))[0] || '';
   const numSentence = sentences.find((x) => /[0-9٠-٩]/.test(x)) || '';
   const titles = [];
-  const pushTitle = (t) => { const v = String(t || '').trim(); if (v.length > 12 && !titles.includes(v)) titles.push(v); };
-  pushTitle(cut(sentences[0] || '', 60));
-  pushTitle(cut(best, 65));
-  if (numSentence) pushTitle(cut(numSentence, 65));
-  if (cat && keywords.length) pushTitle(cut(cat + ': ' + keywords.slice(0, 3).join(' و '), 60));
-  if (keywords.length >= 2) pushTitle(cut(keywords[0] + ' و' + keywords[1] + ' — ' + (cat || 'خبر'), 60));
+  const base = (t) => String(t || '').replace(/…$/, '').trim();
+  const pushTitle = (t) => {
+    const v = cut(t, 62);
+    if (v.length < 13) return;
+    if (titles.some((x) => base(x) === base(v) || base(x).indexOf(base(v)) === 0 || base(v).indexOf(base(x)) === 0)) return;
+    titles.push(v);
+  };
+  pushTitle(sentences[0] || '');
+  pushTitle(best);
+  if (numSentence) pushTitle(numSentence);
+  if (cat && keywords.length >= 2) pushTitle(cat + ': ' + keywords.slice(0, 3).join(' و '));
+  if (keywords.length >= 2) pushTitle(keywords[0] + ' و' + keywords[1] + (cat ? ' — ' + cat : ''));
+  if (keywords.length) pushTitle(keywords.slice(0, 3).join(' · '));
   const tags = [];
   const addTag = (t) => {
-    const v = '#' + String(t).replace(/[\s#]+/g, '_').replace(/[^\u0600-\u06FF0-9A-Za-z_]/g, '');
-    if (v.length > 2 && !tags.includes(v)) tags.push(v);
+    const v = '#' + String(t).replace(/[\s#]+/g, '_').replace(/[^\u0621-\u064A0-9A-Za-z_]/g, '');
+    if (v.length > 3 && !tags.includes(v)) tags.push(v);
   };
   if (cat) addTag(cat);
   keywords.slice(0, 8).forEach(addTag);
