@@ -14,6 +14,7 @@ import * as ti from '../lib/timing.js';
 import * as ri from '../lib/rights.js';
 import * as cb from '../lib/collab.js';
 import * as wn from '../lib/warnings.js';
+import * as kg from '../lib/graph.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -299,6 +300,12 @@ export function createServer({ db }) {
     ['GET', /^\/api\/warnings\/(\d+)\/evidence$/, {}, (c) => ({ status: 200, body: { evidence: wn.evidenceFor(db, Number(c.params[0])) } })],
     ['POST', /^\/api\/topics\/(\d+)\/warn$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: wn.raise(db, c.user.id, Number(c.params[0]), { windowHours: Number(c.body.window_hours || 24) }) })],
     ['POST', /^\/api\/warnings\/(\d+)\/review$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: wn.review(db, c.user.id, Number(c.params[0]), { decision: c.body.decision, note: c.body.note || null }) })],
+    ['POST', /^\/api\/entities$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: kg.addEntity(db, c.user.id, c.body) })],
+    ['POST', /^\/api\/entities\/merge$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: kg.mergeEntities(db, c.user.id, Number(c.body.keep_id), Number(c.body.drop_id)) })],
+    ['GET', /^\/api\/entities\/(\d+)$/, {}, (c) => ({ status: 200, body: kg.neighbors(db, Number(c.params[0])) })],
+    ['POST', /^\/api\/entities\/link$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: kg.link(db, c.user.id, Number(c.body.from_id), Number(c.body.to_id), c.body.kind, { evidenceUrl: c.body.evidence_url || null, evidenceItemId: c.body.evidence_item_id ? Number(c.body.evidence_item_id) : null, note: c.body.note || null }) })],
+    ['POST', /^\/api\/items\/(\d+)\/mentions$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: kg.extractMentions(db, c.user.id, Number(c.params[0])) })],
+    ['GET', /^\/api\/items\/(\d+)\/mentions$/, {}, (c) => ({ status: 200, body: { mentions: kg.mentionsFor(db, Number(c.params[0])) } })],
 
 
     // Best time predictor (real comment engagement by hour)
