@@ -268,9 +268,17 @@ function composeView(key){
   var fb=res[0]||{},acc=res[1]||{},a=acc.account||{};
   var page=((fb.pages||[]).filter(function(x){return x.key===key})[0])||null;
   var ok=!!(page&&page.connected);
+  var pgs=(fb.pages||[]).map(function(p){
+   var on=!!p.connected;
+   return '<label style="display:flex;gap:8px;align-items:center;padding:7px 0;border-top:1px solid #1b2b4c">'+
+    '<input type="checkbox" data-id="'+esc(p.key)+'" data-name="'+esc(p.name)+'"'+(p.key===key?' checked':'')+(on?'':' disabled')+'>'+
+    '<span style="flex:1">'+esc(p.name)+'</span>'+
+    (on?'<span class="chip ok">مربوطة</span>':'<span class="chip bad">غير مربوطة</span>')+'</label>'+
+    (on?'':'<div class="sub" style="color:#ff8a8a;margin:-2px 0 6px">'+esc(p.reason||'السبب غير معروف')+'</div>');
+  }).join('')||'<div class="empty">مفيش صفحات فيسبوك مسجّلة.</div>';
   var s='<button class="back" data-act="open-account" data-id="'+esc(key)+'">→ '+esc(a.name||key)+'</button>';
   s+='<div class="card"><h3>إنشاء منشور — '+esc(a.name||key)+'</h3>'+
-   '<div class="sub" style="margin-top:4px">'+(ok?'الصفحة مربوطة والرمز عليه CREATE_CONTENT. اللي هتنشره هنا بيروح على الصفحة نفسها، وضغطة النشر هي موافقتك.':'الصفحة مش مربوطة: '+esc((page&&page.reason)||'السبب غير معروف')+' — تقدر تكتب وتشوف المعاينة، والنشر هيترفض بسببه.')+'</div>'+
+   '<div class="sub" style="margin-top:4px">'+(ok?'الصفحة مربوطة والرمز عليه CREATE_CONTENT. اللي هتنشره هنا بيروح على الصفحات اللي بتعلّم عليها، وضغطة النشر هي موافقتك.':'الصفحة مش مربوطة: '+esc((page&&page.reason)||'السبب غير معروف')+' — تقدر تكتب وتشوف المعاينة، والنشر هيترفض بسببه.')+'</div>'+
    '<label>النص</label><textarea id="cpText" rows="6" placeholder="اكتب المنشور..."></textarea>'+
    '<label>صور (لحد ١٠ صور، مجموع ٤٠ ميجا)</label><input id="cpImg" type="file" accept="image/*" multiple>'+
    '<label>فيديو (ملف واحد، لحد ٩٥ ميجا)</label><input id="cpVid" type="file" accept="video/*">'+
@@ -278,11 +286,23 @@ function composeView(key){
    '<button class="ghost" data-act="ai" data-v="hashtags">اقترح هاشتاجات</button>'+
    '<button class="ghost" data-act="ai" data-v="rewrite">أعد الصياغة</button></div>'+
    '<div class="sub" id="cpAi" style="margin-top:6px"></div>'+
-   '<div class="btns"><button class="act" data-act="compose-publish" data-id="'+esc(key)+'">انشر على الصفحة</button></div>'+
+   '<div class="sec">الصفحات</div>'+
+   '<div class="sub">علّم على الصفحات اللي المنشور يروحلها. كل صفحة بتتسجل لوحدها، والنشر بيمشي صفحة صفحة.</div>'+
+   '<div id="cpPages">'+pgs+'</div>'+
+   '<div class="sub" id="cpPagesMsg" style="margin-top:4px"></div>'+
+   '<div class="btns"><button class="act" data-act="compose-publish" data-id="'+esc(key)+'">انشر على الصفحات المختارة</button></div>'+
    '<div class="status" id="cpMsg"></div></div>';
   s+='<div class="card"><h3>معاينة</h3><div id="cpPrev"></div></div>';
   ST.acc=acc;
   q('#app').innerHTML=s;
+  var pgBox=q('#cpPages');
+  function cpPageCount(){
+   var n=pgBox?pgBox.querySelectorAll('input[type=checkbox]:checked:not([disabled])').length:0;
+   var el=q('#cpPagesMsg');
+   if(el)el.textContent=n?('هينشر على '+ar(n)+' صفحة'):'مفيش صفحة مختارة — علّم على صفحة واحدة على الأقل.';
+  }
+  if(pgBox)pgBox.addEventListener('change',cpPageCount);
+  cpPageCount();
   var t=q('#cpText'),im=q('#cpImg'),vi=q('#cpVid');
   function drawPrev(){
    var txt=t.value||'',imgs=im.files?[].slice.call(im.files):[],vid=vi.files&&vi.files[0];
@@ -1258,38 +1278,76 @@ document.addEventListener('click',function(ev){
      '<div>'+(r.items||[]).map(function(x){return '<button class="chip" data-act="ai-use" data-v="'+esc(x)+'">'+esc(x)+'</button>'}).join(' ')+'</div>'+warn;})
    .catch(function(e){b.disabled=false;box.textContent='تعذّرت المساعدة: '+e.message});return}
  if(act==='ai-use'){var v=b.getAttribute('data-v'),ta=q('#cpText');if(ta){ta.value=(ta.value?ta.value+'\n':'')+v;ta.oninput&&ta.oninput()}return}
- if(act==='compose-publish'){var k2=b.getAttribute('data-id'),msg=q('#cpMsg'),tx2=q('#cpText').value||'';
+ if(act==='compose-publish'){
+  var msg=q('#cpMsg'),tx2=q('#cpText').value||'';
   var imgs=q('#cpImg').files,vid=q('#cpVid').files&&q('#cpVid').files[0];
+  var box=q('#cpPages'),cbs=box?[].slice.call(box.querySelectorAll('input[type=checkbox]')):[],keys=[],names={};
+  cbs.forEach(function(cb){names[cb.getAttribute('data-id')]=cb.getAttribute('data-name')||cb.getAttribute('data-id');if(cb.checked&&!cb.disabled)keys.push(cb.getAttribute('data-id'))});
+  if(!keys.length){if(msg)msg.textContent='مفيش صفحة مختارة: علّم على الصفحات اللي المنشور يروحلها الأول.';toast('اختار صفحة واحدة على الأقل',1);return}
   if(!tx2.trim()&&(!imgs||!imgs.length)&&!vid){toast('اكتب نص أو ضيف صورة أو فيديو الأول',1);return}
   if(vid&&imgs&&imgs.length){toast('فيسبوك مش بيقبل صور وفيديو في نفس المنشور: اختار واحد',1);return}
-  b.disabled=true;msg.textContent='جاري تجهيز الملفات...';
   var list=imgs?[].slice.call(imgs):[];
-  var ck=Date.now().toString(36)+Math.random().toString(36).slice(2,10);
-  var hd={authorization:'Bearer '+token()},tried=false;
+  var ck0=Date.now().toString(36)+Math.random().toString(36).slice(2,10);
+  var hd={authorization:'Bearer '+token()};
+  var results=keys.map(function(k){return {key:k,name:names[k]||k,state:'wait'}});
   function parse(r){return r.json().catch(function(){return {}}).then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})}
-  function show(j){b.disabled=false;
-   msg.innerHTML=(j.url?('اتنشر على فيسبوك: <a href="'+esc(j.url)+'" target="_blank" rel="noreferrer">'+esc(j.url)+'</a>'):'اتنشر')+
-    (j.fbPostId?(' <button class="chip" data-act="compose-delete" data-id="'+esc(String(j.fbPostId))+'" data-key="'+esc(k2)+'">احذف المنشور من فيسبوك</button>'):'');
-   toast(j.duplicate?'المنشور كان اتنشر فعلًا من المحاولة اللي قبلها':'اتنشر على الصفحة')}
-  function fail(e){b.disabled=false;var why=netReason(e);msg.textContent='فشل النشر: '+why;toast('فشل النشر: '+why,1)}
-  function send(files){
-   var fd=new FormData();fd.append('key',k2);fd.append('text',tx2);fd.append('ck',ck);
-   for(var i=0;i<files.length;i++)fd.append('images',files[i],files[i].name||('image'+i+'.jpg'));
-   return uploadWithTimeout('/api/compose/publish',{method:'POST',headers:hd,body:fd},120000).then(parse);
+  function isNet(e){return !!(e&&(e.name==='TypeError'||/Failed to fetch|Load failed|NetworkError|fetch failed/i.test(String(e.message||''))))}
+  function draw(){
+   var okN=results.filter(function(r){return r.state==='ok'}).length;
+   var badN=results.filter(function(r){return r.state==='fail'}).length;
+   var head=(badN&&okN)?('نشر جزئي: نجح '+ar(okN)+' من '+ar(results.length)+' صفحة'):
+    ((badN&&!okN)?('فشل على كل الصفحات المختارة ('+ar(badN)+')'):
+    ((okN===results.length)?('اتنشر على '+ar(okN)+' صفحة'):('جاري النشر… '+ar(okN+badN)+' من '+ar(results.length))));
+   var h='<div style="font-weight:600;margin-bottom:6px">'+esc(head)+'</div>';
+   results.forEach(function(r){
+    h+='<div style="border-top:1px solid #1b2b4c;padding:7px 0"><div style="font-weight:600">'+esc(r.name)+'</div>';
+    if(r.state==='ok'){
+     h+='<div class="sub" style="word-break:break-all">اتنشر: <a href="'+esc(r.url||'')+'" target="_blank" rel="noreferrer">'+esc(r.url||'')+'</a>'+(r.duplicate?' (كان اتنشر قبل كده)':'')+'</div>'+
+      (r.fbPostId?'<button class="chip" data-act="compose-delete" data-id="'+esc(String(r.fbPostId))+'" data-key="'+esc(r.key)+'">احذف من '+esc(r.name)+'</button>':'');
+    }else if(r.state==='fail'){
+     h+='<div class="sub" style="color:#ff8a8a">فشل: '+esc(r.reason||'سبب غير معروف')+'</div>';
+    }else if(r.state==='run'){
+     h+='<div class="sub">جاري النشر…</div>';
+    }else{
+     h+='<div class="sub">في الانتظار</div>';
+    }
+    h+='</div>';
+   });
+   msg.innerHTML=h;
   }
-  Promise.all(list.map(shrinkImg)).then(function(files){
-   if(vid){
-    msg.textContent='جاري رفع الفيديو ونشره... (ممكن ياخد دقيقة)';
-    return uploadWithTimeout('/api/compose/video?key='+encodeURIComponent(k2)+'&text='+encodeURIComponent(tx2)+'&name='+encodeURIComponent(vid.name),{method:'POST',headers:Object.assign({'content-type':vid.type||'video/mp4'},hd),body:vid},180000).then(parse).then(show).catch(fail);
+  function sendTo(key,files){
+   var ck=ck0+'-'+key,tried=false;
+   function once(){
+    var fd=new FormData();fd.append('key',key);fd.append('text',tx2);fd.append('ck',ck);
+    for(var i=0;i<files.length;i++)fd.append('images',files[i],files[i].name||('image'+i+'.jpg'));
+    return uploadWithTimeout('/api/compose/publish',{method:'POST',headers:hd,body:fd},120000).then(parse);
    }
-   msg.textContent='جاري النشر على الصفحة...';
-   return send(files).catch(function(e){
-     var net=(e&&(e.name==='TypeError'||/Failed to fetch|Load failed|NetworkError|fetch failed/i.test(String(e.message||''))));
-     if(!net||tried)throw e;
-     tried=true;msg.textContent='الاتصال اتقطع. بحاول تاني مرة واحدة...';
-     return new Promise(function(r){setTimeout(r,2500)}).then(function(){return send(files)});
-    }).then(show).catch(fail);
-  }).catch(fail);return}
+   return once().catch(function(e){
+    if(!isNet(e)||tried)throw e;
+    tried=true;return new Promise(function(r){setTimeout(r,2500)}).then(once);
+   });
+  }
+  function sendVideo(key){
+   return uploadWithTimeout('/api/compose/video?key='+encodeURIComponent(key)+'&text='+encodeURIComponent(tx2)+'&name='+encodeURIComponent(vid.name),{method:'POST',headers:Object.assign({'content-type':vid.type||'video/mp4'},hd),body:vid},180000).then(parse);
+  }
+  b.disabled=true;draw();
+  Promise.all(list.map(shrinkImg)).then(function(files){
+   var i=0;
+   function step(){
+    if(i>=results.length)return Promise.resolve();
+    var r=results[i++];r.state='run';draw();
+    var p=vid?sendVideo(r.key):sendTo(r.key,files);
+    return p.then(function(j){r.state='ok';r.url=j.url||'';r.fbPostId=j.fbPostId||'';r.duplicate=!!j.duplicate;draw();return step()},
+      function(e){r.state='fail';r.reason=netReason(e);draw();return step()});
+   }
+   return step().then(function(){
+    b.disabled=false;draw();
+    var bad=results.filter(function(x){return x.state==='fail'}).length;
+    toast(bad?((bad===results.length)?'فشل النشر على كل الصفحات':('نشر جزئي: نجح '+ar(results.length-bad)+' من '+ar(results.length))):('اتنشر على '+ar(results.length)+' صفحة'),bad?1:0);
+   });
+  }).catch(function(e){b.disabled=false;var why=netReason(e);msg.textContent='فشل النشر: '+why;toast('فشل النشر: '+why,1)});
+  return}
+
  if(act==='compose-delete'){var pid=b.getAttribute('data-id'),kk=b.getAttribute('data-key');
   if(!pid)return;if(!confirm('أحذف المنشور من فيسبوك نهائي؟'))return;
   b.disabled=true;var old=b.textContent;b.textContent='جاري الحذف...';
