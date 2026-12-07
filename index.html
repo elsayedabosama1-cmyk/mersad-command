@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0a1428">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="مرصد">
+<title>مرصد | مركز القيادة الإعلامية</title>
+<style>
+html, body { margin: 0; min-height: 100%; background: #0a1428; }
+.mcc { --gold: #d9a93a; --navy: #0a1428; --card: #12203d; --ln: #243a66; --tx: #eef1fa; --mut: #9aa8c6; background: radial-gradient(120% 60% at 50% 0, #14305f 0, #0a1428 60%); color: var(--tx); font-family: "IBM Plex Sans Arabic", "Noto Sans Arabic", system-ui, sans-serif; padding: 16px 14px 28px; box-sizing: border-box; min-height: 100vh; }
+.mcc * { box-sizing: border-box; }
+.mcc h1 { font-size: 22px; margin: 4px 0 0; line-height: 1.3; }
+.mcc h2 { font-size: 16px; margin: 0 0 8px; color: var(--gold); }
+.mcc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.mcc-en { font: 600 10px/1 Inter, sans-serif; letter-spacing: .14em; color: var(--mut); direction: ltr; text-align: right; }
+.mcc-badge { background: #24365e; border: 1px solid var(--gold); color: var(--gold); border-radius: 99px; padding: 4px 10px; font-size: 12px; white-space: nowrap; }
+.mcc-snap, .mcc-src, .mcc-foot { color: var(--mut); font-size: 12px; margin: 8px 0; line-height: 1.6; }
+.mcc-hub { position: relative; height: 330px; margin: 14px 8px 40px; }
+.mcc-lines { position: absolute; inset: 0; width: 100%; height: 100%; }
+.mcc-lines line { stroke-width: .6; vector-effect: non-scaling-stroke; stroke-width: 1.5px; }
+.mcc-l-live { stroke: var(--gold); } .mcc-l-off { stroke: #3a4a70; stroke-dasharray: 4 4; } .mcc-l-unk { stroke: #3a4a70; stroke-dasharray: 2 4; }
+.mcc-core { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 96px; height: 96px; border-radius: 50%; border: 2px solid var(--gold); background: #0f2550; display: flex; flex-direction: column; align-items: center; justify-content: center; box-shadow: 0 0 28px #d9a93a40; }
+.mcc-core b { font-size: 22px; color: var(--gold); } .mcc-core span { font-size: 11px; color: var(--mut); }
+.mcc-node { background: var(--card); border: 1px solid var(--ln); border-radius: 12px; padding: 6px 9px; display: flex; flex-direction: column; gap: 2px; font-size: 12px; }
+.mcc-hub .mcc-node { position: absolute; transform: translate(-50%, -50%); width: 104px; text-align: center; align-items: center; }
+.mcc-node b { font-size: 13px; } .mcc-node span { font-size: 11px; color: var(--mut); }
+.mcc-n-live { border-color: var(--gold); } .mcc-n-live span { color: #7fe0a4; } .mcc-n-off { opacity: .75; } .mcc-n-off span { color: #f0b36a; }
+.mcc-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.mcc-tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 12px; }
+.mcc-tile { background: var(--card); border: 1px solid var(--ln); border-radius: 14px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.mcc-tile span { font-size: 12px; color: var(--mut); } .mcc-tile b { font-size: 26px; color: var(--gold); line-height: 1.2; } .mcc-tile em { font-style: normal; font-size: 11px; color: var(--mut); }
+.mcc-tile.is-na b { color: #5d6f96; }
+.mcc-card { background: var(--card); border: 1px solid var(--ln); border-radius: 16px; padding: 14px; margin-bottom: 12px; }
+.mcc-tbl { display: grid; gap: 4px; margin-top: 8px; } .mcc-tr { display: grid; grid-template-columns: 1.2fr .6fr 1.4fr; gap: 6px; font-size: 13px; padding: 7px 0; border-bottom: 1px solid var(--ln); } .mcc-th { color: var(--mut); font-size: 12px; }
+.mcc-row { display: flex; align-items: center; gap: 18px; }
+.mcc-ring { width: 104px; height: 104px; border-radius: 50%; display: grid; place-items: center; flex: none; }
+.mcc-ring > div { width: 74px; height: 74px; border-radius: 50%; background: var(--card); display: flex; flex-direction: column; align-items: center; justify-content: center; } .mcc-ring b { font-size: 22px; } .mcc-ring span { font-size: 11px; color: var(--mut); }
+.mcc-legend, .mcc-feed, .mcc-svc, .mcc-un, .mcc-mod { list-style: none; margin: 0; padding: 0; }
+.mcc-legend li { display: flex; align-items: center; gap: 8px; font-size: 13px; padding: 4px 0; } .mcc-legend i { width: 10px; height: 10px; border-radius: 50%; } .mcc-legend b { margin-inline-start: auto; } .mcc-na { border: 1px dashed #5d6f96; }
+.mcc-feed li { display: flex; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--ln); font-size: 13px; line-height: 1.6; } .mcc-time { color: var(--gold); font-weight: 700; flex: none; width: 44px; }
+.mcc-feed b { display: block; font-size: 12px; color: var(--mut); } .mcc-feed a { color: var(--tx); text-decoration: none; }
+.mcc-svc li { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px solid var(--ln); font-size: 13px; flex-wrap: wrap; } .mcc-svc em { font-style: normal; color: var(--mut); font-size: 12px; margin-inline-start: auto; }
+.mcc-svc i { width: 9px; height: 9px; border-radius: 50%; } .mcc-svc .ok { background: #5fd28e; } .mcc-svc .unk { background: #8a97b6; }
+.mcc-un li { padding: 8px 0; border-bottom: 1px solid var(--ln); display: flex; flex-direction: column; gap: 2px; font-size: 13px; } .mcc-un span { color: var(--mut); font-size: 12px; }
+.mcc-mod { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; } .mcc-mod li { border: 1px solid var(--ln); border-radius: 12px; padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; font-size: 13px; position: relative; } .mcc-mod em { font-style: normal; color: var(--gold); font-size: 11px; } .mcc-mod span { font-size: 11px; color: var(--mut); }
+.mcc-m-on { border-color: var(--gold) !important; } .mcc-m-later { opacity: .6; }
+@media (min-width: 760px) { .mcc { max-width: 900px; margin: 0 auto; } .mcc-tiles { grid-template-columns: repeat(3, 1fr); } .mcc-mod { grid-template-columns: repeat(3, 1fr); } .mcc-hub { height: 380px; } }
+.mcc-open { border-color: var(--gold); }
+
+.mcc-na-t{color:#5d6f96}
+a{color:inherit}
+</style></head><body>
+<div class="mcc" id="app" dir="rtl">
+<header class="mcc-head"><div><div class="mcc-en">MERSAD MEDIA COMMAND CENTER</div><h1>مرصد | مركز القيادة الإعلامية</h1></div><span class="mcc-badge">المرحلة ١</span></header>
+<p class="mcc-snap" id="stale" hidden style="color:#d9a93a">أنت غير متصل أو تعذر جلب البيانات. الأرقام المعروضة قد تكون قديمة.</p>
+<p class="mcc-snap" id="snap">جاري تحميل البيانات...</p>
+<section class="mcc-hub" aria-label="خريطة المنصات"><svg viewBox="0 0 100 100" preserveAspectRatio="none" class="mcc-lines" id="lines" aria-hidden="true"></svg><div class="mcc-core"><b>مرصد</b><span>المركز</span></div><div id="nodes"></div></section>
+<div class="mcc-sides" id="sides"></div>
+<section class="mcc-tiles" id="tiles"></section>
+<section class="mcc-card"><h2>مقارنة الصفحات</h2><p class="mcc-src">المصدر: واجهة ميتا Graph عبر المزامنة، آخر ٢٠ منشورا لكل صفحة</p><div class="mcc-tbl" id="tbl"></div></section>
+<section class="mcc-card"><h2>حالة محتوى الموقع</h2><div class="mcc-row"><div class="mcc-ring" id="ring"><div><b id="pub">—</b><span>منشور</span></div></div><ul class="mcc-legend" id="legend"></ul></div><p class="mcc-src" id="srcnote"></p></section>
+<section class="mcc-card"><h2>آخر النشاط</h2><ul class="mcc-feed" id="feed"></ul></section>
+<section class="mcc-card"><h2>حالة الخدمات</h2><ul class="mcc-svc" id="svc"></ul></section>
+<section class="mcc-card"><h2>غير متاح حاليا</h2><p class="mcc-src">لا أرقام تقديرية. كل بند يظهر لما نربط مصدره.</p><ul class="mcc-un" id="un"></ul></section>
+<section class="mcc-card"><h2>وحدات المنظومة</h2><ul class="mcc-mod" id="mods"></ul></section>
+<p class="mcc-foot">لا يُنشر شيء من هذه الصفحة. أرقام بدون مصدر لا تظهر. تتحدث كل ٥ دقائق.</p>
+</div>
+<script>
+const BASE='https://elsayedabosama1-cmyk.github.io/mirsad/data/';
+const $=id=>document.getElementById(id);
+const nf=new Intl.NumberFormat('ar-EG');
+const num=n=>nf.format(n);
+const tf=(o)=>new Intl.DateTimeFormat('ar-EG',Object.assign({timeZone:'Africa/Cairo'},o));
+const hm=ms=>tf({hour:'2-digit',minute:'2-digit',hour12:false}).format(ms);
+const dayhm=ms=>tf({day:'numeric',month:'long'}).format(ms)+' '+hm(ms);
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+function li(parent,html){const l=el('li');parent.appendChild(l);return l}
+let NODES=[['مرصد الاقتصادية','unk','جاري التحميل',50,6],['By the Way','unk','جاري التحميل',86,28],['بتوقيت المحلة','off','غير مقروءة هنا',86,72],['صفحة النائب','off','غير مقروءة هنا',50,94],['صفحة الحزب','off','غير مقروءة هنا',14,72],['يوتيوب','unk','جاري التحميل',14,28]];
+async function getRel(n){const r=await fetch(n+'?t='+Date.now(),{cache:'no-store'});if(!r.ok)throw new Error(n+' '+r.status);return r.json()}
+function drawStatic(){
+ const nodes=$('nodes'),lines=$('lines');nodes.textContent='';lines.textContent='';
+ NODES.forEach(([n,s,l,x,y])=>{
+  const ln=document.createElementNS('http://www.w3.org/2000/svg','line');ln.setAttribute('x1',50);ln.setAttribute('y1',50);ln.setAttribute('x2',x);ln.setAttribute('y2',y);ln.setAttribute('class','mcc-l-'+s);lines.appendChild(ln);
+  const d=el('div','mcc-node mcc-n-'+s);d.style.left=x+'%';d.style.top=y+'%';d.appendChild(el('b',null,n));d.appendChild(el('span',null,l));nodes.appendChild(d)});
+ const un=$('un');un.textContent='';
+ [['المتابعون والأعضاء','محتاج صلاحيات قراءة الإحصائيات من ميتا لكل صفحة'],['الوصول والمشاهدات والتفاعل','نفس الصلاحيات. لا أرقام تقديرية'],['أرقام بتوقيت المحلة والنائب والحزب','موجودة في اللوحة الخاصة فقط، مش منشورة هنا'],['تطبيق مرصد','لا يوجد قياس للنشاط داخله حاليا'],['زيارات الموقع','لا يوجد مصدر قياس مفعّل'],['المنشورات المجدولة وقيد المراجعة','لا يوجد سجل جدولة مخزّن']].forEach(([a,b])=>{const l=el('li');l.appendChild(el('b',null,a));l.appendChild(el('span',null,b));un.appendChild(l)});
+ const mods=$('mods');mods.textContent='';
+ [['١','مركز القيادة','المرحلة ١','on'],['٢','المنصات والحسابات','المرحلة ١','on'],['٣','غرفة الأخبار','المرحلة ١','on'],['٤','النشر والجدولة','المرحلة ٢','next'],['٥','التحليلات','المرحلة ٢','next'],['٦','الجمهور والتفاعل','المرحلة ٢','next'],['٧','المهام وفريق العمل','المرحلة ٣','later'],['٨','استوديو التصميم','المرحلة ٣','later'],['٩','الأرشيف','المرحلة ٣','later'],['١٠','بلاغات المحلة','المرحلة ٣','later'],['١١','الأمان والصلاحيات','المرحلة ٣','later']].forEach(([n,t,p,s])=>{const l=el('li','mcc-m-'+s);l.appendChild(el('em',null,n));l.appendChild(el('b',null,t));l.appendChild(el('span',null,p));mods.appendChild(l)});
+}
+async function getJson(name){const r=await fetch(BASE+name+'?t='+Date.now(),{cache:'no-store'});if(!r.ok)throw new Error(name+' '+r.status);return r.json()}
+function safeUrl(u){try{const x=new URL(u);return x.protocol==='https:'&&/(^|\.)facebook\.com$/.test(x.hostname)?x.href:null}catch(e){return null}}
+async function load(){
+ let fb=null,ss=null,yt=null;
+ try{fb=await getJson('fb_pages.json')}catch(e){}
+ try{ss=await getJson('sources_status.json')}catch(e){} try{yt=await getRel('data/videos.json')}catch(e){}
+ const parts=[];
+ if(fb)parts.push('الصفحات '+dayhm(fb.updated));
+ if(ss)parts.push('الموقع '+dayhm(ss.at));
+ $('stale').hidden=!!(fb&&ss)&&navigator.onLine;$('snap').textContent=parts.length?('آخر تحديث للبيانات: '+parts.join('، ')):'تعذر تحميل البيانات. لا أرقام تظهر بدونها.';
+ const P=fb&&fb.pages||{}; const vids=((yt&&yt.videos)||[]).filter(v=>v&&/^[\w-]{11}$/.test(v.id)).sort((a,b)=>b.at-a.at); const y24=vids.filter(v=>Date.now()-v.at<864e5).length; NODES=[['مرصد الاقتصادية',P.mirsad?'live':'unk',P.mirsad?'متصل':'غير معروف',50,6],['By the Way',P.btw?'live':'unk',P.btw?'متصل':'غير معروف',86,28],['بتوقيت المحلة','off','غير مقروءة هنا',86,72],['صفحة النائب','off','غير مقروءة هنا',50,94],['صفحة الحزب','off','غير مقروءة هنا',14,72],['يوتيوب',yt?'live':'unk',yt?'متصل':'غير معروف',14,28]]; drawStatic();const rows=['mirsad','btw'].filter(k=>P[k]).map(k=>{const ps=P[k].posts||[];const now=fb.updated;return{name:P[k].name,last:ps.length?ps[0].at:null,h24:ps.filter(x=>now-x.at<864e5).length,posts:ps}});
+ const tiles=$('tiles');tiles.textContent='';
+ const T=[['المنصات',num(NODES.length+2),'صفحات وقناة والموقع والتطبيق'],['بيانات حقيقية',num((fb?2:0)+(ss?1:0)+(yt?1:0)),'مرصد الاقتصادية، By the Way، الموقع، اليوتيوب'],['منشورات آخر ٢٤ ساعة',fb?num(rows.reduce((a,r)=>a+r.h24,0)):'—',fb?'صفحتان مربوطتان':'غير متاح'],['أخبار الموقع',ss?num(ss.published):'—',ss?('في الانتظار '+num(ss.queued)):'غير متاح'],['المتابعون','—','غير متاح بعد'],['الوصول والتفاعل','—','غير متاح بعد'],['فيديوهات يوتيوب ٢٤ ساعة',yt?num(y24):'—',yt?('إجمالي '+num(vids.length)+' فيديو في القائمة'):'غير متاح'],['آخر فيديو',vids.length?hm(vids[0].at):'—',vids.length?vids[0].t.slice(0,40):'غير متاح']];
+ T.forEach(([k,v,s])=>{const d=el('div','mcc-tile'+(v==='—'?' is-na':''));d.appendChild(el('span',null,k));d.appendChild(el('b',null,v));d.appendChild(el('em',null,s));tiles.appendChild(d)});
+ const sides=$('sides');sides.textContent='';
+ const ok=ss?ss.sources.filter(s=>s.ok).length:0;
+ const a=el('div','mcc-node '+(ss?'mcc-n-live':'mcc-n-unk'));a.appendChild(el('b',null,'الموقع الإخباري'));a.appendChild(el('span',null,ss?('متصل، '+num(ok)+' من '+num(ss.sources.length)+' مصدر يعمل'):'غير معروف'));
+ const b=el('div','mcc-node mcc-n-unk');b.appendChild(el('b',null,'تطبيق مرصد'));b.appendChild(el('span',null,'لا قياس بعد'));
+ sides.appendChild(a);sides.appendChild(b);
+ const tbl=$('tbl');tbl.textContent='';
+ const h=el('div','mcc-tr mcc-th');['الصفحة','٢٤ ساعة','آخر منشور'].forEach(t=>h.appendChild(el('span',null,t)));tbl.appendChild(h);
+ rows.forEach(r=>{const d=el('div','mcc-tr');d.appendChild(el('span',null,r.name));d.appendChild(el('span',null,num(r.h24)));d.appendChild(el('span',null,r.last?dayhm(r.last):'غير متاح'));tbl.appendChild(d)});
+ if(yt){const d=el('div','mcc-tr');d.appendChild(el('span',null,'يوتيوب – '+(yt.channel||'')));d.appendChild(el('span',null,num(y24)));d.appendChild(el('span',null,vids.length?dayhm(vids[0].at):'غير متاح'));tbl.appendChild(d)}
+ const lg=$('legend');lg.textContent='';
+ if(ss){const tot=(ss.published+ss.queued)||1;const pct=ss.published/tot*100;$('ring').style.background='conic-gradient(#d9a93a 0 '+pct+'%, #26385f '+pct+'% 100%)';$('pub').textContent=num(ss.published);
+  [['#d9a93a','منشور',num(ss.published)],['#26385f','في الانتظار',num(ss.queued)],[null,'مجدول / قيد المراجعة','غير متاح']].forEach(([c,t,v])=>{const l=el('li');const i=el('i',c?null:'mcc-na');if(c)i.style.background=c;l.appendChild(i);l.appendChild(document.createTextNode(t));l.appendChild(el('b',null,v));lg.appendChild(l)});
+  $('srcnote').textContent='المصدر: سجل المزامنة، '+dayhm(ss.at)}
+ const feed=$('feed');feed.textContent='';
+ const items=rows.flatMap(r=>r.posts.slice(0,3).map(p=>({page:r.name,t:p.t,at:p.at,url:safeUrl(p.url)}))).concat(vids.slice(0,3).map(v=>({page:'يوتيوب',t:v.t,at:v.at,url:'https://www.youtube.com/watch?v='+v.id}))).sort((x,y)=>y.at-x.at).slice(0,6);
+ if(!items.length)feed.appendChild(el('li',null,'غير متاح'));
+ items.forEach(p=>{const l=el('li');l.appendChild(el('span','mcc-time',hm(p.at)));const d=el('div');d.appendChild(el('b',null,p.page));if(p.url){const a=el('a',null,p.t);a.href=p.url;a.target='_blank';a.rel='noopener noreferrer';d.appendChild(a)}else d.appendChild(el('span',null,p.t));l.appendChild(d);feed.appendChild(l)});
+ const svc=$('svc');svc.textContent='';
+ [[ss?'ok':'unk','مزامنة الموقع كل ٣٠ دقيقة',ss?('آخر تشغيل '+hm(ss.at)):'غير معروف'],[fb?'ok':'unk','مزامنة صفحات فيسبوك',fb?('آخر تشغيل '+hm(fb.updated)):'غير معروف'],[ss?'ok':'unk','مصادر الأخبار',ss?(num(ok)+' من '+num(ss.sources.length)+' تعمل'):'غير معروف'],[yt?'ok':'unk','فيديوهات يوتيوب',yt?(num(vids.length)+' فيديو'):'غير معروف'],['unk','تطبيق مرصد','غير معروف']].forEach(([c,t,v])=>{const l=el('li');l.appendChild(el('i',c));l.appendChild(document.createTextNode(t));l.appendChild(el('em',null,v));svc.appendChild(l)});
+}
+drawStatic();load();setInterval(load,300000);
+function _st(){$('stale').hidden=navigator.onLine}addEventListener('online',()=>{_st();load()});addEventListener('offline',_st);_st();
+if('serviceWorker' in navigator)addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(()=>{}));
+</script></body></html>
