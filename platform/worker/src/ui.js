@@ -37,7 +37,10 @@ nav button .nico svg{width:20px;height:20px;display:block}
 .logocard em{font-style:normal;font-size:10px;color:#8aa0bf;letter-spacing:1.6px}
 header{position:sticky;top:0;z-index:20;background:rgba(10,20,40,.97);backdrop-filter:blur(8px);
 border-bottom:1px solid var(--ln);padding:8px 14px;display:flex;align-items:center;gap:10px}
-.brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px}
+.brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px;min-width:0;flex:1 1 auto;overflow:hidden}
+.brand>span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block}
+.brand svg{flex:0 0 22px}
+.topr{flex:0 0 auto}
 .brand em{display:block;font-style:normal;font-weight:400;font-size:10.5px;color:var(--mut)}
 .topr{margin-inline-start:auto;display:flex;align-items:center;gap:8px}
 .icobtn{position:relative;width:34px;height:34px;border-radius:50%;background:#12243f;border:1px solid var(--ln);
@@ -53,7 +56,9 @@ display:grid;place-items:center;font-weight:700;font-size:13px;border:1px solid 
 .menu{display:none}
 .bd{display:none}
 @media (max-width:900px){
- #side{position:fixed;top:0;bottom:0;inset-inline-end:0;transform:translateX(105%);transition:transform .22s;box-shadow:-8px 0 30px rgba(0,0,0,.5)}
+ #side{position:fixed;top:0;bottom:0;inset-inline-start:0;width:242px;max-width:82vw;height:100vh;
+  transform:translateX(105%);transition:transform .22s;box-shadow:-8px 0 30px rgba(0,0,0,.5);visibility:hidden}
+ body.open #side{transform:none;visibility:visible}
  body.open #side{transform:none}
  body.open .bd{display:block;position:fixed;inset:0;background:rgba(3,8,18,.6);z-index:25}
  .menu{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:#12243f;
@@ -62,6 +67,7 @@ display:grid;place-items:center;font-weight:700;font-size:13px;border:1px solid 
 }
 @media (max-width:420px){.kpis{grid-template-columns:1fr}}
 @media (max-width:560px){.who .txt{display:none}}
+@media (max-width:430px){.brand em{display:none}.brand{font-size:14px}header{padding:7px 10px;gap:8px}.topr{gap:6px}}
 /* وضع نهاري */
 body.light{--card:#ffffff;--card2:#f6f8fd;--ln:#dbe3f0;--tx:#12203d;--mut:#5a6b88;background:linear-gradient(#eef2fa,#f8fafd)}
 body.light header{background:rgba(255,255,255,.97)}
@@ -342,6 +348,7 @@ function themeToggle(){
 function shellWire(){
  var m=q('#menu');if(m)m.onclick=function(){document.body.classList.toggle('open')};
  var b=q('#bd');if(b)b.onclick=function(){document.body.classList.remove('open')};
+ document.addEventListener('keydown',function(e){if(e.key==='Escape')document.body.classList.remove('open')});
  var tb=q('#themebtn');if(tb)tb.onclick=themeToggle;
  var bl=q('#bell');if(bl)bl.onclick=function(){
   var w=ST.dash&&ST.dash.waiting?ST.dash.waiting.length:null;
