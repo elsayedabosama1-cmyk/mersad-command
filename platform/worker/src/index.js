@@ -104,7 +104,12 @@ const splitSql = (sql) => {
   return out.filter((s) => s && !s.startsWith('--'));
 };
 const applySchemaAndSeed = async (env) => {
-  const schema = splitSql(await grabSql(env, '001_schema.sql'));
+  // D1 does not support CREATE TRIGGER (its parser reads the trigger body's BEGIN as a
+  // transaction statement and refuses). The invariants those triggers express are enforced
+  // in the service layer; here we skip them and report how many were skipped.
+  const all = splitSql(await grabSql(env, '001_schema.sql'));
+  const triggers = all.filter((s) => /^create\s+trigger/i.test(s));
+  const schema = all.filter((s) => !/^create\s+trigger/i.test(s));
   for (let i = 0; i < schema.length; i += 40) {
     await env.DB.batch(schema.slice(i, i + 40).map((s) => env.DB.prepare(s)));
   }
@@ -117,7 +122,7 @@ const applySchemaAndSeed = async (env) => {
     }
     seeded = seed.length;
   }
-  return { schema: schema.length, seeded };
+  return { schema: schema.length, triggers_skipped: triggers.length, seeded };
 };
 let INIT_DONE = false;
 async function ensureInit(env) {
