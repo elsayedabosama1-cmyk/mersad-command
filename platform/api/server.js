@@ -19,6 +19,7 @@ import * as fo from '../lib/forensics.js';
 import * as gp from '../lib/gaps.js';
 import * as fu from '../lib/followups.js';
 import * as iv from '../lib/investigations.js';
+import * as tw from '../lib/tower.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -329,6 +330,7 @@ export function createServer({ db }) {
     ['POST', /^\/api\/cases\/(\d+)\/questions\/(\d+)\/answer$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: iv.answerQuestion(db, c.user.id, Number(c.params[0]), Number(c.params[1]), c.body) })],
     ['POST', /^\/api\/cases\/(\d+)\/timeline$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: iv.addTimeline(db, c.user.id, Number(c.params[0]), c.body) })],
     ['GET', /^\/api\/cases\/(\d+)\/access-log$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: { log: iv.accessLog(db, c.user.id, Number(c.params[0])) } })],
+    ['GET', /^\/api\/tower$/, {}, () => ({ status: 200, body: tw.tower(db) })],
 
 
     // Best time predictor (real comment engagement by hour)
