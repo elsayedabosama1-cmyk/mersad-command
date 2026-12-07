@@ -17,15 +17,15 @@ border-bottom:1px solid var(--ln);padding:9px 14px 7px;display:flex;align-items:
 .who{margin-inline-start:auto;font-size:12px;color:var(--mut)}
 .who b{color:var(--gold);font-weight:600}
 nav{position:sticky;top:var(--hh,48px);z-index:19;background:rgba(10,20,40,.97);border-bottom:1px solid var(--ln);padding:6px 10px 7px}
-.navrow{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:4px}
-.navrow::-webkit-scrollbar{display:none}
-.navrow.b{margin-top:3px;padding-top:5px;border-top:1px solid #1b2b4c}
-nav button{flex:0 0 auto;background:var(--card2);color:var(--mut);border:1px solid var(--ln);border-radius:99px;
-padding:5px 10px;font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;min-height:38px}
+.navgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(74px,1fr));gap:6px}
+nav button{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:4px;
+background:var(--card2);color:var(--mut);border:1px solid var(--ln);border-radius:14px;
+padding:8px 4px 6px;font:inherit;font-size:10px;line-height:1.2;text-align:center;white-space:normal;
+cursor:pointer;min-height:74px;aspect-ratio:1/1;overflow:hidden}
+.nlbl{display:block;max-width:100%;word-break:break-word}
 @media (max-width:560px){
-.navrow{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
-.navrow.b{margin-top:2px}
-nav button{padding:4px 9px;font-size:11.5px;min-height:34px}
+.navgrid{grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:5px}
+nav button{padding:7px 3px 5px;font-size:9.5px;min-height:70px}
 }
 nav button.on{background:var(--gold);color:#0b1426;border-color:var(--gold);font-weight:700}
 main{padding:12px 12px 90px;max-width:980px;margin:0 auto}
@@ -57,7 +57,6 @@ border:1px solid var(--ln);background:var(--card2);color:var(--tx);cursor:pointe
 .radarico .sweep{transform-box:view-box;transform-origin:center;animation:radarsweep 2.8s linear infinite}
 @keyframes radarsweep{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce){.radarico .sweep{animation:none}}
-nav button.hasico{display:inline-flex;align-items:center}
 .nico{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin-inline-end:6px;color:currentColor;flex:0 0 auto}
 .nico svg{display:block}
 nav button.on .nico{opacity:1}
@@ -239,20 +238,11 @@ function navTile(id){
  return s+'</svg></span>';
 }
 function navHTML(){
- function row(list,cls){return '<div class="navrow '+cls+'">'+list.map(function(t){
+ var all=TA.concat(TB);
+ return '<div class="navgrid">'+all.map(function(t){
    var ico=t[0]==='watch'?navTile('watch').replace('class="nico"','class="nico radarico"'):navTile(t[0]);
-   return '<button data-act="tab" data-id="'+t[0]+'" class="'+(ST.tab===t[0]?'on':'')+' hasico">'+ico+t[1]+'</button>'}).join('')+'</div>'}
- return row(TA,'a')+row(TB,'b');
+   return '<button data-act="tab" data-id="'+t[0]+'" title="'+esc(t[1])+'" aria-label="'+esc(t[1])+'" class="'+(ST.tab===t[0]?'on':'')+'">'+ico+'<span class="nlbl">'+t[1]+'</span></button>'}).join('')+'</div>';
 }
-function boot(){
- if(!token())return loginView();
- api('/api/me').then(function(r){
-  q('#who').innerHTML='<b>'+esc(r.user.name||r.user.email)+'</b> · '+(r.user.role==='owner'?'المالك':esc(r.user.role));
-  q('#nav').innerHTML=navHTML();
-  if(!location.hash||location.hash==='#/')location.hash='#/home';else route();
- }).catch(function(e){loginView(e.message)});
-}
-var NAV_ALIAS={radar:'watch',track:'watch',forecast:'watch',news:'watch'};
 function setTab(t){ST.tab=NAV_ALIAS[t]||t;q('#nav').innerHTML=navHTML()}
 function loading(){q('#app').innerHTML='<div class="spin"></div>'}
 function fail(what,e){q('#app').innerHTML='<div class="card err">تعذّر تحميل '+what+': '+esc(e.message)+'</div>'}
