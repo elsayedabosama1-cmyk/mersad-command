@@ -1349,6 +1349,9 @@ function renderScenes(){
    '<button class="ghost" style="padding:2px 8px;min-height:0" data-act="studio-down" data-id="'+i+'" title="أخّر المشهد">▼</button></div>';
  }).join('')||'<div class="empty">مفيش مشاهد. اضغط «إضافة مشهد».</div>';
  var ta=q('#sct');if(ta)ta.value=(ST.scenes[ST.sel]&&ST.scenes[ST.sel].text)||'';
+ var cur=ST.scenes[ST.sel]||{};
+ var cs=q('#cs');if(cs)cs.value=(cur.clip_start==null?'':cur.clip_start);
+ var ce=q('#ce');if(ce)ce.value=(cur.clip_end==null?'':cur.clip_end);
 }
 function studioTrim(which,v){
  var sc=ST.scenes[ST.sel];if(!sc)return;
