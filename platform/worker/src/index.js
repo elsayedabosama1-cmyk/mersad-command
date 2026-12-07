@@ -1253,7 +1253,7 @@ export default {
           .bind(id, dest.id, item.current_version, me.id).run();
         await env.DB.prepare('UPDATE content_items SET status = ?, updated_at = ? WHERE id = ?').bind('published', now(), id).run();
         await audit(env, me.email, 'content.publish', 'content_items', id, dest.key);
-        return json({ postId: r.meta.last_row_id, external: false, note: 'اتسجّل النشر جوه المنصة بس: الوجهة دي مش صفحة فيسبوك مربوطة.' }, 201);
+        return json({ postId: r.meta.last_row_id, external: false, note: 'اتسجّل النشر جوه المنصة بس: الوجهة دي مش صفحة فيسبوك، فمفيش نشر خارجي ليها.' }, 201);
       }
 
       if ((m = path.match(/^\/api\/items\/(\d+)$/)) && method === 'DELETE') {
@@ -1531,7 +1531,8 @@ export default {
         const videos = await safeAll(env,
           "SELECT id, title, status, source_url, COALESCE(observed_at, created_at) AS at FROM content_items WHERE kind IN ('video','reel') AND source_name = ? ORDER BY at DESC LIMIT 15", pageName);
         const queue = await safeAll(env,
-          'SELECT q.id, q.run_at, q.status, q.reason, (SELECT title FROM content_items c WHERE c.id = q.item_id) AS title FROM publish_queue q WHERE q.destination_id = ? ORDER BY q.run_at LIMIT 20', d.id);
+          'SELECT q.id, q.item_id, q.run_at, q.status, q.reason, (SELECT title FROM content_items c WHERE c.id = q.item_id) AS title FROM publish_queue q WHERE q.destination_id = ? ORDER BY q.run_at LIMIT 20', d.id);
+        const queueOthers = await safeFirst(env, 'SELECT count(*) AS n FROM publish_queue WHERE destination_id <> ?', d.id);
         const published = await safeAll(env,
           'SELECT p.id, p.published_at, p.url, p.status, (SELECT title FROM content_items c WHERE c.id = p.item_id) AS title FROM posts p WHERE p.destination_id = ? ORDER BY p.published_at DESC LIMIT 20', d.id);
         const items = await safeAll(env,
@@ -1554,6 +1555,7 @@ export default {
             last_post_url: a ? a.last_post_url : null, checked_at: a ? a.checked_at : null, note: a ? a.note : null,
           },
           posts, videos, queue, published, items,
+          queue_others: (queueOthers && queueOthers.n) || 0,
           sources_count: sources ? sources.n : null,
           modules: modMap,
           comments_count: modMap.comments == null ? null : modMap.comments,

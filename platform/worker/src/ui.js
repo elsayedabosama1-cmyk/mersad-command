@@ -199,6 +199,7 @@ function agenda(){
   var t=q('#pt');if(t){var n=new Date(Date.now()+3600e3);t.value=new Date(n.getTime()-n.getTimezoneOffset()*60000).toISOString().slice(0,16)}
  }).catch(function(e){fail('النشر',e)});
 }
+function queueAr(s){return {queued:'في الانتظار',blocked:'موقوفة',sent:'اتبعت',failed:'فشلت'}[s]||s}
 function statusAr(s){return {draft:'مسودة',pending_approval:'بانتظار الموافقة',approved:'معتمد',rejected:'مرفوض',scheduled:'مجدول',published:'منشور',frozen:'مجمّد'}[s]||s}
 
 /* ---------- ٣. المحتوى ---------- */
@@ -230,6 +231,8 @@ function editorItem(id){
    '<label>النص</label><textarea id="bo">'+esc(i.body||'')+'</textarea>'+
    '<div class="btns"><button class="act" data-act="save" data-id="'+id+'">حفظ إصدار جديد</button>'+
    '<button class="ghost" data-act="submit" data-id="'+id+'">إرسال للموافقة</button>'+
+   (i.approved?'':'<button class="ghost" data-act="approve" data-id="'+id+'">اعتمد الإصدار '+ar(i.current_version)+'</button>'+
+    '<button class="ghost" data-act="reject" data-id="'+id+'">ارفض</button>')+
    '<button class="ghost" data-act="draft" data-id="'+id+'">أنشئ مسودة منصة من هذا النص</button></div>'+
    '<div class="err" id="e1"></div></div>';
   var fbp=(fb.pages||[]).filter(function(x){return x.page_id});
@@ -765,13 +768,26 @@ function accTab(i){
  }
  if(i===5){
   s+='<div class="card"><h3>جدول النشر</h3>';
-  if(!d.queue.length)s+='<div class="empty">مفيش حاجة مجدولة للوجهة دي.</div>';
+  if(!d.queue.length){
+   s+='<div class="empty">مفيش حاجة مجدولة للوجهة دي في D1. عشان تجدول: افتح تبويب «النشر» → اختار العنصر والوجهة والوقت → «جدولة».'+
+    (d.queue_others?(' فيه '+ar(d.queue_others)+' مجدول على وجهات تانية، وتشوفهم كلهم من تبويب «النشر».'):'')+'</div>';
+  }
   d.queue.forEach(function(x){
    s+='<div class="it"><div style="font-weight:600">'+esc(String(x.title||('#'+x.id)).slice(0,110))+'</div>'+
-    '<div class="m" style="margin-top:4px"><span class="chip '+(x.status==='queued'?'ok':'warn')+'">'+esc(x.status)+'</span><span class="chip">'+fmt(x.run_at)+'</span></div>'+
-    (x.reason?'<div class="sub">'+esc(x.reason)+'</div>':'')+'</div>';
+    '<div class="m" style="margin-top:4px"><span class="chip '+(x.status==='queued'?'ok':'warn')+'">'+esc(queueAr(x.status))+'</span><span class="chip">'+fmt(x.run_at)+'</span></div>'+
+    (x.reason?'<div class="sub">السبب: '+esc(x.reason)+'</div>':'')+
+    (x.item_id?'<div class="btns"><button class="ghost" data-act="open-editor" data-id="'+x.item_id+'">افتح المحرر</button></div>':'')+'</div>';
   });
-  s+='<div class="sub" style="margin-top:8px">الجدولة بتسجّل النشر جوه المنصة. النشر الفعلي على فيسبوك مش مربوط بخادم المنصة، فما بنقولش إنه اتنشر على الصفحة.</div></div>';
+  s+='<div class="sub" style="margin-top:8px">النشر بقى مربوط بفيسبوك: زرار «انشر» في المحرر بيبعت النص على Graph API لما الإصدار يبقى معتمد والوجهة مربوطة، وبيرجع معرّف المنشور ولينكه. الجدولة هنا بتسجّل العنصر والموعد في D1، والنشر بيحصل بضغطة «انشر» بعد الموافقة، مفيش تنفيذ تلقائي للمجدول لسه.</div></div>';
+  if(d.published&&d.published.length){
+   s+='<div class="card"><h3>آخر منشورات على الصفحة — من D1</h3>';
+   d.published.forEach(function(p2){
+    s+='<div class="it"><div style="font-weight:600">'+esc(String(p2.title||('#'+p2.id)).slice(0,110))+'</div>'+
+     '<div class="m" style="margin-top:4px"><span class="chip '+(p2.status==='published'?'ok':'bad')+'">'+esc(p2.status==='published'?'اتنشر':'فشل')+'</span><span class="chip">'+fmt(p2.published_at)+'</span></div>'+
+     (p2.url?'<div class="sub" dir="ltr" style="margin-top:4px;word-break:break-all"><a href="'+esc(p2.url)+'" target="_blank" rel="noopener">'+esc(p2.url)+'</a></div>':'')+'</div>';
+   });
+   s+='</div>';
+  }
  }
  if(i===6){
   s+='<div class="card"><h3>تحقيق الأرباح</h3>'+
@@ -927,7 +943,7 @@ function weekView(part){
      '<div class="kv"><b>الوصول اليومي</b><span>'+na('ما فيش سلسلة يومية محفوظة')+'</span></div>'+
      (p.note?'<div class="sub" style="margin-top:6px">ملاحظة: '+esc(p.note)+'</div>':'')+'</div>';
    });
-   s+='<div class="card"><h3>ملاحظة على النشر</h3><div class="sub">«منشور جوه المنصة» يعني سجّلناه هنا. النشر الفعلي على فيسبوك مش مربوط بخادم المنصة، فالتقرير ما بيدّعيش إن حد اتنشر على الصفحة.</div></div>';
+   s+='<div class="card"><h3>ملاحظة على النشر</h3><div class="sub">«منشور جوه المنصة» معناه منشور مسجّل في D1. بعد ربط فيسبوك، اللي بيتبعت فعلاً على الصفحة بيتسجّل بمعرّف المنشور ولينكه، والتقرير بيعرض الاتنين من غير ما يخلط بينهم.</div></div>';
   }
   q('#app').innerHTML=s;
  }).catch(function(e){fail('تقرير الأسبوع',e)});
@@ -1014,6 +1030,14 @@ document.addEventListener('click',function(ev){
   api('/api/ai/ask',{method:'POST',body:{question:aq}})
    .then(function(r){aa.textContent=r.ok?(r.answer||''):(r.reason||'غير متاح');})
    .catch(function(e){aa.textContent='غير متاح: '+e.message});return}
+ if(act==='approve'){b.disabled=true;
+  api('/api/items/'+id+'/decisions',{method:'POST',body:{decision:'approved'}})
+   .then(function(){toast('اتعتمد الإصدار '+ar(id));editorItem(id)})
+   .catch(function(e){b.disabled=false;toast('تعذّر الاعتماد: '+e.message,1)});return}
+ if(act==='reject'){var rs=prompt('سبب الرفض؟');if(!rs)return;b.disabled=true;
+  api('/api/items/'+id+'/decisions',{method:'POST',body:{decision:'rejected',reason:rs}})
+   .then(function(){toast('اترفض');editorItem(id)})
+   .catch(function(e){b.disabled=false;toast('تعذّر الرفض: '+e.message,1)});return}
  if(act==='publish'){var sel=q('#pbd');var st2=q('#pbs');
   if(!sel||!sel.value){toast('اختار وجهة أول',1);return}
   b.disabled=true;if(st2)st2.textContent='جاري النشر...';
