@@ -1127,24 +1127,32 @@ document.addEventListener('click',function(ev){
   if(vid&&imgs&&imgs.length){toast('فيسبوك مش بيقبل صور وفيديو في نفس المنشور: اختار واحد',1);return}
   b.disabled=true;msg.textContent='جاري تجهيز الملفات...';
   var list=imgs?[].slice.call(imgs):[];
+  var ck=Date.now().toString(36)+Math.random().toString(36).slice(2,10);
+  var hd={authorization:'Bearer '+token()},tried=false;
+  function parse(r){return r.json().catch(function(){return {}}).then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})}
+  function show(j){b.disabled=false;
+   msg.innerHTML=(j.url?('اتنشر على فيسبوك: <a href="'+esc(j.url)+'" target="_blank" rel="noreferrer">'+esc(j.url)+'</a>'):'اتنشر')+
+    (j.fbPostId?(' <button class="chip" data-act="compose-delete" data-id="'+esc(String(j.fbPostId))+'" data-key="'+esc(k2)+'">احذف المنشور من فيسبوك</button>'):'');
+   toast(j.duplicate?'المنشور كان اتنشر فعلًا من المحاولة اللي قبلها':'اتنشر على الصفحة')}
+  function fail(e){b.disabled=false;var why=netReason(e);msg.textContent='فشل النشر: '+why;toast('فشل النشر: '+why,1)}
+  function send(files){
+   var fd=new FormData();fd.append('key',k2);fd.append('text',tx2);fd.append('ck',ck);
+   for(var i=0;i<files.length;i++)fd.append('images',files[i],files[i].name||('image'+i+'.jpg'));
+   return uploadWithTimeout('/api/compose/publish',{method:'POST',headers:hd,body:fd},120000).then(parse);
+  }
   Promise.all(list.map(shrinkImg)).then(function(files){
-   var hd={authorization:'Bearer '+token()},rq;
    if(vid){
     msg.textContent='جاري رفع الفيديو ونشره... (ممكن ياخد دقيقة)';
-    rq=uploadWithTimeout('/api/compose/video?key='+encodeURIComponent(k2)+'&text='+encodeURIComponent(tx2)+'&name='+encodeURIComponent(vid.name),{method:'POST',headers:Object.assign({'content-type':vid.type||'video/mp4'},hd),body:vid},180000);
-   }else{
-    var fd=new FormData();fd.append('key',k2);fd.append('text',tx2);
-    for(var i=0;i<files.length;i++)fd.append('images',files[i],files[i].name||('image'+i+'.jpg'));
-    msg.textContent='جاري النشر على الصفحة...';
-    rq=uploadWithTimeout('/api/compose/publish',{method:'POST',headers:hd,body:fd},120000);
+    return uploadWithTimeout('/api/compose/video?key='+encodeURIComponent(k2)+'&text='+encodeURIComponent(tx2)+'&name='+encodeURIComponent(vid.name),{method:'POST',headers:Object.assign({'content-type':vid.type||'video/mp4'},hd),body:vid},180000).then(parse).then(show).catch(fail);
    }
-   return rq.then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})
-    .then(function(j){b.disabled=false;
-     msg.innerHTML=(j.url?('اتنشر على فيسبوك: <a href="'+esc(j.url)+'" target="_blank" rel="noreferrer">'+esc(j.url)+'</a>'):'اتنشر')+
-      (j.postId?(' <button class="chip" data-act="compose-delete" data-id="'+esc(String(j.postId))+'" data-key="'+esc(k2)+'">احذف المنشور من فيسبوك</button>'):'');
-     toast('اتنشر على الصفحة')})
-    .catch(function(e){b.disabled=false;var why=netReason(e);msg.textContent='فشل النشر: '+why;toast('فشل النشر: '+why,1)});
-  }).catch(function(e){b.disabled=false;var why=netReason(e);msg.textContent='فشل النشر: '+why;toast('فشل النشر: '+why,1)});return}
+   msg.textContent='جاري النشر على الصفحة...';
+   return send(files).catch(function(e){
+     var net=(e&&(e.name==='TypeError'||/Failed to fetch|Load failed|NetworkError|fetch failed/i.test(String(e.message||''))));
+     if(!net||tried)throw e;
+     tried=true;msg.textContent='الاتصال اتقطع. بحاول تاني مرة واحدة...';
+     return new Promise(function(r){setTimeout(r,2500)}).then(function(){return send(files)});
+    }).then(show).catch(fail);
+  }).catch(fail);return}
  if(act==='compose-delete'){var pid=b.getAttribute('data-id'),kk=b.getAttribute('data-key');
   if(!pid)return;if(!confirm('أحذف المنشور من فيسبوك نهائي؟'))return;
   b.disabled=true;var old=b.textContent;b.textContent='جاري الحذف...';

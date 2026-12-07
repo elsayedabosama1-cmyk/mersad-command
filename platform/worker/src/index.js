@@ -309,11 +309,17 @@ async function fbTrace(env, email, step, detail) {
   try { await audit(env, email, 'compose.trace', 'platform', null, step + (detail ? ' ' + detail : '')); } catch (e) {}
 }
 
-async function composeItem(env, me, dest, kind, title, text) {
-  const r = await env.DB.prepare(
-    'INSERT INTO content_items (destination_id, kind, title, body, status, current_version, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)'
-  ).bind(dest.id, kind, title, text, 'draft', 1, me.id, now(), now()).run();
-  return r.meta.last_row_id;
+async function composeItem(env, me, dest, kind, title, text, ck) {
+  const cols = 'destination_id, kind, title, body, status, current_version, created_by, created_at, updated_at';
+  try {
+    const r = await env.DB.prepare('INSERT INTO content_items (' + cols + ', client_key) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .bind(dest.id, kind, title, text, 'draft', 1, me.id, now(), now(), ck || null).run();
+    return r.meta.last_row_id;
+  } catch (e) {
+    const r = await env.DB.prepare('INSERT INTO content_items (' + cols + ') VALUES (?,?,?,?,?,?,?,?,?)')
+      .bind(dest.id, kind, title, text, 'draft', 1, me.id, now(), now()).run();
+    return r.meta.last_row_id;
+  }
 }
 
 // ضغطة النشر من المالك على منشوره هي الموافقة نفسها: بنسجّلها مع النشر.
@@ -447,6 +453,7 @@ async function ensureModules(env) {
   ];
   await env.DB.batch(t.map((x) => env.DB.prepare(x)));
   try { await env.DB.prepare('ALTER TABLE posts ADD COLUMN deleted_at TEXT').run(); } catch (e) {}
+  try { await env.DB.prepare('ALTER TABLE content_items ADD COLUMN client_key TEXT').run(); } catch (e) {}
   MODULES_READY = true;
 }
 
@@ -1419,13 +1426,24 @@ export default {
         if (images.length > 10) return json({ error: 'فيسبوك بيقبل ١٠ صور كحد أقصى في المنشور الواحد' }, 400);
         const totalBytes = images.reduce((n, f) => n + (f.size || 0), 0);
         if (totalBytes > 40 * 1024 * 1024) return json({ error: 'مجموع الصور أكبر من ٤٠ ميجا. قلّل عدد الصور أو صغّرها.' }, 413);
+        // مفتاح من المتصفح: لو الاتصال اتقطع بعد النشر وإعادة المحاولة وصلت، نرجّع نفس المنشور بدل ما ننشر تاني.
+        const ck = String(form.get('ck') || '').slice(0, 64);
+        if (ck) {
+          const prev = await env.DB.prepare(
+            'SELECT c.id, p.external_id, p.url FROM content_items c JOIN posts p ON p.item_id = c.id AND p.external_id IS NOT NULL WHERE c.client_key = ? ORDER BY p.id DESC LIMIT 1'
+          ).bind(ck).first().catch(() => null);
+          if (prev && prev.external_id) {
+            await fbTrace(env, me.email, 'dedup', ck);
+            return json({ ok: true, postId: prev.id, itemId: prev.id, fbPostId: prev.external_id, external: true, platform: 'facebook', url: prev.url, duplicate: true }, 200);
+          }
+        }
         const target = await fbTarget(env, dest);
         if (target.error) return json({ error: target.error }, target.status || 409);
         const page = target.page;
         const pid = target.pid;
         await fbTrace(env, me.email, 'target', pid);
         const title = (text.split('\n')[0] || 'صور من الصفحة').slice(0, 120);
-        const itemId = await composeItem(env, me, dest, 'post', title, text);
+        const itemId = await composeItem(env, me, dest, 'post', title, text, ck);
         await fbTrace(env, me.email, 'item', String(itemId));
         try {
           let extId = null;
@@ -1479,7 +1497,7 @@ export default {
           }
           const fbUrl = 'https://www.facebook.com/' + String(extId);
           const postId = await composeDone(env, me, dest, itemId, extId, fbUrl, images.length ? 'photos' : 'text');
-          return json({ ok: true, postId, itemId, external: true, platform: 'facebook', url: fbUrl }, 201);
+          return json({ ok: true, postId, itemId, fbPostId: String(extId), external: true, platform: 'facebook', url: fbUrl }, 201);
         } catch (e) {
           const why = String((e && e.message) || e);
           await fbTrace(env, me.email, 'exception', why.slice(0, 150));
@@ -1503,6 +1521,7 @@ export default {
           const j = await r.json().catch(() => ({}));
           if (!r.ok || j.error) return json({ error: 'فيسبوك رفض الحذف: ' + String((j.error && j.error.message) || ('HTTP ' + r.status)) }, 502);
           try { await env.DB.prepare('UPDATE posts SET deleted_at = ? WHERE external_id = ?').bind(now(), postId).run(); } catch (e) {}
+          try { await env.DB.prepare("UPDATE content_items SET status = 'draft', updated_at = ? WHERE id = (SELECT item_id FROM posts WHERE external_id = ?)").bind(now(), postId).run(); } catch (e) {}
           await audit(env, me.email, 'content.compose_delete', 'posts', null, dest.key + ' ' + postId);
           return json({ ok: true, deleted: postId });
         } catch (e) {
