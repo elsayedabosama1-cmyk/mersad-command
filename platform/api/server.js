@@ -4,6 +4,7 @@ import crypto from 'node:crypto';
 import { openDb } from '../lib/db.js';
 import * as svc from '../lib/service.js';
 import { hashPassword, verifyPassword } from '../lib/auth.js';
+import * as ed from '../lib/editorial.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -185,6 +186,55 @@ export function createServer({ db }) {
       status: 201,
       body: { queueId: svc.enqueue(db, c.user.id, Number(c.params[0]), c.body.destinationId, c.body.runAt) },
     })],
+
+
+    // الذكاء التحريري — رادار القصص
+    ['GET', /^\/api\/topics$/, {}, (c) => ({ status: 200, body: { topics: ed.listTopics(db, { status: c.url.searchParams.get('status') }) } })],
+    ['POST', /^\/api\/topics$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: { id: ed.createTopic(db, c.user.id, c.body) } })],
+    ['GET', /^\/api\/topics\/(\d+)$/, {}, (c) => ({ status: 200, body: ed.topicDetail(db, Number(c.params[0])) })],
+    ['POST', /^\/api\/topics\/(\d+)\/items$/, { role: ['owner', 'editor'] }, (c) => { ed.linkItemToTopic(db, c.user.id, Number(c.params[0]), Number(c.body.itemId)); return { status: 201, body: { ok: true } }; }],
+    ['POST', /^\/api\/topics\/(\d+)\/snapshot$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: { ...ed.snapshotTopic(db, Number(c.params[0]), Number(c.body.windowHours || 24)), ...ed.computeTrend(db, Number(c.params[0])) } })],
+    ['POST', /^\/api\/topics\/refresh$/, { role: ['owner', 'editor'] }, () => ({ status: 200, body: { refreshed: ed.refreshTopics(db) } })],
+    // ذكاء المصادر
+    ['GET', /^\/api\/sources\/leaderboard$/, {}, () => ({ status: 200, body: { sources: ed.sourceLeaderboard(db, 30) } })],
+    ['GET', /^\/api\/sources\/(\d+)\/profile$/, {}, (c) => ({ status: 200, body: ed.sourceProfile(db, Number(c.params[0])) })],
+    ['POST', /^\/api\/sources\/(\d+)\/events$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: { id: ed.recordSourceEvent(db, c.user.id, Number(c.params[0]), c.body) } })],
+    ['POST', /^\/api\/source-relations$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: { id: ed.addSourceRelation(db, c.user.id, c.body) } })],
+    // مدقق الادعاءات
+    ['GET', /^\/api\/claims$/, {}, (c) => ({ status: 200, body: { claims: ed.listClaims(db, { status: c.url.searchParams.get('status'), itemId: c.url.searchParams.get('itemId') ? Number(c.url.searchParams.get('itemId')) : null }) } })],
+    ['POST', /^\/api\/claims$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: { id: ed.addClaim(db, c.user.id, c.body) } })],
+    ['POST', /^\/api\/items\/(\d+)\/claims$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: ed.extractClaims(db, c.user.id, Number(c.params[0])) })],
+    ['GET', /^\/api\/claims\/(\d+)$/, {}, (c) => ({ status: 200, body: ed.claimDetail(db, Number(c.params[0])) })],
+    ['POST', /^\/api\/claims\/(\d+)\/evidence$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: { id: ed.addEvidence(db, c.user.id, Number(c.params[0]), c.body) } })],
+    ['POST', /^\/api\/claims\/(\d+)\/review$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: ed.reviewClaim(db, c.user.id, Number(c.params[0]), c.body) })],
+    // عقل التحرير
+    ['GET', /^\/api\/brands\/([^/]+)\/style$/, {}, (c) => ({ status: 200, body: { style: ed.getBrandStyle(db, decodeURIComponent(c.params[0])) } })],
+    ['PUT', /^\/api\/brands\/([^/]+)\/style$/, { role: ['owner'] }, (c) => ({ status: 200, body: { style: ed.setBrandStyle(db, c.user.id, decodeURIComponent(c.params[0]), c.body) } })],
+    ['POST', /^\/api\/terminology\/check$/, {}, (c) => ({ status: 200, body: ed.checkTerminology(db, String(c.body.brand || ''), String(c.body.text || '')) })],
+
+    // Editorial intelligence - story radar
+    ['GET', /^\/api\/topics$/, {}, (c) => ({ status: 200, body: { topics: ed.listTopics(db, { status: c.url.searchParams.get('status') }) } })],
+    ['POST', /^\/api\/topics$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: { id: ed.createTopic(db, c.user.id, c.body) } })],
+    ['GET', /^\/api\/topics\/(\d+)$/, {}, (c) => ({ status: 200, body: ed.topicDetail(db, Number(c.params[0])) })],
+    ['POST', /^\/api\/topics\/(\d+)\/items$/, { role: ['owner', 'editor'] }, (c) => { ed.linkItemToTopic(db, c.user.id, Number(c.params[0]), Number(c.body.itemId)); return { status: 201, body: { ok: true } }; }],
+    ['POST', /^\/api\/topics\/(\d+)\/snapshot$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: { ...ed.snapshotTopic(db, Number(c.params[0]), Number(c.body.windowHours || 24)), ...ed.computeTrend(db, Number(c.params[0])) } })],
+    ['POST', /^\/api\/topics\/refresh$/, { role: ['owner', 'editor'] }, () => ({ status: 200, body: { refreshed: ed.refreshTopics(db) } })],
+    // Source intelligence
+    ['GET', /^\/api\/sources\/leaderboard$/, {}, () => ({ status: 200, body: { sources: ed.sourceLeaderboard(db, 30) } })],
+    ['GET', /^\/api\/sources\/(\d+)\/profile$/, {}, (c) => ({ status: 200, body: ed.sourceProfile(db, Number(c.params[0])) })],
+    ['POST', /^\/api\/sources\/(\d+)\/events$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: { id: ed.recordSourceEvent(db, c.user.id, Number(c.params[0]), c.body) } })],
+    ['POST', /^\/api\/source-relations$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: { id: ed.addSourceRelation(db, c.user.id, c.body) } })],
+    // Claim checker
+    ['GET', /^\/api\/claims$/, {}, (c) => ({ status: 200, body: { claims: ed.listClaims(db, { status: c.url.searchParams.get('status'), itemId: c.url.searchParams.get('itemId') ? Number(c.url.searchParams.get('itemId')) : null }) } })],
+    ['POST', /^\/api\/claims$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: { id: ed.addClaim(db, c.user.id, c.body) } })],
+    ['POST', /^\/api\/items\/(\d+)\/claims$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: ed.extractClaims(db, c.user.id, Number(c.params[0])) })],
+    ['GET', /^\/api\/claims\/(\d+)$/, {}, (c) => ({ status: 200, body: ed.claimDetail(db, Number(c.params[0])) })],
+    ['POST', /^\/api\/claims\/(\d+)\/evidence$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: { id: ed.addEvidence(db, c.user.id, Number(c.params[0]), c.body) } })],
+    ['POST', /^\/api\/claims\/(\d+)\/review$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: ed.reviewClaim(db, c.user.id, Number(c.params[0]), c.body) })],
+    // Editorial brain
+    ['GET', /^\/api\/brands\/([^/]+)\/style$/, {}, (c) => ({ status: 200, body: { style: ed.getBrandStyle(db, decodeURIComponent(c.params[0])) } })],
+    ['PUT', /^\/api\/brands\/([^/]+)\/style$/, { role: ['owner'] }, (c) => ({ status: 200, body: { style: ed.setBrandStyle(db, c.user.id, decodeURIComponent(c.params[0]), c.body) } })],
+    ['POST', /^\/api\/terminology\/check$/, {}, (c) => ({ status: 200, body: ed.checkTerminology(db, String(c.body.brand || ''), String(c.body.text || '')) })],
 
     // التنبيهات وسجل التدقيق
     ['GET', /^\/api\/alerts$/, {}, () => ({ status: 200, body: { alerts: svc.recentAlerts(db, 50) } })],
