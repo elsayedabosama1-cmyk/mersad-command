@@ -213,7 +213,7 @@ var NGL={
  videos:'<rect x="3.6" y="6.4" width="12.2" height="11.2" rx="2.2"/><path d="M15.8 12l4.6-3.2v6.4L15.8 12Z"/>',
  rights:'<path d="M12 4.4v15.2M7.8 19.6h8.4M4.4 7.8h15.2"/><path d="M4.4 7.8 2.4 12.8h4L4.4 7.8Z"/><path d="M19.6 7.8l-2 5h4l-2-5Z"/>',
  tasks:'<rect x="5.6" y="4.6" width="12.8" height="15.4" rx="2"/><path d="M9.6 4.6V3.4h4.8v1.2"/><path d="M9.2 9.4h5.6M9.2 13h5.6M9.2 16.6h3.4"/>',
- settings:'<circle cx="12" cy="12" r="3"/><path d="M12 3.2v2.2M12 18.6v2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M3.2 12h2.2M18.6 12h2.2M5.4 18.6l1.6-1.6M17 7l1.6-1.6"/>'
+ settings:'<circle cx="12" cy="12" r="5.3" fill="#fff" stroke="none"/><path d="M12 3.6v2.4M12 18v2.4M4.6 12H2.2M21.8 12h-2.4M6.7 6.7 5 5M19 19l-1.7-1.7M6.7 17.3 5 19M19 5l-1.7 1.7" stroke-width="2.7"/><circle cx="12" cy="12" r="2.3" fill="#0b1426" stroke="none" opacity=".6"/>'
 };
 function navTile(id){
  var c=NCOL[id]||['#9aa8bd','#3b4a5f'];
