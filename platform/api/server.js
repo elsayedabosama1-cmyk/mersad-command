@@ -16,6 +16,7 @@ import * as cb from '../lib/collab.js';
 import * as wn from '../lib/warnings.js';
 import * as kg from '../lib/graph.js';
 import * as fo from '../lib/forensics.js';
+import * as gp from '../lib/gaps.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -310,6 +311,9 @@ export function createServer({ db }) {
     ['POST', /^\/api\/forensics$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: fo.analyze(db, c.user.id, { itemId: c.body.item_id ? Number(c.body.item_id) : null, filePath: c.body.file_path }) })],
     ['GET', /^\/api\/forensics\/(\d+)$/, {}, (c) => ({ status: 200, body: fo.report(db, Number(c.params[0])) })],
     ['GET', /^\/api\/forensics\/(\d+)\/integrity$/, {}, (c) => ({ status: 200, body: fo.integrity(db, Number(c.params[0])) })],
+    ['GET', /^\/api\/gaps$/, {}, (c) => ({ status: 200, body: { gaps: gp.listGaps(db, { status: c.url.searchParams.get('status') || 'open' }) } })],
+    ['POST', /^\/api\/gaps\/detect$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: gp.detect(db, c.user.id, { windowHours: Number(c.body.window_hours || 24) }) })],
+    ['POST', /^\/api\/gaps\/(\d+)\/convert$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: gp.convert(db, c.user.id, Number(c.params[0]), { status: c.body.status || 'converted' }) })],
 
 
     // Best time predictor (real comment engagement by hour)
