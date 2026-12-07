@@ -1445,6 +1445,29 @@ export default {
         return json({ ok: true, points: stmts.length, stored: await t('SELECT count(*) AS n FROM price_points') });
       }
 
+      // مهمة واحدة بعنصرها: نص العنصر ومصدره وصفحته وحالته، ومنها للمحرر.
+      if ((m = path.match(/^\/api\/tasks\/(\d+)$/)) && method === 'GET') {
+        await ensureModules(env);
+        const id = Number(m[1]);
+        const task = await env.DB.prepare('SELECT * FROM tasks WHERE id = ?').bind(id).first();
+        if (!task) return json({ error: 'المهمة غير موجودة' }, 404);
+        let item = null;
+        if (task.item_id) {
+          item = await env.DB.prepare(
+            `SELECT c.id, c.title, c.body, c.kind, c.status, c.verification, c.source_name, c.source_url,
+                    c.destination_id, c.observed_at, c.created_at, c.updated_at, c.story_ref,
+                    (SELECT name FROM destinations d WHERE d.id = c.destination_id) AS destination,
+                    (SELECT count(*) FROM claims cl WHERE cl.item_id = c.id) AS claims,
+                    (SELECT count(*) FROM rights r WHERE r.item_id = c.id AND r.status <> 'cleared') AS rights_pending
+               FROM content_items c WHERE c.id = ?`
+          ).bind(task.item_id).first();
+        }
+        const { results: same } = await env.DB.prepare(
+          'SELECT id, body, kind, status FROM tasks WHERE item_id = ? ORDER BY id'
+        ).bind(task.item_id || -1).all();
+        return json({ task, item, related: same });
+      }
+
       if ((m = path.match(/^\/api\/audit\/([a-z_]+)\/([^/]+)$/)) && method === 'GET') {
         const { results } = await env.DB.prepare('SELECT at, actor, action, entity, entity_id FROM audit_log WHERE entity = ? AND entity_id = ? ORDER BY id')
           .bind(m[1], m[2])

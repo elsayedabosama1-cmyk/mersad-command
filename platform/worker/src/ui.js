@@ -410,17 +410,21 @@ function tasks(){
   var s='<div class="sec" style="margin-top:0">المهام ('+ar(d.items.length)+')</div>';
   if(!d.items.length)s+='<div class="card empty">لا مهام مفتوحة.</div>';
   d.items.forEach(function(t){
-   s+='<div class="card"><div style="font-weight:600">'+esc(t.body)+'</div>'+
+   s+='<div class="card" data-act="open-task" data-id="'+t.id+'" style="cursor:pointer"><div style="font-weight:600">'+esc(t.body)+'</div>'+
     '<div class="m" style="margin:6px 0"><span class="chip '+(t.status==='open'?'warn':'ok')+'">'+esc(taskAr(t.status))+'</span>'+
     '<span class="chip">'+esc(taskKind(t.kind))+'</span>'+(t.item_id?'<span class="chip">عنصر #'+ar(t.item_id)+'</span>':'')+'</div>'+
     '<div class="sub">السبب: '+esc(reasonAr(t.reason))+'</div>'+
-    '<div class="btns">'+(t.status==='open'?'<button class="ghost" data-act="task" data-id="'+t.id+'" data-v="closed">إغلاق</button>':
+    '<div class="btns">'+(t.item_id?'<button class="act" data-act="open-task" data-id="'+t.id+'">افتح العنصر</button>':'')+
+    (t.status==='open'?'<button class="ghost" data-act="task" data-id="'+t.id+'" data-v="closed">إغلاق</button>':
       '<button class="ghost" data-act="task" data-id="'+t.id+'" data-v="open">إعادة فتح</button>')+'</div></div>';
   });
   s+='<div class="sec">السجل ('+ar(g.items.length)+')</div><div class="card">';
   g.items.forEach(function(a){
-   s+='<div class="sub" style="border-bottom:1px solid #1b2b4c;padding:6px 0">'+esc(actionAr(a.action))+
-    ' · <span style="color:var(--mut)">'+esc(a.actor)+'</span> · '+fmt(a.at)+(a.detail?' · '+esc(String(a.detail).slice(0,60)):'')+'</div>';
+   var clickable=(a.entity==='content_items'&&a.entity_id&&/^\d+$/.test(String(a.entity_id)));
+   s+='<div class="sub" style="border-bottom:1px solid #1b2b4c;padding:6px 0'+(clickable?';cursor:pointer':'')+'"'+
+    (clickable?' data-act="open-editor" data-id="'+a.entity_id+'"':'')+'>'+esc(actionAr(a.action))+
+    ' · <span style="color:var(--mut)">'+esc(a.actor)+'</span> · '+fmt(a.at)+(a.detail?' · '+esc(String(a.detail).slice(0,60)):'')+
+    (clickable?' <span style="color:var(--gold)">· افتح العنصر ←</span>':'')+'</div>';
   });
   s+='</div>';
   q('#app').innerHTML=s;
@@ -653,6 +657,47 @@ function home(){
  }).catch(function(e){fail('الرئيسية',e)});
 }
 
+function taskDetail(id){
+ setTab('tasks');loading();
+ api('/api/tasks/'+id).then(function(d){
+  var t=d.task,it=d.item;
+  var s='<button class="back" data-act="tab" data-id="tasks">→ المهام والسجل</button>';
+  s+='<div class="card"><div style="font-weight:600">'+esc(t.body)+'</div>'+
+   '<div class="m" style="margin:6px 0"><span class="chip '+(t.status==='open'?'warn':'ok')+'">'+esc(taskAr(t.status))+'</span>'+
+   '<span class="chip">'+esc(taskKind(t.kind))+'</span><span class="chip">'+fmt(t.created_at)+'</span></div>'+
+   '<div class="sub">السبب: '+esc(reasonAr(t.reason))+'</div>'+
+   '<div class="btns">'+(t.status==='open'
+     ?'<button class="ghost" data-act="task" data-id="'+t.id+'" data-v="closed">إغلاق المهمة</button>'
+     :'<button class="ghost" data-act="task" data-id="'+t.id+'" data-v="open">إعادة فتح</button>')+'</div></div>';
+
+  s+='<div class="sec">العنصر اللي المهمة بتتكلم عنه</div>';
+  if(!it||!it.id){s+='<div class="card empty">المهمة مش مربوطة بعنصر.</div>';}
+  else{
+   s+='<div class="card"><div style="font-weight:600">'+esc(it.title||('عنصر #'+it.id))+'</div>'+
+    '<div class="m" style="margin:6px 0"><span class="chip">عنصر #'+ar(it.id)+'</span>'+
+    '<span class="chip '+(it.status==='draft'?'warn':'ok')+'">'+esc(stateAr(it.status))+'</span>'+
+    '<span class="chip">'+esc(it.verification==='checking'?'التحقق: قيد الفحص':(it.verification||'التحقق: غير متاح'))+'</span>'+
+    (it.claims?'<span class="chip">'+ar(it.claims)+' ادعاء</span>':'')+
+    (it.rights_pending?'<span class="chip bad">'+ar(it.rights_pending)+' حق معلّق</span>':'')+'</div>'+
+    '<div class="kv"><b>النص</b><span>'+esc((it.body||'لا نص محفوظ').slice(0,600))+'</span>'+
+    '<b>المصدر</b><span>'+esc(it.source_name||'غير متاح')+'</span>'+
+    '<b>الصفحة/الوجهة</b><span>'+esc(it.destination||'بدون وجهة (عنصر رصد)')+'</span>'+
+    '<b>وقت الرصد</b><span>'+(it.observed_at?fmt(it.observed_at):'غير متاح')+'</span></div>';
+   if(it.source_url)s+='<div class="sub" style="margin-top:6px;word-break:break-all" dir="ltr">'+esc(it.source_url)+'</div>';
+   s+='<div class="btns"><button class="act" data-act="open-editor" data-id="'+it.id+'">افتح المحرر</button>'+
+    (it.claims?'<button class="ghost" data-act="open-claims" data-id="'+it.id+'">افحص الادعاءات</button>':'')+'</div></div>';
+  }
+  if(d.related&&d.related.length>1){
+   s+='<div class="sec">مهام تانية على نفس العنصر</div><div class="card">';
+   d.related.forEach(function(x){
+    s+='<div class="sub" style="border-bottom:1px solid var(--ln);padding:6px 0"><button class="back" data-act="open-task" data-id="'+x.id+'">'+esc(String(x.body).slice(0,80))+'</button></div>';
+   });
+   s+='</div>';
+  }
+  q('#app').innerHTML=s;
+ }).catch(function(e){fail('المهمة',e)});
+}
+
 function route(){
  var h=(location.hash||'#/home').replace(/^#\/?/,'');var p=h.split('/');
  var t=p[0]||'assets';ST.tab=t;
@@ -669,7 +714,7 @@ function route(){
  if(t==='prices')return prices();
  if(t==='videos')return videos();
  if(t==='rights')return rights();
- if(t==='tasks')return tasks();
+ if(t==='tasks')return p[1]?taskDetail(p[1]):tasks();
  if(t==='settings')return settings();
  if(t==='editor')return p[1]?editorItem(p[1]):content();
  home();
@@ -684,6 +729,7 @@ document.addEventListener('click',function(ev){
  if(act==='open-radar'){location.hash='#/radar/'+id;return}
  if(act==='open-claims'){location.hash='#/claims/'+id;return}
  if(act==='open-editor'){location.hash='#/content/'+id;return}
+ if(act==='open-task'){location.hash='#/tasks/'+id;return}
  if(act==='search'){ST.q=(q('#q').value||'').trim();ST.offset=0;content();return}
  if(act==='more'){ST.offset+=20;content();return}
  if(act==='prev'){ST.offset=Math.max(0,ST.offset-20);content();return}
