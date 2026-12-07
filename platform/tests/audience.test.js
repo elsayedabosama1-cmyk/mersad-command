@@ -63,3 +63,20 @@ test('a human recategorization overrides the rule and is audited', () => {
   const actions = db.prepare('SELECT action FROM audit_log ORDER BY id').all().map((r) => r.action);
   assert.deepEqual(actions, ['comments.ingest', 'comment.category']);
 });
+
+test('audience metrics are stored as received and summarised from rows only', async () => {
+  const { db, uid } = fresh();
+  const au = await import('../lib/audience.js');
+  const payload = { last_28_days: { page_daily_follows: [
+    { end_time: '2026-11-09T08:00:00+0000', value: 6 },
+    { end_time: '2026-11-10T08:00:00+0000', value: 48 },
+  ] } };
+  assert.equal(au.ingestInsights(db, uid, 'mahalla', payload).added, 2);
+  assert.equal(au.ingestInsights(db, uid, 'mahalla', payload).added, 0);
+  const s = au.audienceSummary(db, { page: 'mahalla' });
+  assert.equal(s.series.length, 1);
+  assert.equal(s.series[0].days, 2);
+  assert.equal(s.series[0].total, 54);
+  assert.equal(s.latest[0].value, 48);
+  assert.equal(au.audienceSummary(db, { page: 'nope' }).note, 'no_data');
+});

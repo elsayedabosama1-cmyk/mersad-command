@@ -85,3 +85,50 @@ export function setCommentCategory(db, actor, commentId, category) {
   log(db, actor, 'comment.category', 'audience_comments', commentId, { category });
   return { category };
 }
+
+// ── قياسات الجمهور: نُخزّن الرقم كما ورد من المنصة، والمجاميع تُحسب من الصفوف.
+export function ingestInsights(db, actor, pageKey, payload) {
+  if (!pageKey) throw new Error('pageKey is required');
+  const block = (payload && (payload.last_28_days || payload)) || {};
+  let added = 0;
+  let skipped = 0;
+  const insert = db.prepare(
+    'INSERT OR IGNORE INTO audience_metrics (page_key, metric, day, value) VALUES (?,?,?,?)'
+  );
+  for (const [metric, series] of Object.entries(block)) {
+    if (!Array.isArray(series)) { skipped += 1; continue; }
+    for (const point of series) {
+      if (!point || point.end_time == null || point.value == null) { skipped += 1; continue; }
+      const day = String(point.end_time).slice(0, 10);
+      const r = insert.run(pageKey, metric, day, Number(point.value));
+      if (r.changes) added += 1; else skipped += 1;
+    }
+  }
+  log(db, actor, 'metrics.ingest', 'audience_metrics', pageKey, { added, skipped });
+  return { added, skipped };
+}
+
+// ملخص حقيقي: آخر قيمة لكل مقياس، ومجموع الفترة، والفجوة تُعلن صراحة.
+export function audienceSummary(db, { page = null, metric = null } = {}) {
+  const where = [];
+  const args = [];
+  if (page) { where.push('page_key = ?'); args.push(page); }
+  if (metric) { where.push('metric = ?'); args.push(metric); }
+  const clause = where.length ? 'WHERE ' + where.join(' AND ') : '';
+  const rows = db
+    .prepare(
+      `SELECT page_key, metric, count(*) AS days, min(day) AS from_day, max(day) AS to_day,
+              sum(value) AS total, max(value) AS peak
+         FROM audience_metrics ${clause}
+        GROUP BY page_key, metric ORDER BY page_key, metric`
+    )
+    .all(...args);
+  const latest = db
+    .prepare(
+      `SELECT m.page_key, m.metric, m.day, m.value FROM audience_metrics m
+         JOIN (SELECT page_key, metric, max(day) AS day FROM audience_metrics GROUP BY page_key, metric) x
+           ON x.page_key = m.page_key AND x.metric = m.metric AND x.day = m.day ${clause ? 'WHERE ' + where.map((w) => 'm.' + w).join(' AND ') : ''}`
+    )
+    .all(...args);
+  return { series: rows, latest, note: rows.length === 0 ? 'no_data' : null };
+}

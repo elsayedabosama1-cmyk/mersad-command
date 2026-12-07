@@ -258,6 +258,11 @@ export function createServer({ db }) {
     ['POST', /^\/api\/comments\/ingest$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: au.ingestComments(db, c.user.id, String(c.body.pageKey || ''), c.body.payload || c.body) })],
     ['POST', /^\/api\/comments\/(\d+)\/category$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: au.setCommentCategory(db, c.user.id, Number(c.params[0]), String(c.body.category || '')) })],
 
+
+    // Audience intelligence - metrics
+    ['GET', /^\/api\/audience\/summary$/, {}, (c) => { const q = c.url.searchParams; return { status: 200, body: au.audienceSummary(db, { page: q.get('page'), metric: q.get('metric') }) }; }],
+    ['POST', /^\/api\/audience\/ingest$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: au.ingestInsights(db, c.user.id, String(c.body.pageKey || ''), c.body.payload || {}) })],
+
     ['GET', /^\/api\/alerts$/, {}, () => ({ status: 200, body: { alerts: svc.recentAlerts(db, 50) } })],
     ['GET', /^\/api\/audit\/([a-z_]+)\/([^/]+)$/, {}, (c) => ({
       status: 200,
