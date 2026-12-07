@@ -623,12 +623,27 @@ function parseFeed(xml) {
 
 const NEWS_STOP = new Set(['من','في','على','عن','إلى','الي','أن','ان','إن','التي','الذي','مع','بعد','قبل','بين','حتى','كل','ما','لا','هو','هي','هذا','هذه','ذلك','قال','وقال','أعلن','اعلن','كشف','أنه','انه','كما','لكن','أو','او','ثم','عند','خلال','حول','ضد','دون','فوق','تحت','قد','تم','يتم','وقد','كان','كانت','فى','دى','ده','بس','كمان','عشان','اللي','اللى','ولا','يوم','اليوم','أمس','امبارح','غدا','الآن','الان','جديد','جديدة','أخبار','اخبار','تفاصيل','صور','فيديو']);
 
+const AR_DIAC = /[\u064B-\u0652\u0670\u0640]/g;
+function normAr(w) {
+  return String(w)
+    .replace(AR_DIAC, '')
+    .replace(/[\u0623\u0625\u0622\u0671]/g, '\u0627')
+    .replace(/\u0649/g, '\u064A')
+    .replace(/\u0624/g, '\u0648')
+    .replace(/\u0626/g, '\u064A')
+    .replace(/\u0629/g, '\u0647');
+}
 function tokensOf(title) {
-  return String(title || '')
-    .replace(/[^\u0621-\u064A0-9\s]/g, ' ')
-    .split(/\s+/)
-    .map((w) => w.replace(/^(وال|بال|فال|كال|ال)/, ''))
-    .filter((w) => w.length > 2 && !NEWS_STOP.has(w));
+  const raw = normAr(String(title || '')).replace(/[^\u0621-\u064A0-9\s]/g, ' ').split(/\s+/);
+  const out = [];
+  for (let w of raw) {
+    if (!w) continue;
+    const n = w.replace(/^(وال|بال|فال|كال|لل|ال)/, '');
+    if (n.length >= 3) w = n;
+    if (/^\u0648/.test(w) && w.length >= 5) w = w.slice(1);
+    if (w.length > 2 && !NEWS_STOP.has(w) && out.indexOf(w) < 0) out.push(w);
+  }
+  return out;
 }
 
 function jaccard(a, b) {
@@ -929,7 +944,7 @@ async function runClusters(env) {
       const sc = jaccard(tk, other);
       const shared = other.filter((x) => tk.indexOf(x) >= 0).length;
       const ratio = shared / Math.min(tk.length, other.length || 1);
-      const score = sc >= 0.4 || (shared >= 3 && ratio >= 0.5) ? Math.max(sc, ratio) : 0;
+      const score = sc >= 0.4 || (shared >= 3 && ratio >= 0.4) || (shared >= 2 && ratio >= 0.6) ? Math.max(sc, ratio) : 0;
       if (score > bestScore) { bestScore = score; best = t; }
     }
     let tid = null;
@@ -1016,13 +1031,13 @@ async function runForecasts(env, limit) {
   const lim = Number(limit) || 3;
   const cands = await safeAll(env,
     `SELECT t.id, t.title, t.item_count, t.source_count, t.importance FROM threads t
-      WHERE t.item_count >= 3 AND t.source_count >= 2
+      WHERE t.item_count >= 2 AND t.source_count >= 2
         AND NOT EXISTS (SELECT 1 FROM forecasts f WHERE f.thread_id = t.id AND f.status = 'open')
       ORDER BY t.importance DESC, t.last_seen DESC LIMIT ?`, lim);
   const made = [];
   for (const t of cands) {
     const items = await safeAll(env, 'SELECT title, source_name, source_url, published_at FROM thread_items WHERE thread_id = ? ORDER BY added_at DESC LIMIT 8', t.id);
-    if (items.length < 3) continue;
+    if (items.length < 2) continue;
     const lines = items.map((x, i) => (i + 1) + ') «' + String(x.title).slice(0, 160) + '» — ' + (x.source_name || 'مصدر') + ' — ' + String(x.published_at || '').slice(0, 10)).join('\n');
     const prompt = 'المواد دي كلها من مصادر مختلفة وبتتكلم عن نفس الموضوع:\n' + lines +
       '\n\nاكتب توقع واحد قابل للفحص عن اللي ممكن يحصل في الموضوع ده، بحيث يتحسم من الأخبار نفسها بعد مدة.\n' +
@@ -2896,6 +2911,13 @@ export default {
         return json({ ok: true, news: n, clusters: c });
       }
 
+      if (path === '/api/news/cluster' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const c = await runClusters(env);
+        await audit(env, me.email, 'news.cluster', 'platform', null, 'threads ' + (c.threads || 0));
+        return json({ ok: true, clusters: c });
+      }
+
       // ===== التنبؤ =====
       if (path === '/api/forecast' && method === 'GET') {
         await ensureTrack(env);
@@ -2923,7 +2945,9 @@ export default {
 
       if (path === '/api/forecast/run' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const c = await runClusters(env);
         const r = await runForecasts(env, Number(body.limit) || 3);
+        r.clusters = c;
         await audit(env, me.email, 'forecast.run', 'platform', null, 'created ' + (r.created || 0));
         return json(r);
       }
