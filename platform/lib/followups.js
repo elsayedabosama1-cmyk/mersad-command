@@ -27,24 +27,23 @@ function sentencesWithNumbers(text, limit = 3) {
   return out;
 }
 
-export function generate(db, actor, { itemId, gapId = null } = {}) {
+// معطّل بقرار المالك — ٧ ديسمبر ٢٠٢٦: المولّدات اللي كانت بتخترع مهام من «رقم في النص»
+// أو «اسم مصدر مذكور» اتقفلت. المهمة تظهر فقط لو فيه حدث خارجي حقيقي: تعليق أو رسالة من
+// شخص برّه، موعد نهائي، فشل، أو قرار مطلوب من المالك. استدعاء بدون حدث مسجّل مايعملش حاجة.
+const REAL_EVENTS = new Set(['external_comment', 'external_message', 'deadline', 'failure', 'decision']);
+
+export function generate(db, actor, { itemId, gapId = null, event = null, eventRef = null, body = null, kind = null } = {}) {
   const item = db.prepare('SELECT * FROM content_items WHERE id = ?').get(itemId);
   if (!item) throw new Error('item not found');
-  const text = `${item.title || ''} ${item.body || ''}`;
-  const wanted = [];
-  if (!item.source_url) wanted.push({ kind: 'missing_info', body: 'ما مصدر هذا الخبر؟ لا يوجد رابط مصدر مسجل.', reason: 'source_url_missing' });
-  for (const s of sentencesWithNumbers(text)) {
-    wanted.push({ kind: 'question', body: `تحقق من الرقم ${s.number}: «${s.sentence}» — من أصدره وبأي منهج؟`, reason: `number_in_text:${s.number}` });
+  if (!event || !REAL_EVENTS.has(event)) {
+    return { itemId, created: [], skipped: 'no_real_external_event',
+             note: 'مولّدات «رقم في النص» و«اسم المصدر» متوقفة؛ المهمة تحتاج حدثًا خارجيًا حقيقيًا.' };
   }
-  if (item.source_name) wanted.push({ kind: 'comment_request', body: `طلب تعليق من ${item.source_name} على ما نُشر عنه.`, reason: `source_named:${item.source_name}` });
-  if (!wanted.length) wanted.push({ kind: 'assignment', body: 'لا إشارة قابلة للتحقق في النص؛ حدد ما ينقص الخبر قبل النشر.', reason: 'no_signal_found' });
-
-  const insert = db.prepare('INSERT OR IGNORE INTO follow_up_tasks (item_id, gap_id, kind, body, reason, created_by) VALUES (?,?,?,?,?,?)');
-  const created = [];
-  for (const w of wanted) {
-    const res = insert.run(itemId, gapId, w.kind, w.body, w.reason, actor);
-    if (res.changes === 1) created.push({ id: Number(res.lastInsertRowid), ...w });
-  }
+  if (!body) throw new Error('a task backed by an event needs its own body text');
+  const reason = event + ':' + (eventRef || '');
+  const res = db.prepare('INSERT OR IGNORE INTO follow_up_tasks (item_id, gap_id, kind, body, reason, created_by) VALUES (?,?,?,?,?,?)')
+    .run(itemId, gapId, kind || 'external_event', String(body), reason, actor);
+  const created = res.changes === 1 ? [{ id: Number(res.lastInsertRowid), kind: kind || 'external_event', body, reason }] : [];
   return { itemId, created, note: 'tasks_are_internal_only_never_published' };
 }
 
