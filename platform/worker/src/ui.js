@@ -310,7 +310,7 @@ function tasks(){
 function taskAr(s){return {open:'مفتوحة',sent:'مرسلة',answered:'تم الرد',closed:'مغلقة'}[s]||s}
 function reasonAr(r){
  if(!r)return 'غير متاح';
- var i=String(r).indexOf(':'),k=i<0?String(r):String(r).slice(0,i),v=i<0?'':String(r).slice(i+1);
+ var i=String(r).indexOf(':'),k=(i<0?String(r):String(r).slice(0,i)).trim(),v=i<0?'':String(r).slice(i+1);
  var M={source_name_used:'اعتماد على اسم المصدر بدل الرابط',number_in_text:'رقم في النص يحتاج تحققاً',
   missing_source:'لا يوجد رابط مصدر',no_source:'لا يوجد مصدر مسجل',low_trust_source:'مصدر منخفض الثقة'};
  if(M[k])return M[k]+(v?': '+ar(v):'');
