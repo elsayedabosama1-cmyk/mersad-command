@@ -1220,7 +1220,9 @@ function wkPanelOpen(act,id,v){
  var h='';
  if(act==='wk-posts'){
   var ps=W.posts||[];
-  h='<div class="wkh">منشورات آخر ٧ أيام ('+ar(ps.length)+') — كل صف بيفتح العنصر</div>';
+  var names={};(W.pages||[]).forEach(function(p){names[p.name]=1});
+  var onp=ps.filter(function(x){return names[x.page]}).length;
+  h='<div class="wkh">منشورات آخر ٧ أيام ('+ar(ps.length)+'): '+ar(onp)+' على صفحات مسجّلة و'+ar(ps.length-onp)+' من مصادر مش مربوطة بصفحة — كل صف بيفتح العنصر</div>';
   h+=ps.length?ps.map(wkItemRow).join(''):'<div class="empty">مفيش منشورات مسجّلة في الأسبوع ده.</div>';
  }else if(act==='wk-idle'){
   var idle=W.pages.filter(function(p){return p.total===0});
