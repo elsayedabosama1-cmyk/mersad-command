@@ -11,5 +11,8 @@
   },
   "engines": {
     "node": ">=22.5"
+  },
+  "dependencies": {
+    "wrangler": "^3.90.0"
   }
 }

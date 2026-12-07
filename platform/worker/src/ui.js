@@ -51,6 +51,7 @@ details.card>summary::after{content:'+';color:var(--gold);font-size:19px;line-he
 details.card[open]>summary::after{content:'\2013'}
 details.card[open]>summary{margin-bottom:9px;border-bottom:1px solid var(--ln);padding-bottom:8px}
 .it{border:1px solid var(--ln);border-radius:11px;padding:10px;margin:8px 0;background:var(--card2)}
+.spark{width:100%;height:56px;display:block;margin:8px 0 2px}
 .it:first-of-type{margin-top:10px}
 .stat{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 10px}
 .stat div{background:var(--card);border:1px solid var(--ln);border-radius:12px;padding:10px 12px}
@@ -76,7 +77,7 @@ border-radius:12px;padding:11px 14px;font-size:13.5px;opacity:0;transform:transl
 <div class="toast" id="toast"></div>
 <script>
 var K='mersad_token';
-var TA=[['assets','الأصول'],['agenda','النشر'],['content','المحتوى'],['radar','الرصد'],['claims','الادعاءات'],['intel','المركز الاستخباراتي'],['numbers','الأرقام']];
+var TA=[['home','الرئيسية'],['assets','الأصول'],['agenda','النشر'],['content','المحتوى'],['radar','الرصد'],['claims','الادعاءات'],['intel','المركز الاستخباراتي'],['numbers','الأرقام']];
 var TB=[['prices','الأسعار'],['videos','الفيديوهات'],['rights','الحقوق'],['tasks','المهام والسجل'],['settings','الإعدادات']];
 var A='٠١٢٣٤٥٦٧٨٩';
 function ar(n){return String(n==null?'':n).replace(/[0-9]/g,function(d){return A[+d]})}
@@ -114,7 +115,7 @@ function boot(){
  api('/api/me').then(function(r){
   q('#who').innerHTML='<b>'+esc(r.user.name||r.user.email)+'</b> · '+(r.user.role==='owner'?'المالك':esc(r.user.role));
   q('#nav').innerHTML=navHTML();
-  if(!location.hash||location.hash==='#/')location.hash='#/assets';else route();
+  if(!location.hash||location.hash==='#/')location.hash='#/home';else route();
  }).catch(function(e){loginView(e.message)});
 }
 function setTab(t){ST.tab=t;q('#nav').innerHTML=navHTML()}
@@ -588,10 +589,75 @@ function intel(){
  }).catch(function(e){fail('المركز الاستخباراتي',e)});
 }
 
+function spark(series){
+ var w=300,h=56;var vs=series.map(function(p){return Number(p.value)});
+ var mn=Math.min.apply(null,vs),mx=Math.max.apply(null,vs);var span=(mx-mn)||1;
+ var pts=vs.map(function(v,i){var x=vs.length>1?(i/(vs.length-1))*w:0;var y=h-((v-mn)/span)*(h-10)-5;return x.toFixed(1)+','+y.toFixed(1)}).join(' ');
+ return '<svg class="spark" viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none"><polyline points="'+pts+'" fill="none" stroke="#d9a93a" stroke-width="2"/></svg>'+
+  '<div class="sub" style="display:flex;justify-content:space-between;direction:ltr"><span>'+esc(series[0].day)+'</span><span>'+esc(series[series.length-1].day)+'</span></div>';
+}
+function home(){
+ setTab('home');loading();
+ api('/api/home').then(function(d){
+  var s='';
+  var tk=d.counts||{};
+  s+='<div class="card"><div class="sub">حالة التشغيل النهاردة. كل رقم تحته تاريخه ومصدره.</div>'+
+   '<div class="m" style="margin-top:8px"><span class="chip">منشورات النهاردة: '+ar(tk.posts_today||0)+'</span>'+
+   '<span class="chip">فيديوهات: '+ar(tk.videos_today||0)+'</span>'+
+   '<span class="chip '+(tk.scheduled?'ok':'')+'">مجدول: '+ar(tk.scheduled||0)+'</span>'+
+   '<span class="chip '+(tk.waiting?'warn':'')+'">ينتظر موافقة: '+ar(tk.waiting||0)+'</span>'+
+   '<span class="chip">مهام مفتوحة: '+ar(tk.tasks_open||0)+'</span></div></div>';
+
+  s+='<div class="sec">السوق</div>';
+  d.market.forEach(function(p){
+   var val=p.value==null?'غير متاح':(ar(p.value)+' <span style="font-size:13px;color:var(--mut)">'+esc(p.unit)+'</span>');
+   var dlt='';
+   if(p.delta!=null){dlt='<span class="chip '+(p.delta>0?'ok':p.delta<0?'bad':'')+'">'+(p.delta>0?'+':'')+ar(p.delta)+'</span>';}
+   s+='<div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline"><div style="font-weight:600">'+esc(p.name)+'</div>'+dlt+'</div>'+
+    '<div style="font-size:26px;font-weight:700;color:var(--gold);margin:4px 0">'+val+'</div>';
+   if(p.series&&p.series.length>=2){s+=spark(p.series);}
+   else if(p.value!=null){s+='<div class="sub" style="color:var(--warn)">نقطة واحدة، التاريخ هيتراكم من بكرة</div>';}
+   if(p.key==='egx'){
+    s+='<div class="sub" style="margin-top:6px">مؤشر EGX30 وEGX70: غير متاح — مفيش مصدر مباشر لإغلاق المؤشر عندنا. الرقم اللي فوق من عنوان خبر (مستوى دعم ذُكر فيه)، مش إغلاق.</div>';
+    s+='<div class="sub">أبرز المتحركين: غير متاح — اللقطة الحالية ما فيهاش قائمة المتحركين.</div>';
+   }
+   if(p.value==null){s+='<div class="sub" style="color:var(--warn)">غير متاح: مفيش خبر بسعر موثوق للدولار في اللقطة الحالية.</div>';}
+   s+='<div class="sub" style="margin-top:6px">المصدر: '+esc(p.source_name||'غير متاح')+' · التاريخ: '+(p.at?fmt(p.at):'غير متاح')+'</div>';
+   if(p.item_id)s+='<div class="btns"><button class="ghost" data-act="open-editor" data-id="'+p.item_id+'">افتح الخبر</button></div>';
+   s+='</div>';
+  });
+
+  s+='<div class="sec">النهاردة</div><div class="card">';
+  if(!d.today.posts.length)s+='<div class="sub">لا منشورات نزلت النهاردة على الصفحات المتابعة.</div>';
+  d.today.posts.forEach(function(x){
+   s+='<div class="it"><div style="font-weight:600">'+esc(x.page||'صفحة غير معروفة')+'</div>'+
+    '<div class="m" style="margin-top:4px"><span class="chip">'+ar(x.n)+' منشور</span><span class="chip">آخر واحد: '+fmt(x.last_at)+'</span></div></div>';
+  });
+  s+='<div class="sub" style="margin-top:8px">المجدول بعد كده: '+(d.today.scheduled.length?d.today.scheduled.map(function(q){return esc((q.title||'#'+q.id).slice(0,40))+' · '+fmt(q.run_at)}).join(' — '):'لا شيء مجدول')+'</div>';
+  if(d.today.waiting.length){
+   s+='<div class="sub" style="margin-top:6px">ينتظر موافقتك:</div>';
+   d.today.waiting.forEach(function(w){
+    s+='<div class="it"><div>'+esc((w.title||('#'+w.id)).slice(0,90))+'</div><div class="btns"><button class="ghost" data-act="open-editor" data-id="'+w.id+'">افتح</button></div></div>';
+   });
+  }
+  if(d.today.videos.length){
+   s+='<div class="sub" style="margin-top:6px">فيديوهات النهاردة:</div>';
+   d.today.videos.forEach(function(v){s+='<div class="sub">· '+esc((v.title||'').slice(0,70))+' — '+esc(v.source_name||'')+'</div>';});
+  }
+  s+='</div>';
+
+  s+='<div class="sec">اللي اتحرك النهاردة</div><div class="card">';
+  d.moved.forEach(function(x){s+='<div class="sub" style="padding:4px 0;border-bottom:1px solid var(--ln)">· '+esc(x)+'</div>';});
+  s+='</div>';
+  q('#app').innerHTML=s;
+ }).catch(function(e){fail('الرئيسية',e)});
+}
+
 function route(){
- var h=(location.hash||'#/assets').replace(/^#\/?/,'');var p=h.split('/');
+ var h=(location.hash||'#/home').replace(/^#\/?/,'');var p=h.split('/');
  var t=p[0]||'assets';ST.tab=t;
  if(!token())return loginView();
+ if(t==='home')return home();
  if(t==='assets')return assets();
  if(t==='agenda')return agenda();
  if(t==='content')return p[1]?editorItem(p[1]):content();
@@ -606,7 +672,7 @@ function route(){
  if(t==='tasks')return tasks();
  if(t==='settings')return settings();
  if(t==='editor')return p[1]?editorItem(p[1]):content();
- assets();
+ home();
 }
 window.addEventListener('hashchange',route);
 

@@ -21,7 +21,7 @@ import sqlite3
 import sys
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]  # platform/
@@ -360,6 +360,50 @@ def apply_overrides(worker, token, db_path):
     return {'ok': True, 'applied': len(ids)}
 
 
+
+PRICE_HISTORY = Path('/downloads/refresh/price_history.json')
+
+
+def cairo_day(iso):
+    try:
+        d = datetime.fromisoformat(str(iso).replace('Z', '+00:00'))
+        if d.tzinfo is None:
+            d = d.replace(tzinfo=timezone.utc)
+        return d.astimezone(timezone(timedelta(hours=2))).date().isoformat()
+    except Exception:
+        return str(iso)[:10]
+
+
+def record_price_points(worker, token):
+    """نقطة سعر يومية لكل عائلة (ذهب ٢١/٢٤، الدولار، البورصة).
+
+    التاريخ يُحفظ في ملف محلي (/downloads/refresh/price_history.json) ويُرفع لجدول
+    price_points في D1. الملف هو الأصل: لو القاعدة اتصفّرت يرجع التاريخ منه.
+    """
+    st, res = http_json(worker + '/api/prices', token=token)
+    if st != 200:
+        return {'ok': False, 'status': st}
+    hist = {}
+    if PRICE_HISTORY.exists():
+        try:
+            for x in json.loads(PRICE_HISTORY.read_text(encoding='utf-8')):
+                hist[(x['kind'], x['day'])] = x
+        except Exception:
+            hist = {}
+    for x in res.get('prices', []):
+        if x.get('value') is None or not x.get('at'):
+            continue
+        day = cairo_day(x['at'])
+        hist[(x['key'], day)] = {'kind': x['key'], 'day': day, 'value': x['value'],
+                                 'unit': x.get('unit'), 'source': x.get('source_name'),
+                                 'url': x.get('source_url'), 'at': x['at']}
+    pts = sorted(hist.values(), key=lambda y: (y['kind'], y['day']))
+    PRICE_HISTORY.parent.mkdir(parents=True, exist_ok=True)
+    PRICE_HISTORY.write_text(json.dumps(pts, ensure_ascii=False, indent=1), encoding='utf-8')
+    st2, res2 = http_json(worker + '/api/sync/prices', {'points': pts}, token=token)
+    return {'ok': st2 == 200, 'points': len(pts),
+            'stored': res2 if st2 != 200 else res2.get('stored')}
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--db', default=str(DEFAULT_DB))
@@ -478,6 +522,7 @@ def main():
     st, res = http_json(a.worker + '/api/sync/intel', intel, token=token)
     summary['intel'] = res if st == 200 else {'status': st, 'body': res}
     summary['source_overrides'] = summary_overrides
+    summary['price_points'] = record_price_points(a.worker, token)
 
     # وحدات المنصة (الرصد والادعاءات والمهام والحقوق) في طلب واحد.
     cmd = load_command(a.db)

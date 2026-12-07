@@ -203,6 +203,9 @@ async function ensureModules(env) {
        id INTEGER PRIMARY KEY, page_key TEXT, message TEXT, likes INTEGER, replies INTEGER,
        created_at TEXT, hour INTEGER, polarity TEXT, category TEXT)`,
     `CREATE TABLE IF NOT EXISTS intel_stats (key TEXT PRIMARY KEY, payload TEXT, at TEXT)`,
+    `CREATE TABLE IF NOT EXISTS price_points (
+       kind TEXT NOT NULL, day TEXT NOT NULL, value REAL, unit TEXT, source TEXT, url TEXT, at TEXT,
+       PRIMARY KEY (kind, day))`,
     `CREATE TABLE IF NOT EXISTS source_overrides (
        id INTEGER PRIMARY KEY AUTOINCREMENT, op TEXT NOT NULL, source_id INTEGER, payload TEXT, at TEXT, applied_at TEXT)`,
   ];
@@ -1325,6 +1328,121 @@ export default {
         const ids = Array.isArray(body.ids) ? body.ids.map(Number).filter(Number.isFinite) : [];
         if (ids.length) await env.DB.prepare('UPDATE source_overrides SET applied_at = ? WHERE id IN (' + ids.join(',') + ')').bind(now()).run();
         return json({ ok: true, acked: ids.length });
+      }
+
+      // ===== الرئيسية: حالة التشغيل من نظرة، وكل رقم بتاريخه ومصدره =====
+      if (path === '/api/home' && method === 'GET') {
+        await ensureModules(env);
+        const fams = [
+          { key: 'gold21', name: 'ذهب عيار ٢١', unit: 'جنيه/جرام', like: '%عيار 21%', karat: 21, min: 100, max: 100000 },
+          { key: 'gold24', name: 'ذهب عيار ٢٤', unit: 'جنيه/جرام', like: '%عيار 24%', karat: 24, min: 100, max: 100000 },
+          { key: 'usd', name: 'الدولار الأمريكي', unit: 'جنيه', like: '%الدولار%', karat: null, min: 1, max: 1000 },
+          { key: 'egx', name: 'بورصة مصر', unit: 'نقطة', like: '%بورصة%', karat: null, min: 500, max: 500000 },
+        ];
+        const num = (t, f) => {
+          const s = String(t || '')
+            .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+            .replace(/[\u066B]/g, '.')
+            .replace(/[\u066C,]/g, '');
+          if (f.karat) {
+            const i = s.indexOf('عيار ' + f.karat);
+            if (i >= 0) {
+              const seg = s.slice(i, i + 80);
+              const m3 = seg.match(/(\d{3,6}(?:\.\d{1,2})?)/);
+              if (m3) return Number(m3[1]);
+            }
+          }
+          const cands = [];
+          const re = /(\d{1,7}(?:\.\d{1,2})?)\s*(?:جنيه|جنية|جنيها|نقطة|نقطه)/g;
+          let mm;
+          while ((mm = re.exec(s))) cands.push(Number(mm[1]));
+          const ok = cands.filter((v) => v >= f.min && v <= f.max);
+          if (ok.length) return ok[0];
+          return cands.length ? cands[0] : null;
+        };
+        const market = [];
+        for (const f of fams) {
+          const { results } = await env.DB.prepare(
+            `SELECT id, title, source_name, source_url, COALESCE(observed_at, updated_at, created_at) AS at
+               FROM content_items WHERE title LIKE ? ORDER BY at DESC LIMIT 2`
+          ).bind(f.like).all();
+          const cur = results[0] || null;
+          const prev = results[1] || null;
+          const v = cur ? num(cur.title, f) : null;
+          const pv = prev ? num(prev.title, f) : null;
+          const { results: pts } = await env.DB.prepare(
+            'SELECT day, value FROM price_points WHERE kind = ? ORDER BY day'
+          ).bind(f.key).all();
+          market.push({
+            key: f.key, name: f.name, unit: f.unit, value: v, prev: pv,
+            delta: v != null && pv != null ? v - pv : null,
+            at: cur ? cur.at : null, source_name: cur ? cur.source_name : null,
+            source_url: cur ? cur.source_url : null, item_id: cur ? cur.id : null,
+            title: cur ? cur.title : null,
+            series: pts || [],
+          });
+        }
+        const c = async (sql, ...a) => (await env.DB.prepare(sql).bind(...a).first()).n;
+        const all = async (sql, ...a) => (await env.DB.prepare(sql).bind(...a).all()).results;
+        const postsToday = await all(
+          `SELECT source_name AS page, count(*) AS n, max(COALESCE(observed_at, created_at)) AS last_at
+             FROM content_items
+            WHERE kind = 'post' AND date(COALESCE(observed_at, created_at), '+2 hours') = date('now', '+2 hours')
+            GROUP BY source_name ORDER BY n DESC`
+        );
+        const videosToday = await all(
+          `SELECT id, title, source_name, COALESCE(observed_at, created_at) AS at FROM content_items
+            WHERE kind IN ('video','reel') AND date(COALESCE(observed_at, created_at), '+2 hours') = date('now', '+2 hours')
+            ORDER BY at DESC LIMIT 10`
+        );
+        const scheduledNext = await all(
+          `SELECT q.id, q.run_at, (SELECT title FROM content_items ci WHERE ci.id = q.item_id) AS title,
+                  (SELECT name FROM destinations d WHERE d.id = q.destination_id) AS destination
+             FROM publish_queue q ORDER BY q.run_at LIMIT 3`
+        );
+        const waiting = await all(
+          `SELECT id, title, status, updated_at FROM content_items WHERE status IN ('pending_approval','approved')
+            ORDER BY updated_at DESC LIMIT 5`
+        );
+        const counts = {
+          posts_today: await c(`SELECT count(*) AS n FROM content_items WHERE kind = 'post' AND date(COALESCE(observed_at, created_at), '+2 hours') = date('now', '+2 hours')`),
+          videos_today: videosToday.length,
+          scheduled: await c('SELECT count(*) AS n FROM publish_queue'),
+          waiting: await c("SELECT count(*) AS n FROM content_items WHERE status IN ('pending_approval','approved')"),
+          new_today: await c(`SELECT count(*) AS n FROM content_items WHERE date(COALESCE(observed_at, created_at), '+2 hours') = date('now', '+2 hours')`),
+          claims_today: await c(`SELECT count(*) AS n FROM claims WHERE date(extracted_at, '+2 hours') = date('now', '+2 hours')`),
+          tasks_open: await c("SELECT count(*) AS n FROM tasks WHERE status = 'open'"),
+        };
+        const moved = [];
+        for (const p of market) {
+          if (p.delta != null && p.delta !== 0 && p.value != null) {
+            moved.push(p.name + ': ' + p.value + ' ' + p.unit + ' (' + (p.delta > 0 ? '+' : '') + p.delta + ' عن الخبر السابق)');
+          }
+        }
+        if (counts.new_today) moved.push('دخل ' + counts.new_today + ' عنصر جديد النهاردة');
+        if (counts.claims_today) moved.push(counts.claims_today + ' ادعاء اتسجل النهاردة');
+        if (!moved.length) moved.push('مفيش حركة مادية النهاردة على البيانات المسجلة');
+        return json({
+          generated_at: now(), market, counts,
+          today: { posts: postsToday, videos: videosToday, scheduled: scheduledNext, waiting },
+          moved,
+        });
+      }
+
+      // نقاط الأسعار اليومية: تُحفظ يوم بيوم حتى تتراكم الخطوط الحقيقية.
+      if (path === '/api/sync/prices' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureModules(env);
+        const pts = Array.isArray(body.points) ? body.points : [];
+        const stmts = pts.filter((p) => p && p.kind && p.day && p.value != null).map((p) => env.DB.prepare(
+          `INSERT INTO price_points (kind, day, value, unit, source, url, at) VALUES (?,?,?,?,?,?,?)
+           ON CONFLICT(kind, day) DO UPDATE SET value=excluded.value, unit=excluded.unit, source=excluded.source,
+             url=excluded.url, at=excluded.at`
+        ).bind(String(p.kind), String(p.day), Number(p.value), p.unit == null ? null : String(p.unit),
+          p.source == null ? null : String(p.source), p.url == null ? null : String(p.url), p.at == null ? null : String(p.at)));
+        for (let i = 0; i < stmts.length; i += 60) await env.DB.batch(stmts.slice(i, i + 60));
+        const t = async (sql) => (await env.DB.prepare(sql).first()).n;
+        return json({ ok: true, points: stmts.length, stored: await t('SELECT count(*) AS n FROM price_points') });
       }
 
       if ((m = path.match(/^\/api\/audit\/([a-z_]+)\/([^/]+)$/)) && method === 'GET') {
