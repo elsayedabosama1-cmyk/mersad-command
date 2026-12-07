@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openDb } from '../lib/db.js';
 import { createDestination, createUser, audit } from '../lib/service.js';
+import { hashPassword } from '../lib/auth.js';
 
 export const DESTINATIONS = [
   // صفحات فيسبوك
@@ -69,7 +70,13 @@ if (process.argv[1] && process.argv[1].endsWith('seed.js')) {
   const db = openDb(file);
   const ownerEmail = process.env.MIRSAD_OWNER_EMAIL || null;
   if (ownerEmail && !db.prepare('SELECT 1 FROM users WHERE email = ?').get(ownerEmail)) {
-    createUser(db, { email: ownerEmail, name: 'المالك', role: 'owner' });
+    const password = process.env.MIRSAD_OWNER_PASSWORD;
+    createUser(db, {
+      email: ownerEmail,
+      name: 'المالك',
+      role: 'owner',
+      passwordHash: password ? hashPassword(password) : null,
+    });
   }
   const dests = seedDestinations(db);
   const srcs = seedSources(db, process.env.MIRSAD_NEWS_DIR || '/tmp/mirsad');

@@ -9,7 +9,9 @@
 cd platform
 npm test                      # كل الاختبارات
 node db/seed.js               # ينشئ data/mersad.db ويبذر الوجهات والمصادر الحقيقية
-node bin/session.js --email owner@mersad.local --role owner   # يطبع رمز جلسة
+MIRSAD_OWNER_PASSWORD='…' node db/seed.js                      # ينشئ حساب المالك بكلمة سر
+curl -s -X POST localhost:8787/api/sessions -H 'content-type: application/json' \
+  -d '{"email":"owner@mersad.local","password":"…"}'            # يرجع رمز الجلسة
 PORT=8787 node api/server.js  # يشغّل الـAPI
 curl -s localhost:8787/api/health
 ```
@@ -40,6 +42,12 @@ curl -s localhost:8787/api/health
 | الطريقة | المسار | الوظيفة |
 |---|---|---|
 | GET | `/api/health` | حالة الخدمة والأعداد (مفتوح) |
+| POST | `/api/sessions` | تسجيل الدخول بالبريد وكلمة السر (مفتوح) |
+| DELETE | `/api/sessions` | تسجيل الخروج |
+| GET | `/api/me` | حساب الجلسة الحالية |
+| GET | `/api/users` | المستخدمون (المالك) |
+| POST | `/api/users` | إنشاء مستخدم بكلمة سر (المالك) |
+| POST | `/api/users/:id/password` | تغيير كلمة السر (المالك أو صاحب الحساب) |
 | GET | `/api/destinations` | كل الوجهات |
 | POST | `/api/destinations` | إضافة وجهة (المالك) |
 | GET | `/api/items?status=` | المحتوى |
@@ -57,5 +65,5 @@ curl -s localhost:8787/api/health
 ## الحالة
 
 - المرحلة B: قاعدة البيانات + قواعد الموافقات + طبقة الخدمة + الـAPI + الاختبارات. تم.
-- المرحلة C: كلمات السر وتعدد المستخدمين والأدوار. جارٍ.
+- المرحلة C: كلمات السر (scrypt)، تسجيل الدخول والخروج، الأدوار، وإبطال الجلسات عند تغيير كلمة السر. تم.
 - النشر على استضافة (Cloudflare) مؤجل حتى يتوفر الحساب؛ المخطط متوافق مع D1.

@@ -3,6 +3,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { openDb } from '../lib/db.js';
 import * as svc from '../lib/service.js';
+import { hashPassword, verifyPassword } from '../lib/auth.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -19,20 +20,21 @@ export function createSession(db, userId, ttlHours = 24) {
   return token;
 }
 
-function userFromReq(db, req) {
+function authFromReq(db, req) {
   const header = req.headers.authorization || '';
   const m = header.match(/^Bearer\s+([a-f0-9]{64})$/i);
   if (!m) return null;
+  const tokenHash = hashToken(m[1]);
   const row = db
     .prepare(
       `SELECT u.id, u.email, u.name, u.role, u.active, s.expires_at
          FROM sessions s JOIN users u ON u.id = s.user_id
         WHERE s.token_hash = ?`
     )
-    .get(hashToken(m[1]));
+    .get(tokenHash);
   if (!row || !row.active) return null;
   if (new Date(row.expires_at).getTime() < Date.now()) return null;
-  return row;
+  return { user: row, tokenHash };
 }
 
 function readBody(req, limit = 1024 * 1024) {
@@ -61,12 +63,15 @@ function readBody(req, limit = 1024 * 1024) {
 }
 
 function statusFor(message) {
+  if (/invalid credentials|authentication required/.test(message)) return 401;
   if (/not found/.test(message)) return 404;
-  if (/cannot approve|cannot publish|role /.test(message)) return 403;
+  if (/cannot approve|cannot publish|role |not allowed/.test(message)) return 403;
   if (/approval required|frozen|draft only|not active|scheduling disabled|immutable|append-only|UNIQUE|CHECK/.test(message))
     return 409;
   return 400;
 }
+
+const publicUser = (u) => ({ id: u.id, email: u.email, name: u.name, role: u.role, active: u.active });
 
 export function createServer({ db }) {
   const routes = [
@@ -76,6 +81,7 @@ export function createServer({ db }) {
         ok: true,
         db: 'sqlite',
         counts: {
+          users: db.prepare('SELECT count(*) AS n FROM users').get().n,
           destinations: db.prepare('SELECT count(*) AS n FROM destinations').get().n,
           sources: db.prepare('SELECT count(*) AS n FROM sources').get().n,
           items: db.prepare('SELECT count(*) AS n FROM content_items').get().n,
@@ -84,11 +90,56 @@ export function createServer({ db }) {
         },
       },
     })],
+
+    // الجلسات
+    ['POST', /^\/api\/sessions$/, { open: true }, (c) => {
+      const email = String(c.body.email || '').trim().toLowerCase();
+      const password = String(c.body.password || '');
+      const user = db.prepare('SELECT * FROM users WHERE lower(email) = ?').get(email);
+      if (!user || !user.active || !verifyPassword(user.password_hash, password)) {
+        throw new Error('invalid credentials');
+      }
+      const token = createSession(db, user.id);
+      svc.audit(db, user.email, 'auth.login', 'users', user.id, null);
+      return { status: 200, body: { token, user: publicUser(user) } };
+    }],
+    ['DELETE', /^\/api\/sessions$/, {}, (c) => {
+      db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(c.tokenHash);
+      svc.audit(db, c.user.email, 'auth.logout', 'users', c.user.id, null);
+      return { status: 200, body: { ok: true } };
+    }],
+    ['GET', /^\/api\/me$/, {}, (c) => ({ status: 200, body: { user: publicUser(c.user) } })],
+
+    // المستخدمون (المالك فقط)
+    ['GET', /^\/api\/users$/, { role: ['owner'] }, () => ({
+      status: 200,
+      body: { users: db.prepare('SELECT id, email, name, role, active, created_at FROM users ORDER BY id').all() },
+    })],
+    ['POST', /^\/api\/users$/, { role: ['owner'] }, (c) => {
+      const { email, name, role = 'editor', password } = c.body;
+      if (!email || !password) throw new Error('email and password are required');
+      const id = svc.createUser(db, { email, name: name || email, role, passwordHash: hashPassword(password) });
+      return { status: 201, body: { id } };
+    }],
+    ['POST', /^\/api\/users\/(\d+)\/password$/, {}, (c) => {
+      const target = Number(c.params[0]);
+      if (c.user.role !== 'owner' && c.user.id !== target) throw new Error('role not allowed');
+      const hash = hashPassword(String(c.body.password || ''));
+      const r = db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, target);
+      if (r.changes !== 1) throw new Error('user not found');
+      db.prepare('DELETE FROM sessions WHERE user_id = ?').run(target);
+      svc.audit(db, c.user.email, 'auth.password', 'users', target, null);
+      return { status: 200, body: { ok: true } };
+    }],
+
+    // الوجهات
     ['GET', /^\/api\/destinations$/, {}, () => ({ status: 200, body: { destinations: svc.listDestinations(db) } })],
     ['POST', /^\/api\/destinations$/, { role: ['owner'] }, (c) => ({
       status: 201,
       body: { id: svc.createDestination(db, c.user.email, c.body) },
     })],
+
+    // المحتوى
     ['GET', /^\/api\/items$/, {}, (c) => {
       const status = c.url.searchParams.get('status');
       const rows = status
@@ -96,10 +147,7 @@ export function createServer({ db }) {
         : db.prepare('SELECT * FROM content_items ORDER BY id DESC LIMIT 200').all();
       return { status: 200, body: { items: rows } };
     }],
-    ['POST', /^\/api\/items$/, {}, (c) => ({
-      status: 201,
-      body: { id: svc.createItem(db, c.user.id, c.body) },
-    })],
+    ['POST', /^\/api\/items$/, {}, (c) => ({ status: 201, body: { id: svc.createItem(db, c.user.id, c.body) } })],
     ['PATCH', /^\/api\/items\/(\d+)$/, {}, (c) => ({
       status: 200,
       body: { version: svc.updateItem(db, c.user.id, Number(c.params[0]), c.body) },
@@ -120,7 +168,9 @@ export function createServer({ db }) {
       status: 201,
       body: { queueId: svc.enqueue(db, c.user.id, Number(c.params[0]), c.body.destinationId, c.body.runAt) },
     })],
-    ['GET', /^\/api\/alerts$/, {}, (c) => ({ status: 200, body: { alerts: svc.recentAlerts(db, 50) } })],
+
+    // التنبيهات وسجل التدقيق
+    ['GET', /^\/api\/alerts$/, {}, () => ({ status: 200, body: { alerts: svc.recentAlerts(db, 50) } })],
     ['GET', /^\/api\/audit\/([a-z_]+)\/([^/]+)$/, {}, (c) => ({
       status: 200,
       body: { entries: svc.auditTrail(db, c.params[0], c.params[1]) },
@@ -139,16 +189,19 @@ export function createServer({ db }) {
     const [, re, opts, handler] = route;
 
     let user = null;
+    let tokenHash = null;
     if (!opts.open) {
-      user = userFromReq(db, req);
-      if (!user) return send(401, { error: 'authentication required' });
+      const auth = authFromReq(db, req);
+      if (!auth) return send(401, { error: 'authentication required' });
+      user = auth.user;
+      tokenHash = auth.tokenHash;
       if (opts.role && !opts.role.includes(user.role)) return send(403, { error: `role ${user.role} not allowed` });
     }
 
     try {
-      const body = ['POST', 'PATCH', 'PUT'].includes(req.method) ? await readBody(req) : {};
+      const body = ['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method) ? await readBody(req) : {};
       const params = url.pathname.match(re).slice(1).map(decodeURIComponent);
-      const out = handler({ req, url, body, user, params });
+      const out = handler({ req, url, body, user, tokenHash, params });
       send(out.status, out.body);
     } catch (err) {
       send(statusFor(err.message), { error: err.message });
