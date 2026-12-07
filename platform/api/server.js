@@ -9,6 +9,7 @@ import * as lo from '../lib/local.js';
 import * as au from '../lib/audience.js';
 import * as li from '../lib/listening.js';
 import * as se from '../lib/sentiment.js';
+import * as pr from '../lib/production.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -275,6 +276,11 @@ export function createServer({ db }) {
     ['POST', /^\/api\/sentiment\/run$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: se.runSentiment(db, c.user.id, { page: c.body.page || null, limit: Number(c.body.limit || 500) }) })],
     ['GET', /^\/api\/sentiment\/summary$/, {}, (c) => { const q = c.url.searchParams; return { status: 200, body: se.sentimentSummary(db, { page: q.get('page'), minConfidence: Number(q.get('minConfidence') || 0) }) }; }],
     ['POST', /^\/api\/comments\/(\d+)\/sentiment$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: se.reviewSentiment(db, c.user.id, Number(c.params[0]), c.body) })],
+
+
+    // One story, multi content
+    ['POST', /^\/api\/items\/(\d+)\/repurpose$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: pr.repurposeItem(db, c.user.id, Number(c.params[0]), { kinds: c.body.kinds || null, brand: c.body.brand || null }) })],
+    ['GET', /^\/api\/items\/(\d+)\/package$/, {}, (c) => ({ status: 200, body: pr.packageFor(db, Number(c.params[0])) })],
 
     ['GET', /^\/api\/alerts$/, {}, () => ({ status: 200, body: { alerts: svc.recentAlerts(db, 50) } })],
     ['GET', /^\/api\/audit\/([a-z_]+)\/([^/]+)$/, {}, (c) => ({
