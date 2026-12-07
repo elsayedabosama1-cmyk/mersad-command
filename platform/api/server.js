@@ -13,6 +13,7 @@ import * as pr from '../lib/production.js';
 import * as ti from '../lib/timing.js';
 import * as ri from '../lib/rights.js';
 import * as cb from '../lib/collab.js';
+import * as wn from '../lib/warnings.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -293,6 +294,11 @@ export function createServer({ db }) {
     ['POST', /^\/api\/items\/(\d+)\/comments$/, {}, (c) => ({ status: 201, body: cb.comment(db, c.user.id, Number(c.params[0]), { body: c.body.body, kind: c.body.kind || 'note' }) })],
     ['POST', /^\/api\/comments\/(\d+)\/resolve$/, {}, (c) => ({ status: 200, body: cb.resolveComment(db, c.user.id, Number(c.params[0])) })],
     ['GET', /^\/api\/work\/mine$/, {}, (c) => ({ status: 200, body: cb.myWork(db, c.user.id) })],
+    ['GET', /^\/api\/warnings$/, {}, (c) => ({ status: 200, body: { warnings: wn.listWarnings(db, { status: c.url.searchParams.get('status') || 'pending_review' }), accuracy: wn.accuracy(db) } })],
+    ['GET', /^\/api\/warnings\/accuracy$/, {}, () => ({ status: 200, body: wn.accuracy(db) })],
+    ['GET', /^\/api\/warnings\/(\d+)\/evidence$/, {}, (c) => ({ status: 200, body: { evidence: wn.evidenceFor(db, Number(c.params[0])) } })],
+    ['POST', /^\/api\/topics\/(\d+)\/warn$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: wn.raise(db, c.user.id, Number(c.params[0]), { windowHours: Number(c.body.window_hours || 24) }) })],
+    ['POST', /^\/api\/warnings\/(\d+)\/review$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: wn.review(db, c.user.id, Number(c.params[0]), { decision: c.body.decision, note: c.body.note || null }) })],
 
 
     // Best time predictor (real comment engagement by hour)
