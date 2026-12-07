@@ -2711,12 +2711,57 @@ export default {
         const question = String(body.question || '').trim().slice(0, 2000);
         if (!question) return json({ ok: false, reason: 'اكتب السؤال الأول.' }, 400);
         const key = env.ANTHROPIC_API_KEY || '';
-        if (!key) {
+        const hasAI = !!(env.AI && typeof env.AI.run === 'function');
+        if (!key && !hasAI) {
           return json({
             ok: false,
             configured: false,
-            reason: 'مساعد الذكاء الاصطناعي غير مفعّل: مفيش مفتاح خدمة مضبوط على الخادم (ANTHROPIC_API_KEY). المنصة ما بتحطش مفاتيح في المتصفح، فلحد ما المفتاح يتضاف كسر على Cloudflare الزر ده ما يقدرش يجاوب.',
+            reason: 'مساعد الذكاء الاصطناعي غير مفعّل: مفيش Workers AI binding على العامل ومفيش مفتاح خدمة على الخادم. المنصة ما بتحطش مفاتيح في المتصفح.',
           });
+        }
+        // Workers AI من غير أي مفتاح خارجي: بنمررله وقائع حقيقية من D1 وبنسأله عليها،
+        // ولو الرقم مش موجود في الوقائع بيقول إنه مش عنده.
+        if (hasAI && !key) {
+          try {
+            const newsAll = await safeFirst(env, 'SELECT count(*) AS n FROM news_items');
+            const news24 = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE fetched_at >= datetime('now','-1 day')");
+            const threads = await safeFirst(env, 'SELECT count(*) AS n FROM threads');
+            const posts = await safeFirst(env, 'SELECT count(*) AS n FROM posts');
+            const pages = await safeAll(env,
+              `WITH r AS (SELECT ref, followers, ROW_NUMBER() OVER (PARTITION BY ref ORDER BY checked_at DESC) rn
+                 FROM item_checks WHERE scope = 'page' AND followers IS NOT NULL)
+               SELECT ref, followers FROM r WHERE rn = 1`);
+            const waiting = await safeFirst(env, 'SELECT count(*) AS n FROM thread_items');
+            const run = await safeFirst(env, 'SELECT reason, started_at, checked, failed FROM track_runs ORDER BY id DESC LIMIT 1');
+            const fol = pages.reduce((a, x) => a + (Number(x.followers) || 0), 0);
+            const facts = [
+              'عدد المواد الإخبارية في قاعدة البيانات: ' + ((newsAll && newsAll.n) || 0),
+              'مواد دخلت آخر ٢٤ ساعة: ' + ((news24 && news24.n) || 0),
+              'عدد الخيوط الإخبارية: ' + ((threads && threads.n) || 0),
+              'منشورات منشورة من المنصة: ' + ((posts && posts.n) || 0),
+              'إجمالي متابعين الصفحات المرصودة: ' + fol + ' على ' + pages.length + ' صفحة',
+              'مواد في قائمة المراجعة: ' + ((waiting && waiting.n) || 0),
+              run ? ('آخر فحص دوري: ' + String(run.started_at || '') + ' · ' + String(run.reason || '') + ' · ' + (run.checked || 0) + ' فحص · ' + (run.failed || 0) + ' فشل') : 'مفيش فحص دوري مسجّل',
+            ].join('\n');
+            const r = await env.AI.run(AI_MODEL, {
+              messages: [
+                { role: 'system', content: 'انت مساعد تحرير إعلامي مصري. بترد بالعربية المصرية، مختصر ومباشر. ممنوع تختلق أي رقم. لو السؤال محتاج رقم أو معلومة مش موجودة في الوقائع اللي معاك، قول بالحرف إن المعلومة دي مش عندك واقترح من فين تتجاب في المنصة.' },
+                { role: 'user', content: 'الوقائع الحقيقية من قاعدة البيانات:\n' + facts + '\n\nسؤال المستخدم: ' + question },
+              ],
+              max_tokens: 900,
+            });
+            let txt = '';
+            if (typeof r === 'string') txt = r;
+            else if (r && typeof r.response === 'string') txt = r.response;
+            else if (r && typeof r.text === 'string') txt = r.text;
+            else if (r && r.choices && r.choices[0] && r.choices[0].message && typeof r.choices[0].message.content === 'string') txt = r.choices[0].message.content;
+            txt = String(txt || '').trim();
+            if (!txt) return json({ ok: false, configured: true, reason: 'Workers AI رجّع رد فاضي.' });
+            await audit(env, me.email, 'ai.ask', 'platform', null, 'workers-ai chars ' + txt.length);
+            return json({ ok: true, configured: true, via: 'workers-ai', model: AI_MODEL, answer: txt });
+          } catch (e) {
+            return json({ ok: false, configured: true, reason: 'Workers AI رفض الطلب: ' + String((e && e.message) || e) });
+          }
         }
         try {
           const r = await fetch('https://api.anthropic.com/v1/messages', {
