@@ -461,14 +461,26 @@ export default {
             args: [Number(it.id), it.story_id == null ? null : Number(it.story_id), it.destination_id == null ? null : Number(it.destination_id), String(it.kind), String(it.title), String(it.body || ''), String(it.status || 'draft'), Number(it.current_version || 1), it.created_by == null ? null : Number(it.created_by), String(it.created_at || now()), String(it.updated_at || it.created_at || now()), it.source_url == null ? null : String(it.source_url), it.source_name == null ? null : String(it.source_name), it.observed_at == null ? null : String(it.observed_at), String(it.verification || 'checking'), it.story_ref == null ? null : String(it.story_ref)],
           });
         }
+        const skipped = [];
         for (let i = 0; i < stmts.length; i += 40) {
-          await env.DB.batch(stmts.slice(i, i + 40).map((s) => env.DB.prepare(s.sql).bind(...s.args)));
+          const chunk = stmts.slice(i, i + 40);
+          try {
+            await env.DB.batch(chunk.map((s) => env.DB.prepare(s.sql).bind(...s.args)));
+          } catch (e) {
+            // دفعة فشلت (قيد فريد على رابط المصدر مثلاً): نعيدها سطراً سطراً
+            // ونسجّل ما فشل بدل إسقاط الحمولة كلها بصمت.
+            for (const st of chunk) {
+              try { await env.DB.prepare(st.sql).bind(...st.args).run(); }
+              catch (e2) { skipped.push(String(st.args[0])); }
+            }
+          }
         }
-        await audit(env, me.email, 'content.sync', 'content_items', items.length, `sources ${sources.length} destinations ${dests.length}`);
+        await audit(env, me.email, 'content.sync', 'content_items', items.length, `sources ${sources.length} destinations ${dests.length} skipped ${skipped.length}`);
         const t = async (sql) => (await env.DB.prepare(sql).first()).n;
         return json({
           ok: true,
           statements: stmts.length,
+          skipped,
           payload: { items: items.length, sources: sources.length, destinations: dests.length },
           totals: { items: await t('SELECT count(*) AS n FROM content_items'), sources: await t('SELECT count(*) AS n FROM sources'), destinations: await t('SELECT count(*) AS n FROM destinations') },
         });

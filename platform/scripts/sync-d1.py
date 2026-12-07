@@ -319,23 +319,43 @@ def main():
     # حالة D1: أعلى معرّف موجود وروابط المحتوى المعروفة، حتى لا تتكرر عناصر اللقطات
     d1_max, d1_urls = 0, set()
     if token:
-        st, res = http_json(a.worker + '/api/items?limit=500', token=token)
-        if st == 200:
-            for it in res.get('items', []):
+        # كل العناصر لا أول ٥٠٠ فقط: رابط المصدر فريد في القاعدة، فلا بد من معرفة
+        # كل الروابط الموجودة قبل إضافة عناصر اللقطة.
+        offset = 0
+        while True:
+            st, res = http_json(a.worker + '/api/items?limit=500&offset=%d' % offset, token=token)
+            if st != 200:
+                break
+            batch = res.get('items', [])
+            for it in batch:
                 d1_max = max(d1_max, int(it.get('id') or 0))
                 if it.get('source_url'):
                     d1_urls.add(it['source_url'])
+            offset += len(batch)
+            if not batch or offset >= int(res.get('total') or 0):
+                break
 
     snap_items, snap_info = ([], {'ok': False, 'reason': 'مُعطّل'})
     if not a.no_snapshot:
         snap_items, snap_info = load_snapshot(Path(a.snapshot), items, extra_known=d1_urls, min_id=d1_max)
-    payload_items = items + snap_items
+    # إزالة التكرار برابط المصدر: العنصر المحلي يسبق نظيره من اللقطة.
+    seen_urls, deduped = set(), []
+    for it in items + snap_items:
+        u = it.get('source_url')
+        if u:
+            if u in seen_urls:
+                continue
+            seen_urls.add(u)
+        deduped.append(it)
+    dropped_dupes = len(items) + len(snap_items) - len(deduped)
+    payload_items = deduped
 
     summary = {
         'worker': a.worker,
         'local': {'items': len(items), 'sources': len(sources), 'destinations': len(destinations)},
         'snapshot': snap_info,
         'snapshot_items_added': len(snap_items),
+        'duplicate_source_urls_dropped': dropped_dupes,
         'payload': {'items': len(payload_items), 'sources': len(sources), 'destinations': len(destinations)},
         'flags': {'replace': a.replace, 'prune': a.prune, 'prune_destinations': a.prune_destinations},
     }
