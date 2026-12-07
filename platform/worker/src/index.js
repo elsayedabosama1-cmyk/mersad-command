@@ -632,20 +632,31 @@ export default {
       // والفرق عن الخبر السابق. لا رقم بلا خبر.
       if (path === '/api/prices' && method === 'GET') {
         const fams = [
-          { key: 'gold21', name: 'ذهب عيار ٢١', unit: 'جنيه/جرام', like: '%عيار 21%' },
-          { key: 'gold24', name: 'ذهب عيار ٢٤', unit: 'جنيه/جرام', like: '%عيار 24%' },
-          { key: 'usd', name: 'الدولار الأمريكي', unit: 'جنيه', like: '%الدولار%' },
-          { key: 'egx', name: 'بورصة مصر', unit: 'نقطة', like: '%بورصة%' },
+          { key: 'gold21', name: 'ذهب عيار ٢١', unit: 'جنيه/جرام', like: '%عيار 21%', karat: 21, min: 100, max: 100000 },
+          { key: 'gold24', name: 'ذهب عيار ٢٤', unit: 'جنيه/جرام', like: '%عيار 24%', karat: 24, min: 100, max: 100000 },
+          { key: 'usd', name: 'الدولار الأمريكي', unit: 'جنيه', like: '%الدولار%', karat: null, min: 1, max: 1000 },
+          { key: 'egx', name: 'بورصة مصر', unit: 'نقطة', like: '%بورصة%', karat: null, min: 500, max: 500000 },
         ];
-        const num = (t) => {
+        const num = (t, f) => {
           const s = String(t || '')
             .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
-            .replace(/[\u066B\u066C]/g, '.')
-            .replace(/,/g, '');
-          const m2 = s.match(/(\d{2,7}(?:\.\d{1,2})?)\s*(?:جنيه|جنية|جنيها|نقطة|نقطه)/);
-          if (m2) return Number(m2[1]);
-          const all = s.match(/\d{2,7}(?:\.\d{1,2})?/g);
-          return all && all.length ? Number(all.sort((a, b) => Number(b) - Number(a))[0]) : null;
+            .replace(/[\u066B]/g, '.')
+            .replace(/[\u066C,]/g, '');
+          if (f.karat) {
+            const i = s.indexOf('عيار ' + f.karat);
+            if (i >= 0) {
+              const seg = s.slice(i, i + 80);
+              const m3 = seg.match(/(\d{3,6}(?:\.\d{1,2})?)/);
+              if (m3) return Number(m3[1]);
+            }
+          }
+          const cands = [];
+          const re = /(\d{1,7}(?:\.\d{1,2})?)\s*(?:جنيه|جنية|جنيها|نقطة|نقطه)/g;
+          let mm;
+          while ((mm = re.exec(s))) cands.push(Number(mm[1]));
+          const ok = cands.filter((v) => v >= f.min && v <= f.max);
+          if (ok.length) return ok[0];
+          return cands.length ? cands[0] : null;
         };
         const out = [];
         for (const f of fams) {
@@ -655,8 +666,8 @@ export default {
           ).bind(f.like).all();
           const cur = results[0] || null;
           const prev = results[1] || null;
-          const v = cur ? num(cur.title) : null;
-          const pv = prev ? num(prev.title) : null;
+          const v = cur ? num(cur.title, f) : null;
+          const pv = prev ? num(prev.title, f) : null;
           out.push({
             key: f.key, name: f.name, unit: f.unit, value: v, prev: pv,
             delta: v != null && pv != null ? v - pv : null,
