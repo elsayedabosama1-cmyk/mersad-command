@@ -612,7 +612,7 @@ function home(){
   d.market.forEach(function(p){
    var val=p.value==null?'غير متاح':(ar(p.value)+' <span style="font-size:13px;color:var(--mut)">'+esc(p.unit)+'</span>');
    var dlt='';
-   if(p.delta!=null){dlt='<span class="chip '+(p.delta>0?'ok':p.delta<0?'bad':'')+'">'+(p.delta>0?'+':'')+ar(p.delta)+'</span>';}
+   if(p.delta!=null){dlt='<span class="chip '+(p.delta>0?'ok':p.delta<0?'bad':'')+'">'+(p.delta===0?'بدون تغيير':(p.delta>0?'+':'')+ar(p.delta))+'</span>';}
    s+='<div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline"><div style="font-weight:600">'+esc(p.name)+'</div>'+dlt+'</div>'+
     '<div style="font-size:26px;font-weight:700;color:var(--gold);margin:4px 0">'+val+'</div>';
    if(p.series&&p.series.length>=2){s+=spark(p.series);}
