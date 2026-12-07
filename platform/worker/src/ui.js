@@ -16,18 +16,66 @@ border-bottom:1px solid var(--ln);padding:9px 14px 7px;display:flex;align-items:
 .brand{font-weight:700;font-size:16px}.brand span{color:var(--gold)}
 .who{margin-inline-start:auto;font-size:12px;color:var(--mut)}
 .who b{color:var(--gold);font-weight:600}
-nav{position:sticky;top:var(--hh,48px);z-index:19;background:rgba(10,20,40,.97);border-bottom:1px solid var(--ln);padding:6px 10px 7px}
-.navgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(74px,1fr));gap:6px}
-nav button{display:flex;flex-direction:column;align-items:center;justify-content:flex-start;gap:4px;
-background:var(--card2);color:var(--mut);border:1px solid var(--ln);border-radius:14px;
-padding:8px 4px 6px;font:inherit;font-size:10px;line-height:1.2;text-align:center;white-space:normal;
-cursor:pointer;min-height:74px;aspect-ratio:1/1;overflow:hidden}
-.nlbl{display:block;max-width:100%;word-break:break-word}
-@media (max-width:560px){
-.navgrid{grid-template-columns:repeat(auto-fill,minmax(72px,1fr));gap:5px}
-nav button{padding:7px 3px 5px;font-size:9.5px;min-height:70px}
+/* الشل: سايدبار يمين + شريط علوي */
+.shell{display:flex;align-items:flex-start;min-height:100vh}
+#side{width:242px;flex:0 0 242px;position:sticky;top:0;height:100vh;overflow-y:auto;background:#0b1a30;
+border-inline-end:1px solid var(--ln);display:flex;flex-direction:column;padding:12px 8px 10px;z-index:30}
+.wrap{flex:1;min-width:0}
+nav{background:transparent;border:0;padding:0;position:static}
+.navgrid{display:block}
+.navsec{font-size:10.5px;color:#6f86a8;padding:11px 10px 4px;letter-spacing:.2px}
+nav button{display:flex;align-items:center;gap:9px;width:100%;background:transparent;color:#c6d2e8;
+border:0;border-inline-end:3px solid transparent;border-radius:10px;padding:7px 9px;font:inherit;
+font-size:13px;line-height:1.3;text-align:start;cursor:pointer;min-height:38px;white-space:nowrap}
+nav button:hover{background:#12243f}
+nav button.on{background:var(--gold);color:#0b1426;border-inline-end-color:#f6e0a4;font-weight:700}
+.nico{display:block;flex:0 0 20px}
+nav button .nico svg{width:20px;height:20px;display:block}
+.nlbl{display:block;font-size:13px;max-width:none;word-break:normal;overflow:hidden;text-overflow:ellipsis}
+.logocard{margin-top:auto;border:1px solid var(--ln);border-radius:12px;padding:9px 10px;display:flex;align-items:center;gap:9px;background:#0e1d33}
+.logocard b{display:block;font-size:14px;color:var(--gold);line-height:1.2}
+.logocard em{font-style:normal;font-size:10px;color:#8aa0bf;letter-spacing:1.6px}
+header{position:sticky;top:0;z-index:20;background:rgba(10,20,40,.97);backdrop-filter:blur(8px);
+border-bottom:1px solid var(--ln);padding:8px 14px;display:flex;align-items:center;gap:10px}
+.brand{display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px}
+.brand em{display:block;font-style:normal;font-weight:400;font-size:10.5px;color:var(--mut)}
+.topr{margin-inline-start:auto;display:flex;align-items:center;gap:8px}
+.icobtn{position:relative;width:34px;height:34px;border-radius:50%;background:#12243f;border:1px solid var(--ln);
+color:var(--gold);display:grid;place-items:center;cursor:pointer;font:inherit;padding:0}
+.icobtn svg{width:17px;height:17px}
+.bcount{position:absolute;top:-3px;inset-inline-start:-3px;min-width:16px;height:16px;border-radius:99px;
+background:var(--bad);color:#0b1426;font-size:9.5px;font-weight:700;display:grid;place-items:center;padding:0 3px;font-style:normal}
+.who{display:flex;align-items:center;gap:7px;font-size:11.5px;color:var(--mut);margin:0;line-height:1.25}
+.who b{color:var(--gold);font-weight:600;font-size:12px}
+.avmini{width:30px;height:30px;flex:0 0 30px;border-radius:50%;background:#1c3358;color:var(--gold);
+display:grid;place-items:center;font-weight:700;font-size:13px;border:1px solid #2f4c7d;overflow:hidden}
+.avmini img{width:100%;height:100%;object-fit:cover}
+.menu{display:none}
+.bd{display:none}
+@media (max-width:900px){
+ #side{position:fixed;top:0;bottom:0;inset-inline-end:0;transform:translateX(105%);transition:transform .22s;box-shadow:-8px 0 30px rgba(0,0,0,.5)}
+ body.open #side{transform:none}
+ body.open .bd{display:block;position:fixed;inset:0;background:rgba(3,8,18,.6);z-index:25}
+ .menu{display:grid;place-items:center;width:34px;height:34px;border-radius:10px;background:#12243f;
+  border:1px solid var(--ln);color:var(--gold);cursor:pointer;font-size:16px;padding:0}
+ main{padding:12px 10px 80px}
 }
-nav button.on{background:var(--gold);color:#0b1426;border-color:var(--gold);font-weight:700}
+@media (max-width:420px){.kpis{grid-template-columns:1fr}}
+@media (max-width:560px){.who .txt{display:none}}
+/* وضع نهاري */
+body.light{--card:#ffffff;--card2:#f6f8fd;--ln:#dbe3f0;--tx:#12203d;--mut:#5a6b88;background:linear-gradient(#eef2fa,#f8fafd)}
+body.light header{background:rgba(255,255,255,.97)}
+body.light #side{background:#fff}
+body.light nav button{color:#3b4c68}
+body.light nav button:hover{background:#eef2fa}
+body.light nav button.on{background:var(--gold);color:#0b1426}
+body.light .kpi,body.light .stat div,body.light .logocard{background:#f6f8fd;border-color:#dbe3f0}
+body.light .kpi .t{color:#5a6b88}
+body.light .kpi b{color:#a27a12}
+body.light .icobtn{background:#eef2fa}
+body.light .avmini{background:#eef2fa;color:#a27a12;border-color:#dbe3f0}
+body.light input,body.light textarea,body.light select{background:#fff;color:#12203d}
+body.light .row{background:#f6f8fd}
 main{padding:12px 12px 90px;max-width:980px;margin:0 auto}
 .card{background:var(--card);border:1px solid var(--ln);border-radius:14px;padding:13px;margin:0 0 10px}
 .card h3{margin:0 0 4px;font-size:15px}
@@ -133,9 +181,24 @@ font:inherit;font-size:11px;color:var(--tx);cursor:pointer;min-height:40px}
 
 .back{background:transparent;border:0;color:var(--gold);font:inherit;font-size:13.5px;padding:6px 0;cursor:pointer}
 </style></head><body>
-<header><div class="brand">مرصد <span>· مركز القيادة</span></div><div class="who" id="who"></div></header>
-<nav id="nav"></nav>
+<div class="shell">
+<aside id="side"><nav id="nav"></nav>
+<div class="logocard"><svg viewBox="0 0 28 28" width="26" height="26" aria-hidden="true"><g fill="none" stroke="#d9a93a" stroke-width="1.6"><circle cx="14" cy="14" r="10" opacity=".55"/><circle cx="14" cy="14" r="6" opacity=".8"/></g><g class="sweep"><path d="M14 14 L14 3.6" stroke="#d9a93a" stroke-width="2" stroke-linecap="round"/></g><circle cx="14" cy="14" r="1.8" fill="#d9a93a"/></svg><span><b>مرصد</b><em>MIRSAD</em></span></div>
+</aside>
+<div class="wrap">
+<header>
+<button class="menu" id="menu" aria-label="القائمة" title="القائمة">☰</button>
+<div class="brand"><svg viewBox="0 0 28 28" width="22" height="22" aria-hidden="true"><g fill="none" stroke="#d9a93a" stroke-width="1.6"><circle cx="14" cy="14" r="9.5" opacity=".5"/><circle cx="14" cy="14" r="5.5" opacity=".8"/></g><g class="sweep"><path d="M14 14 L14 4.5" stroke="#d9a93a" stroke-width="2" stroke-linecap="round"/></g><circle cx="14" cy="14" r="1.6" fill="#d9a93a"/></svg><span>مرصد<em>منصة إعلامية ذكية متكاملة</em></span></div>
+<div class="topr">
+<button class="icobtn" id="bell" title="التنبيهات" aria-label="التنبيهات"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6.5 9.5a5.5 5.5 0 0 1 11 0c0 4 1.5 5.5 1.5 5.5H5s1.5-1.5 1.5-5.5Z"/><path d="M10 18.5a2.2 2.2 0 0 0 4 0"/></svg><i class="bcount" id="bellc" style="display:none"></i></button>
+<button class="icobtn" id="themebtn" title="تبديل الوضع" aria-label="تبديل الوضع"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4.6"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></svg></button>
+<div class="who" id="who"></div>
+</div>
+</header>
 <main id="app"><div class="spin"></div></main>
+</div>
+</div>
+<div class="bd" id="bd"></div>
 <div class="toast" id="toast"></div>
 <script>
 var K='mersad_token';
@@ -250,23 +313,57 @@ function navTile(id){
  }
  return s+'</svg></span>';
 }
+var NGRP=[
+ ['الرئيسية',[['home','الرئيسية']]],
+ ['إدارة الحسابات',[['assets','الأصول والصفحات'],['agenda','إدارة النشر']]],
+ ['استوديو المونتاج',[['studio','استوديو المونتاج']]],
+ ['مساعد AI',[['home','مساعد AI','في الرئيسية']]],
+ ['التحليلات والتقارير',[['numbers','الأرقام'],['week','تقرير الأسبوع']]],
+ ['إدارة المحتوى',[['content','المحتوى'],['claims','الادعاءات'],['rights','الحقوق']]],
+ ['المصادر والأخبار',[['intel','المركز الاستخباراتي'],['prices','الأسعار'],['videos','الفيديوهات']]],
+ ['الرصد والتتبع والتنبؤ',[['watch','الرصد والتنبؤ']]],
+ ['الإعدادات',[['settings','الإعدادات']]],
+ ['المهام والسجل',[['tasks','المهام والسجل']]]
+];
 function navHTML(){
- var all=TA.concat(TB);
- return '<div class="navgrid">'+all.map(function(t){
-   var ico=t[0]==='watch'?navTile('watch').replace('class="nico"','class="nico radarico"'):navTile(t[0]);
-   return '<button data-act="tab" data-id="'+t[0]+'" title="'+esc(t[1])+'" aria-label="'+esc(t[1])+'" class="'+(ST.tab===t[0]?'on':'')+'">'+ico+'<span class="nlbl">'+t[1]+'</span></button>'}).join('')+'</div>';
+ var done={};
+ return '<div class="navgrid">'+NGRP.map(function(g){
+  return '<div class="navsec">'+esc(g[0])+'</div>'+g[1].map(function(t){
+   var on=(!done[t[0]]&&ST.tab===t[0]);if(on)done[t[0]]=1;
+   var ico=(t[0]==='watch')?navTile('watch').replace('class="nico"','class="nico radarico"'):navTile(t[0]);
+   return '<button data-act="tab" data-id="'+t[0]+'" title="'+esc(t[1])+'" aria-label="'+esc(t[1])+'" class="'+(on?'on':'')+'">'+ico+'<span class="nlbl">'+t[1]+'</span>'+(t[2]?'<span class="soon" style="margin-inline-start:auto;font-size:9.5px;color:#8aa0bf">'+esc(t[2])+'</span>':'')+'</button>'}).join('');
+ }).join('')+'</div>';
+}
+function themeApply(){try{if(localStorage.getItem('mersad_theme')==='light')document.body.classList.add('light')}catch(e){}}
+function themeToggle(){
+ var on=document.body.classList.toggle('light');
+ try{localStorage.setItem('mersad_theme',on?'light':'dark')}catch(e){}
+}
+function shellWire(){
+ var m=q('#menu');if(m)m.onclick=function(){document.body.classList.toggle('open')};
+ var b=q('#bd');if(b)b.onclick=function(){document.body.classList.remove('open')};
+ var tb=q('#themebtn');if(tb)tb.onclick=themeToggle;
+ var bl=q('#bell');if(bl)bl.onclick=function(){
+  var w=ST.dash&&ST.dash.waiting?ST.dash.waiting.length:null;
+  toast(w==null?'مفيش عدّاد تنبيهات متاح دلوقتي':(ar(w)+' مادة في انتظار المراجعة'));
+ };
 }
 function boot(){
+ themeApply();
  if(!token())return loginView();
  api('/api/me').then(function(r){
-  q('#who').innerHTML='<b>'+esc(r.user.name||r.user.email)+'</b> · '+(r.user.role==='owner'?'المالك':esc(r.user.role));
+  var nm=r.user.name||r.user.email||'';
+  q('#who').innerHTML='<span class="avmini">'+esc(String(nm).slice(0,1))+'</span><span class="txt"><b>'+esc(nm)+'</b><br>'+(r.user.role==='owner'?'المالك':esc(r.user.role))+'</span>';
   q('#nav').innerHTML=navHTML();
+  shellWire();
+  api('/api/dashboard').then(function(dd){ST.dash=dd;var w=(dd.waiting||[]).length;
+   var c=q('#bellc');if(c&&w){c.textContent=ar(w);c.style.display='grid'}}).catch(function(){});
   if(!location.hash||location.hash==='#/')location.hash='#/home';else route();
  }).catch(function(e){loginView(e.message)});
 }
 var NAV_ALIAS={radar:'watch',track:'watch',forecast:'watch',news:'watch'};
 
-function setTab(t){ST.tab=NAV_ALIAS[t]||t;q('#nav').innerHTML=navHTML()}
+function setTab(t){ST.tab=NAV_ALIAS[t]||t;q('#nav').innerHTML=navHTML();document.body.classList.remove('open')}
 function loading(){q('#app').innerHTML='<div class="spin"></div>'}
 function fail(what,e){q('#app').innerHTML='<div class="card err">تعذّر تحميل '+what+': '+esc(e.message)+'</div>'}
 
