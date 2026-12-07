@@ -1153,7 +1153,7 @@ function dash(){
   s+=studioBanner();
   s+=footBar(dd,h);
 
-  s+='<div class="card"><h3>مساعد الذكاء الاصطناعي</h3><div class="sub">المفتاح على الخادم فقط. مفيش أي مفتاح في المتصفح.</div>'+
+  s+='<div class="card"><h3>مساعد الذكاء الاصطناعي</h3><div class="sub">شغال على Workers AI جوه Cloudflare، من غير أي مفتاح خارجي. بيرد من وقائع قاعدة البيانات بس، ولو الرقم مش موجود بيقول إنه مش عنده بدل ما يخترع.</div>'+
    '<label>الطلب</label><textarea id="aiq" style="min-height:90px" placeholder="اكتب المطلوب..."></textarea>'+
    '<div class="btns"><button class="ghost" data-act="ai-ask">إرسال</button></div><div class="sub" id="aia" style="margin-top:8px"></div></div>';
   q('#app').innerHTML=s;
