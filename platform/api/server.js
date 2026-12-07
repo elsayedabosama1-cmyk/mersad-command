@@ -7,6 +7,7 @@ import { hashPassword, verifyPassword } from '../lib/auth.js';
 import * as ed from '../lib/editorial.js';
 import * as lo from '../lib/local.js';
 import * as au from '../lib/audience.js';
+import * as li from '../lib/listening.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -262,6 +263,11 @@ export function createServer({ db }) {
     // Audience intelligence - metrics
     ['GET', /^\/api\/audience\/summary$/, {}, (c) => { const q = c.url.searchParams; return { status: 200, body: au.audienceSummary(db, { page: q.get('page'), metric: q.get('metric') }) }; }],
     ['POST', /^\/api\/audience\/ingest$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: au.ingestInsights(db, c.user.id, String(c.body.pageKey || ''), c.body.payload || {}) })],
+
+
+    // Social listening on the local corpus
+    ['GET', /^\/api\/listening\/emerging$/, {}, (c) => { const q = c.url.searchParams; return { status: 200, body: li.emergingTopics(db, { page: q.get('page'), days: Number(q.get('days') || 7), minCount: Number(q.get('min') || 3), limit: Number(q.get('limit') || 20) }) }; }],
+    ['GET', /^\/api\/listening\/questions$/, {}, (c) => { const q = c.url.searchParams; return { status: 200, body: li.audienceQuestions(db, { page: q.get('page'), days: Number(q.get('days') || 30), limit: Number(q.get('limit') || 20) }) }; }],
 
     ['GET', /^\/api\/alerts$/, {}, () => ({ status: 200, body: { alerts: svc.recentAlerts(db, 50) } })],
     ['GET', /^\/api\/audit\/([a-z_]+)\/([^/]+)$/, {}, (c) => ({
