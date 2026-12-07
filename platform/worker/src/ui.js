@@ -186,6 +186,18 @@ font:inherit;font-size:11px;color:var(--tx);cursor:pointer;min-height:40px}
 .days button.z{opacity:.45}
 
 .back{background:transparent;border:0;color:var(--gold);font:inherit;font-size:13.5px;padding:6px 0;cursor:pointer}
+.chiprow{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
+.chiprow .chip{font-size:11.5px;padding:3px 8px;border-radius:8px}
+.tgs{display:flex;gap:6px;margin:10px 0 6px}
+.ctg{background:#12243f;border:1px solid var(--ln);color:var(--mut);border-radius:8px;padding:4px 10px;font:inherit;font-size:11.5px;cursor:pointer}
+.ctg.on{background:var(--gold);border-color:var(--gold);color:#0b1426;font-weight:700}
+.chartbox{background:#0c1a30;border:1px solid var(--ln);border-radius:12px;padding:8px 6px;margin:6px 0}
+.chart{display:block;width:100%;height:120px}
+.chrow{display:flex;flex-wrap:wrap;gap:4px 14px;font-size:11.5px;color:var(--mut);margin-top:6px}
+.chrow .up{color:var(--ok)}.chrow .down{color:var(--bad)}
+.chsub{font-size:11.5px;color:var(--mut);margin-top:6px;padding-top:6px;border-top:1px solid var(--ln)}
+body.light .chartbox{background:#f6f8fd}
+body.light .ctg{background:#eef2fa}
 /* تجاوزات الشاشات الصغيرة في آخر الورقة عشان تكسب أي قاعدة أساسية فوقها */
 @media (max-width:900px){main{padding:12px 10px 80px}}
 @media (max-width:420px){.kpis{grid-template-columns:1fr}.stat{grid-template-columns:1fr}}
@@ -986,6 +998,38 @@ function kpiCards(dd){
  h+='<div class="kpifoot">المصدر: /api/dashboard من D1 ولقطات القياس · آخر توليد: '+(dd.generated_at?fmt(dd.generated_at):'غير متاح')+'</div>';
  return h;
 }
+function chartBody(dd){
+ var c=(dd&&dd.chart)||{},days=c.days||7;
+ var f=(c.followers||[]).map(function(x){return {day:String(x.day),v:Number(x.followers)||0}});
+ var ps=(c.series||[]).map(function(x){return {day:String(x.day),v:Number(x.n)||0}});
+ var cut=new Date(Date.now()-(days-1)*86400000).toISOString().slice(0,10);
+ var fw=f.filter(function(x){return x.day>=cut});
+ var pw=ps.filter(function(x){return x.day>=cut});
+ function tog(n){return '<button class="ctg '+(n===days?'on':'')+'" data-act="chart-days" data-id="'+n+'">'+ar(n)+' يوم</button>'}
+ var s='<h3>أداء المنصة</h3><div class="sub">إجمالي متابعين الصفحات المرصودة في كل يوم فحص، والمنشورات اللي اتنشرت في اليوم. النقط من item_checks وposts، مفيش رقم محسوب بالتقريب.</div>';
+ s+='<div class="tgs">'+tog(7)+tog(30)+tog(90)+'</div>';
+ if(fw.length>=2){
+  var vals=fw.map(function(x){return x.v}),mn=Math.min.apply(null,vals),mx=Math.max.apply(null,vals),span=(mx-mn)||1;
+  var step=100/(fw.length-1);
+  var d=fw.map(function(x,i){var y=40-((x.v-mn)/span)*34;return (i?'L':'M')+(i*step).toFixed(2)+' '+y.toFixed(2)}).join(' ');
+  s+='<div class="chartbox"><svg viewBox="0 0 100 44" preserveAspectRatio="none" class="chart" role="img" aria-label="إجمالي المتابعين">'+
+     '<path d="'+d+'" fill="none" stroke="#d9a93a" stroke-width="1.8" vector-effect="non-scaling-stroke" stroke-linejoin="round"/></svg></div>';
+  var a=fw[0],z=fw[fw.length-1],diff=z.v-a.v;
+  s+='<div class="chrow"><span>أول نقطة: '+ar(a.v)+' · '+esc(a.day)+'</span><span>آخر نقطة: '+ar(z.v)+' · '+esc(z.day)+'</span>'+
+     '<span class="'+(diff>0?'up':diff<0?'down':'')+'">'+(diff===0?'بدون تغيير في الفترة':((diff>0?'+':'−')+ar(Math.abs(diff))+' متابع في الفترة'))+'</span></div>';
+ } else if(fw.length===1){
+  s+='<div class="sub" style="margin-top:8px">نقطة قياس واحدة في الفترة دي: '+ar(fw[0].v)+' متابع يوم '+esc(fw[0].day)+'. مفيش خط يترسم من نقطة واحدة.</div>';
+ } else {
+  s+='<div class="sub" style="margin-top:8px">مفيش قياس متابعين في الفترة دي.</div>';
+ }
+ var tot=pw.reduce(function(a,x){return a+x.v},0);
+ s+='<div class="chsub">منشورات اتنشرت في اليوم: '+ar(tot)+' خلال '+ar(days)+' يوم</div>';
+ return s;
+}
+function chartDays(n){
+ api('/api/dashboard?days='+n).then(function(dd){ST.dash=dd;var el=q('#chartcard');if(el)el.innerHTML=chartBody(dd)})
+ .catch(function(e){toast('تعذّر تحديث الرسم: '+e.message,true)});
+}
 function dashPics(dd){var m={};(dd&&dd.pages||[]).forEach(function(p){if(p.id)m[String(p.id)]={picture:p.picture,cover:p.cover}});return m}
 function dash(){
  setTab('home');loading();
@@ -993,11 +1037,12 @@ function dash(){
   var d=r[0],h=r[1],c=d.counts||{},fb=r[2]||{},dd=r[3]||null;
   var pics=dashPics(dd);ST.pics=pics;
   var s=kpiCards(dd);
-  s+='<div class="stat">'+
-   '<div><b>'+ar(c.destinations||0)+'</b><span>وجهة مسجّلة · '+ar(c.measured||0)+' ليها أصل مقيس</span></div>'+
-   '<div><b>'+ar(c.projects||0)+'</b><span>'+((c.projects||0)===1?'مشروع استوديو محفوظ في D1':'مشاريع استوديو محفوظة في D1')+'</span></div>'+
-   '<div><b>'+ar(c.posts_today||0)+'</b><span>منشور النهاردة على الصفحات المرصودة</span></div>'+
-   '<div><b style="font-size:15px;color:'+(h.ok?'var(--ok)':'var(--bad)')+'">'+(h.ok?'يعمل':'متوقف')+'</b><span>حالة النظام · '+esc(String(h.db||''))+'</span></div></div>';
+  s+='<div class="chiprow">'+
+   '<span class="chip">'+ar(c.destinations||0)+' وجهة مسجّلة · '+ar(c.measured||0)+' ليها أصل مقيس</span>'+
+   '<span class="chip">'+ar(c.projects||0)+' مشروع استوديو في D1</span>'+
+   '<span class="chip">'+ar(c.posts_today||0)+' منشور النهاردة</span>'+
+   '<span class="chip '+(h.ok?'ok':'bad')+'">حالة النظام: '+(h.ok?'يعمل':'متوقف')+' · '+esc(String(h.db||''))+'</span></div>';
+  s+='<div class="card" id="chartcard">'+chartBody(dd)+'</div>';
   s+='<div class="card"><h3>حساباتك وصفحاتك</h3><div class="sub">كل صف من D1. اللي مفيش له مصدر مكتوب «غير متاح» وجنبه السبب.</div>';
   (d.accounts||[]).forEach(function(a){
    s+='<button class="row acc" data-act="open-account" data-id="'+esc(a.key)+'">'+
@@ -1808,6 +1853,7 @@ document.addEventListener('click',function(ev){
  var b=ev.target.closest('[data-act]');if(!b)return;
  var act=b.getAttribute('data-act'),id=b.getAttribute('data-id'),v=b.getAttribute('data-v');
  if(act==='tab'){location.hash='#/'+id;return}
+ if(act==='chart-days'){chartDays(Number(id));return}
  if(act==='open-account'){location.hash='#/home/'+id;return}
  if(act==='acc-tab'){accTab(Number(id));return}
  if(act==='ai-ask'){var aq=(q('#aiq')||{}).value||'';var aa=q('#aia');

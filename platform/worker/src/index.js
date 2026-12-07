@@ -2480,6 +2480,13 @@ export default {
           out.push({ day: d, n: seriesMap[d] || 0 });
         }
 
+        // سلسلة حقيقية لإجمالي متابعين الصفحات لكل يوم فحص (آخر لقطة لكل صفحة في اليوم)
+        const fSeries = await safeAll(env,
+          `WITH r AS (SELECT ref, followers, date(checked_at) AS d, checked_at,
+                ROW_NUMBER() OVER (PARTITION BY ref, date(checked_at) ORDER BY checked_at DESC) rn
+               FROM item_checks WHERE scope = 'page' AND followers IS NOT NULL AND checked_at >= datetime('now','-90 days'))
+             SELECT d AS day, SUM(followers) AS followers, COUNT(*) AS pages FROM r WHERE rn = 1 GROUP BY d ORDER BY d`);
+
         const waiting = await safeAll(env,
           "SELECT id, title, source_name, source_url, published_at FROM thread_items ORDER BY added_at DESC LIMIT 6");
         const acts = await safeAll(env,
@@ -2496,7 +2503,7 @@ export default {
             published: { value: Number(published && published.n) || 0, delta: null, label: 'منشور منشور فعلاً' },
             news: { value: Number(newsToday && newsToday.n) || 0, delta: delta(Number(newsToday && newsToday.n) || 0, Number(newsPrev && newsPrev.n) || null), label: 'مادة إخبارية في آخر ٢٤ ساعة' },
           },
-          chart: { days, series: out, metric: 'منشورات منشورة في اليوم' },
+          chart: { days, series: out, metric: 'منشورات منشورة في اليوم', followers: fSeries, followers_metric: 'إجمالي متابعين الصفحات في يوم الفحص' },
           pages_followers: pageNow,
           waiting, activity: acts, last_run: lastRun,
         });
