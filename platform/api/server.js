@@ -6,6 +6,7 @@ import * as svc from '../lib/service.js';
 import { hashPassword, verifyPassword } from '../lib/auth.js';
 import * as ed from '../lib/editorial.js';
 import * as lo from '../lib/local.js';
+import * as au from '../lib/audience.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -250,6 +251,13 @@ export function createServer({ db }) {
     ['POST', /^\/api\/issues\/(\d+)\/updates$/, {}, (c) => ({ status: 201, body: { id: lo.addIssueUpdate(db, c.user.id, Number(c.params[0]), c.body) } })],
     // Local pulse
     ['GET', /^\/api\/local\/pulse$/, {}, (c) => { const q = c.url.searchParams; return { status: 200, body: lo.localPulse(db, { lat: Number(q.get('lat')), lon: Number(q.get('lon')), radiusKm: Number(q.get('radius') || 25), days: Number(q.get('days') || 7) }) }; }],
+
+    // Audience intelligence - comment intelligence
+    ['GET', /^\/api\/comments$/, {}, (c) => { const q = c.url.searchParams; return { status: 200, body: { comments: au.listComments(db, { page: q.get('page'), category: q.get('category'), limit: Number(q.get('limit') || 100) }) } }; }],
+    ['GET', /^\/api\/comments\/stats$/, {}, (c) => ({ status: 200, body: au.commentStats(db, { page: c.url.searchParams.get('page') }) })],
+    ['POST', /^\/api\/comments\/ingest$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: au.ingestComments(db, c.user.id, String(c.body.pageKey || ''), c.body.payload || c.body) })],
+    ['POST', /^\/api\/comments\/(\d+)\/category$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: au.setCommentCategory(db, c.user.id, Number(c.params[0]), String(c.body.category || '')) })],
+
     ['GET', /^\/api\/alerts$/, {}, () => ({ status: 200, body: { alerts: svc.recentAlerts(db, 50) } })],
     ['GET', /^\/api\/audit\/([a-z_]+)\/([^/]+)$/, {}, (c) => ({
       status: 200,
