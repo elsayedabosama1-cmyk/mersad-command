@@ -148,6 +148,13 @@ async function ensureModules(env) {
        id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT NOT NULL, media_sha256 TEXT UNIQUE, item_id INTEGER,
        holder TEXT, basis TEXT, status TEXT NOT NULL DEFAULT 'pending', evidence_url TEXT, note TEXT,
        updated_at TEXT, updated_by INTEGER)`,
+    `CREATE TABLE IF NOT EXISTS assets (
+       id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, name TEXT NOT NULL, kind TEXT NOT NULL,
+       url TEXT, followers INTEGER, eng28 INTEGER, views28 INTEGER, posts14 INTEGER, last_post_at TEXT,
+       last_post_text TEXT, last_post_url TEXT, checked_at TEXT, health TEXT, note TEXT)`,
+    `CREATE TABLE IF NOT EXISTS modules (
+       id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, name TEXT NOT NULL, last_run_at TEXT,
+       detail TEXT, count INTEGER, status TEXT, note TEXT)`,
     `CREATE TABLE IF NOT EXISTS tasks (
        id INTEGER PRIMARY KEY, item_id INTEGER, kind TEXT, body TEXT NOT NULL, reason TEXT, assignee INTEGER,
        due_on TEXT, status TEXT NOT NULL DEFAULT 'open', response TEXT, created_at TEXT, closed_at TEXT)`,
@@ -570,6 +577,197 @@ export default {
       }
 
       let m;
+      // ===== مركز القيادة =====
+      if (path === '/api/platform' && method === 'GET') {
+        const c = async (sql) => (await env.DB.prepare(sql).first()).n;
+        const counts = {
+          items: await c('SELECT count(*) AS n FROM content_items'),
+          drafts: await c("SELECT count(*) AS n FROM content_items WHERE status = 'draft'"),
+          approved: await c("SELECT count(*) AS n FROM content_items WHERE status = 'approved'"),
+          published: await c("SELECT count(*) AS n FROM content_items WHERE status = 'published'"),
+          sources: await c('SELECT count(*) AS n FROM sources'),
+          destinations: await c('SELECT count(*) AS n FROM destinations'),
+          audit: await c('SELECT count(*) AS n FROM audit_log'),
+          claims: await c('SELECT count(*) AS n FROM claims'),
+          open_tasks: await c("SELECT count(*) AS n FROM tasks WHERE status = 'open'"),
+        };
+        const { results: destinations } = await env.DB.prepare(
+          'SELECT id, key, name, kind, publish_mode, approval_required, active FROM destinations ORDER BY id'
+        ).all();
+        const { results: sources } = await env.DB.prepare(
+          'SELECT id, name, kind, trust_score, active FROM sources ORDER BY id LIMIT 40'
+        ).all();
+        return json({ counts, destinations, sources });
+      }
+
+      if ((m = path.match(/^\/api\/destinations\/(\d+)$/)) && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const id = Number(m[1]);
+        const d = await env.DB.prepare('SELECT * FROM destinations WHERE id = ?').bind(id).first();
+        if (!d) return json({ error: 'الوجهة غير موجودة' }, 404);
+        const ap = body.approval_required == null ? d.approval_required : (Number(body.approval_required) ? 1 : 0);
+        const ac = body.active == null ? d.active : (Number(body.active) ? 1 : 0);
+        const modes = ['auto', 'manual', 'conditional', 'draft_only', 'contextual'];
+        const pm = body.publish_mode && modes.includes(String(body.publish_mode)) ? String(body.publish_mode) : d.publish_mode;
+        await env.DB.prepare('UPDATE destinations SET approval_required = ?, active = ?, publish_mode = ? WHERE id = ?')
+          .bind(ap, ac, pm, id)
+          .run();
+        await audit(env, me.email, 'destination.update', 'destinations', id, 'approval ' + ap + ' active ' + ac + ' ' + pm);
+        return json({ ok: true, id, approval_required: ap, active: ac, publish_mode: pm });
+      }
+
+      // أسعار حقيقية من عناوين أخباره: آخر خبر يحمل الرقم، ومعه تاريخه ومصدره،
+      // والفرق عن الخبر السابق. لا رقم بلا خبر.
+      if (path === '/api/prices' && method === 'GET') {
+        const fams = [
+          { key: 'gold21', name: 'ذهب عيار ٢١', unit: 'جنيه/جرام', like: '%عيار 21%' },
+          { key: 'gold24', name: 'ذهب عيار ٢٤', unit: 'جنيه/جرام', like: '%عيار 24%' },
+          { key: 'usd', name: 'الدولار الأمريكي', unit: 'جنيه', like: '%الدولار%' },
+          { key: 'egx', name: 'بورصة مصر', unit: 'نقطة', like: '%بورصة%' },
+        ];
+        const num = (t) => {
+          const s = String(t || '')
+            .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+            .replace(/[\u066B\u066C]/g, '.')
+            .replace(/,/g, '');
+          const m2 = s.match(/(\d{2,7}(?:\.\d{1,2})?)\s*(?:جنيه|جنية|جنيها|نقطة|نقطه)/);
+          if (m2) return Number(m2[1]);
+          const all = s.match(/\d{2,7}(?:\.\d{1,2})?/g);
+          return all && all.length ? Number(all.sort((a, b) => Number(b) - Number(a))[0]) : null;
+        };
+        const out = [];
+        for (const f of fams) {
+          const { results } = await env.DB.prepare(
+            `SELECT id, title, source_name, source_url, COALESCE(observed_at, updated_at, created_at) AS at
+               FROM content_items WHERE title LIKE ? ORDER BY at DESC LIMIT 2`
+          ).bind(f.like).all();
+          const cur = results[0] || null;
+          const prev = results[1] || null;
+          const v = cur ? num(cur.title) : null;
+          const pv = prev ? num(prev.title) : null;
+          out.push({
+            key: f.key, name: f.name, unit: f.unit, value: v, prev: pv,
+            delta: v != null && pv != null ? v - pv : null,
+            title: cur ? cur.title : null, at: cur ? cur.at : null,
+            source_name: cur ? cur.source_name : null, source_url: cur ? cur.source_url : null,
+            item_id: cur ? cur.id : null,
+          });
+        }
+        return json({ prices: out });
+      }
+
+      if (path === '/api/videos' && method === 'GET') {
+        const { results } = await env.DB.prepare(
+          `SELECT c.id, c.title, c.kind, c.status, c.source_name, c.source_url,
+                  COALESCE(c.observed_at, c.updated_at, c.created_at) AS at,
+                  (SELECT i.platform FROM intake i WHERE i.item_id = c.id) AS platform,
+                  (SELECT i.media_path FROM intake i WHERE i.item_id = c.id) AS media_path,
+                  (SELECT i.duration_seconds FROM intake i WHERE i.item_id = c.id) AS duration
+             FROM content_items c WHERE c.kind IN ('video','reel') ORDER BY at DESC LIMIT 60`
+        ).all();
+        return json({ items: results });
+      }
+
+      if (path === '/api/audit' && method === 'GET') {
+        const limit = Math.min(Number(url.searchParams.get('limit') || 60) || 60, 200);
+        const { results } = await env.DB.prepare(
+          'SELECT id, at, actor, action, entity, entity_id, detail FROM audit_log ORDER BY id DESC LIMIT ?'
+        ).bind(limit).all();
+        return json({ items: results });
+      }
+
+      if (path === '/api/settings' && method === 'GET') {
+        await ensureLinksTable(env);
+        const { results: links } = await env.DB.prepare(
+          'SELECT id, label, created_at, revoked_at, use_count, last_used_at FROM login_links ORDER BY id'
+        ).all();
+        const last = await env.DB.prepare(
+          "SELECT at, action FROM audit_log WHERE action IN ('content.sync','modules.sync') ORDER BY id DESC LIMIT 1"
+        ).first();
+        const sess = await env.DB.prepare('SELECT count(*) AS n FROM sessions WHERE user_id = ?').bind(me.id).first();
+        return json({
+          user: { email: me.email, name: me.name, role: me.role },
+          session_expires_at: me.expires_at, session_days: SESSION_DAYS,
+          links, last_sync: last || null, sessions: sess.n,
+        });
+      }
+
+      // ===== الأصول والذكاء الصناعي والأجندة =====
+      if (path === '/api/assets' && method === 'GET') {
+        const { results } = await env.DB.prepare(
+          'SELECT key, name, kind, url, followers, eng28, views28, posts14, last_post_at, last_post_text, last_post_url, checked_at, health, note FROM assets ORDER BY id'
+        ).all();
+        const checked = await env.DB.prepare('SELECT max(checked_at) AS at FROM assets').first();
+        return json({ assets: results, checked_at: checked ? checked.at : null });
+      }
+
+      if (path === '/api/ai' && method === 'GET') {
+        const { results } = await env.DB.prepare(
+          'SELECT key, name, last_run_at, detail, count, status, note FROM modules ORDER BY id'
+        ).all();
+        return json({ modules: results });
+      }
+
+      // ما يخرج اليوم وغداً على كل أصل، وحالته، وما ينتظر الموافقة بلا موعد.
+      if (path === '/api/agenda' && method === 'GET') {
+        const start = new Date();
+        start.setHours(0, 0, 0, 0);
+        const end = new Date(start.getTime() + 48 * 3600 * 1000);
+        const { results: queue } = await env.DB.prepare(
+          `SELECT q.id, q.item_id, q.run_at, q.status, q.reason,
+                  (SELECT title FROM content_items c WHERE c.id = q.item_id) AS title,
+                  (SELECT name FROM destinations d WHERE d.id = q.destination_id) AS destination,
+                  EXISTS(SELECT 1 FROM approvals a JOIN content_items c2 ON c2.id = a.item_id
+                          WHERE a.item_id = q.item_id AND a.version = c2.current_version AND a.decision = 'approved') AS approved,
+                  NOT EXISTS(SELECT 1 FROM rights r WHERE r.item_id = q.item_id AND r.status <> 'cleared') AS rights_ok
+             FROM publish_queue q WHERE q.run_at >= ? AND q.run_at < ? ORDER BY q.run_at`
+        ).bind(start.toISOString(), end.toISOString()).all();
+        const { results: waiting } = await env.DB.prepare(
+          `SELECT id, title, status, updated_at FROM content_items
+            WHERE status IN ('pending_approval','approved') ORDER BY updated_at DESC LIMIT 30`
+        ).all();
+        const { results: byStatus } = await env.DB.prepare(
+          'SELECT status, count(*) AS n FROM content_items GROUP BY status'
+        ).all();
+        const { results: dests } = await env.DB.prepare(
+          'SELECT id, name, approval_required FROM destinations WHERE active = 1 ORDER BY id'
+        ).all();
+        return json({ queue, waiting, byStatus, dests, window: { from: start.toISOString(), to: end.toISOString() } });
+      }
+
+      // مزامنة الأصول ووحدات الذكاء الصناعي من لقطة الصفحات وقاعدة المنصة.
+      if (path === '/api/sync/command' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const stmts = [];
+        const s0 = (v) => (v == null ? null : String(v));
+        for (const x of body.assets || []) {
+          stmts.push({
+            sql: `INSERT INTO assets (key,name,kind,url,followers,eng28,views28,posts14,last_post_at,last_post_text,last_post_url,checked_at,health,note)
+                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                  ON CONFLICT(key) DO UPDATE SET name=excluded.name,kind=excluded.kind,url=excluded.url,followers=excluded.followers,
+                    eng28=excluded.eng28,views28=excluded.views28,posts14=excluded.posts14,last_post_at=excluded.last_post_at,
+                    last_post_text=excluded.last_post_text,last_post_url=excluded.last_post_url,checked_at=excluded.checked_at,
+                    health=excluded.health,note=excluded.note`,
+            args: [String(x.key), String(x.name), String(x.kind), s0(x.url), x.followers == null ? null : Number(x.followers), x.eng28 == null ? null : Number(x.eng28), x.views28 == null ? null : Number(x.views28), x.posts14 == null ? null : Number(x.posts14), s0(x.last_post_at), s0(x.last_post_text), s0(x.last_post_url), s0(x.checked_at), s0(x.health), s0(x.note)],
+          });
+        }
+        for (const x of body.modules || []) {
+          stmts.push({
+            sql: `INSERT INTO modules (key,name,last_run_at,detail,count,status,note)
+                  VALUES (?,?,?,?,?,?,?)
+                  ON CONFLICT(key) DO UPDATE SET name=excluded.name,last_run_at=excluded.last_run_at,detail=excluded.detail,
+                    count=excluded.count,status=excluded.status,note=excluded.note`,
+            args: [String(x.key), String(x.name), s0(x.last_run_at), s0(x.detail), x.count == null ? null : Number(x.count), s0(x.status), s0(x.note)],
+          });
+        }
+        for (let i = 0; i < stmts.length; i += 40) {
+          await env.DB.batch(stmts.slice(i, i + 40).map((x) => env.DB.prepare(x.sql).bind(...x.args)));
+        }
+        await audit(env, me.email, 'command.sync', 'platform', null, 'assets ' + (body.assets || []).length + ' modules ' + (body.modules || []).length);
+        const t = async (sql) => (await env.DB.prepare(sql).first()).n;
+        return json({ ok: true, statements: stmts.length, totals: { assets: await t('SELECT count(*) AS n FROM assets'), modules: await t('SELECT count(*) AS n FROM modules') } });
+      }
+
       // ===== الرصد =====
       if (path === '/api/radar' && method === 'GET') {
         const counts = await env.DB.prepare(

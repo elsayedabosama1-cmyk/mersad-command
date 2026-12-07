@@ -308,3 +308,32 @@ CREATE TABLE IF NOT EXISTS tasks (
   created_at TEXT,
   closed_at  TEXT
 );
+
+CREATE TABLE IF NOT EXISTS assets (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  key            TEXT NOT NULL UNIQUE,
+  name           TEXT NOT NULL,
+  kind           TEXT NOT NULL,
+  url            TEXT,
+  followers      INTEGER,
+  eng28          INTEGER,
+  views28        INTEGER,
+  posts14        INTEGER,
+  last_post_at   TEXT,
+  last_post_text TEXT,
+  last_post_url  TEXT,
+  checked_at     TEXT,
+  health         TEXT,
+  note           TEXT
+);
+
+CREATE TABLE IF NOT EXISTS modules (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  key         TEXT NOT NULL UNIQUE,
+  name        TEXT NOT NULL,
+  last_run_at TEXT,
+  detail      TEXT,
+  count       INTEGER,
+  status      TEXT,
+  note        TEXT
+);

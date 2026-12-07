@@ -134,6 +134,102 @@ def load_modules(db_path):
             'reviews': reviews, 'tasks': tasks, 'rights': rights}
 
 
+def load_command(db_path):
+    """أصول المنظومة ووحدات الذكاء الصناعي، من لقطة الصفحات ومن قاعدة المنصة.
+
+    ما لا يوجد له قياس حقيقي يُترك None ويُشرح في note، حتى تعرضه الواجهة
+    «غير متاح» بدل صفر يبدو رقماً.
+    """
+    D = Path('/downloads/pagedata/current')
+    meta = json.loads((D / 'meta.json').read_text(encoding='utf-8'))
+    checked = meta.get('generated_cairo')
+    pages = json.loads((D / 'pages.json').read_text(encoding='utf-8'))['pages']
+    assets = []
+    for pg in pages:
+        k = pg['key']
+        try:
+            ins = json.loads((D / 'insights' / (k + '.json')).read_text(encoding='utf-8'))['last_28_days']
+        except Exception:
+            ins = {}
+
+        def tot(metric):
+            return sum(x['value'] for x in ins.get(metric, []) if isinstance(x.get('value'), (int, float)))
+
+        try:
+            posts = json.loads((D / 'posts' / (k + '.json')).read_text(encoding='utf-8'))['posts']
+        except Exception:
+            posts = []
+        last = max(posts, key=lambda p: p['created_cairo']) if posts else None
+        assets.append({
+            'key': k,
+            'name': pg.get('name') or k,
+            'kind': 'facebook_page',
+            'url': 'https://www.facebook.com/' + str(pg.get('id')),
+            'followers': pg.get('followers'),
+            'eng28': tot('page_post_engagements'),
+            'views28': tot('page_media_view'),
+            'posts14': len(posts),
+            'last_post_at': (last['created_cairo'] + ':00+02:00') if last else None,
+            'last_post_text': (last.get('message') or '')[:180] if last else None,
+            'last_post_url': last.get('permalink') if last else None,
+            'checked_at': checked,
+            'health': 'ok' if posts else 'no_posts',
+            'note': None,
+        })
+    assets.append({
+        'key': 'yt-mirsad', 'name': 'قناة مرصد الاقتصادية', 'kind': 'youtube', 'url': 'https://www.youtube.com/@mirsad.economy',
+        'followers': None, 'eng28': None, 'views28': None, 'posts14': None, 'last_post_at': None,
+        'last_post_text': None, 'last_post_url': None, 'checked_at': None, 'health': 'unknown',
+        'note': 'لا يوجد قياس من يوتيوب في اللقطة الحالية',
+    })
+    assets.append({
+        'key': 'grp-mahalla', 'name': 'المحلة الكبرى وناسها', 'kind': 'facebook_group', 'url': None,
+        'followers': None, 'eng28': None, 'views28': None, 'posts14': None, 'last_post_at': None,
+        'last_post_text': None, 'last_post_url': None, 'checked_at': None, 'health': 'unknown',
+        'note': 'المجموعات لا تعطي قياسات في Facebook Graph API',
+    })
+
+    db = sqlite3.connect(str(db_path))
+    db.row_factory = sqlite3.Row
+
+    def one(sql):
+        try:
+            r = db.execute(sql).fetchone()
+            return r[0] if r else None
+        except Exception:
+            return None
+
+    def count(table):
+        try:
+            return db.execute('SELECT count(*) FROM ' + table).fetchone()[0]
+        except Exception:
+            return None
+
+    alert_state = Path('/downloads/refresh/price_alerts_state.json')
+    alert_at = None
+    if alert_state.exists():
+        alert_at = datetime.fromtimestamp(alert_state.stat().st_mtime, timezone.utc).isoformat()
+
+    modules = [
+        {'key': 'radar', 'name': 'رادار القصص', 'last_run_at': one('SELECT max(fetched_at) FROM manual_intake'),
+         'detail': 'آخر مادة دخلت وحدة الرصد', 'count': count('manual_intake'), 'status': 'يعمل', 'note': None},
+        {'key': 'sources', 'name': 'استخبارات المصادر', 'last_run_at': checked,
+         'detail': 'آخر لقطة صفحات مثبّتة', 'count': count('sources'), 'status': 'يعمل', 'note': None},
+        {'key': 'claims', 'name': 'مدقق الادعاءات', 'last_run_at': one('SELECT max(reviewed_at) FROM claims'),
+         'detail': 'ادعاء مستخرج من المواد', 'count': count('claims'), 'status': 'يعمل', 'note': None},
+        {'key': 'comments', 'name': 'ذكاء التعليقات', 'last_run_at': one('SELECT max(created_cairo) FROM audience_comments'),
+         'detail': 'تعليق محفوظ للتحليل', 'count': count('audience_comments'), 'status': 'يعمل', 'note': None},
+        {'key': 'rights', 'name': 'سجل الحقوق', 'last_run_at': one('SELECT max(created_at) FROM media'),
+         'detail': 'مقطع مسجل في مكتبة الوسائط', 'count': count('media'), 'status': 'يعمل',
+         'note': 'لا يوجد مستند ترخيص مسجل لأي مقطع'},
+        {'key': 'prices', 'name': 'مراقبة الأسعار', 'last_run_at': alert_at,
+         'detail': 'آخر تشغيل لمراقب أسعار السلع', 'count': None, 'status': 'يعمل' if alert_at else 'غير متاح',
+         'note': None if alert_at else 'لم يعمل بعد'},
+    ]
+    db.close()
+    return {'assets': assets, 'modules': modules}
+
+
 def load_snapshot(snap_dir, items, extra_known=None, min_id=0):
     """منشورات اللقطة التي لم يُرصد رابطها بعد، كعناصر draft جديدة."""
     meta_path = snap_dir / 'meta.json'
@@ -276,6 +372,14 @@ def main():
     summary['sync'] = {'chunks': len(results), 'statements': total_statements, 'last': results[-1]['response'] if results else None}
 
     # وحدات المنصة (الرصد والادعاءات والمهام والحقوق) في طلب واحد.
+    cmd = load_command(a.db)
+    summary['command'] = {k: len(v) for k, v in cmd.items()}
+    st2, cres = http_json(a.worker + '/api/sync/command', cmd, token=token)
+    if st2 != 200:
+        print(json.dumps({'error': 'command sync failed', 'status': st2, 'body': cres}, ensure_ascii=False, indent=2))
+        return 6
+    summary['command_sync'] = cres.get('totals')
+
     st, mres = http_json(a.worker + '/api/sync/modules', mods, token=token)
     if st != 200:
         print(json.dumps({'error': 'modules sync failed', 'status': st, 'body': mres}, ensure_ascii=False, indent=2))
