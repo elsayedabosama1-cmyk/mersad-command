@@ -21,11 +21,11 @@ nav{position:sticky;top:var(--hh,48px);z-index:19;background:rgba(10,20,40,.97);
 .navrow::-webkit-scrollbar{display:none}
 .navrow.b{margin-top:3px;padding-top:5px;border-top:1px solid #1b2b4c}
 nav button{flex:0 0 auto;background:var(--card2);color:var(--mut);border:1px solid var(--ln);border-radius:99px;
-padding:7px 11px;font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;min-height:34px}
+padding:5px 10px;font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;min-height:38px}
 @media (max-width:560px){
 .navrow{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
 .navrow.b{margin-top:2px}
-nav button{padding:6px 9px;font-size:11.5px;min-height:32px}
+nav button{padding:4px 9px;font-size:11.5px;min-height:34px}
 }
 nav button.on{background:var(--gold);color:#0b1426;border-color:var(--gold);font-weight:700}
 main{padding:12px 12px 90px;max-width:980px;margin:0 auto}
@@ -52,13 +52,13 @@ border:1px solid var(--ln);background:var(--card2);color:var(--tx);cursor:pointe
 .chipbtn.ok{border-color:#2f6b52;color:var(--ok)}
 .chipbtn[aria-expanded="true"]{border-color:var(--gold);background:#1b2b4c}
 .chipbtn[aria-expanded="true"]::after{content:'\00D7'}
-.radarico{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;margin-inline-end:6px;color:var(--gold)}
+.radarico{color:inherit}
 .radarico svg{display:block}
 .radarico .sweep{transform-box:view-box;transform-origin:center;animation:radarsweep 2.8s linear infinite}
 @keyframes radarsweep{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce){.radarico .sweep{animation:none}}
 nav button.hasico{display:inline-flex;align-items:center}
-.nico{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;margin-inline-end:5px;color:currentColor;opacity:.8;flex:0 0 auto}
+.nico{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;margin-inline-end:6px;color:currentColor;flex:0 0 auto}
 .nico svg{display:block}
 nav button.on .nico{opacity:1}
 nav button.on .radarico{color:inherit}
@@ -192,25 +192,55 @@ function loginView(msg){
   .then(function(r){localStorage.setItem(K,r.token);boot()})
   .catch(function(e){q('#err').textContent='تعذّر الدخول: '+e.message})};
 }
-var NIC={
- home:'<path d="M4 11.2 12 4l8 7.2"/><path d="M6.5 10.4V19.5h11V10.4"/><path d="M10 19.5v-4.2h4v4.2"/>',
- studio:'<rect x="3.2" y="6" width="17.6" height="12.6" rx="2"/><path d="M3.2 10.2h17.6"/><path d="M7.2 6v4.2M12 6v4.2M16.8 6v4.2"/>',
- week:'<rect x="3.4" y="5.2" width="17.2" height="14.6" rx="2"/><path d="M3.4 9.6h17.2M8 3.4v3.4M16 3.4v3.4"/><path d="M7.4 13h3.2M13.4 13h3.2M7.4 16.4h3.2"/>',
- assets:'<rect x="3.4" y="4.6" width="17.2" height="4.2" rx="1.2"/><path d="M5.2 8.8V19.4h13.6V8.8"/><path d="M10 12.4h4"/>',
- agenda:'<path d="M20.8 4.2 3.6 10.6l6.4 2.6 2.6 6.4 8.2-15.4Z"/><path d="M10 13.2 20.8 4.2"/>',
- content:'<path d="M6.2 3.6h7.6l4 4v12.8H6.2z"/><path d="M13.8 3.6v4h4"/><path d="M9.2 12.4h5.6M9.2 15.8h5.6"/>',
- claims:'<path d="M4.4 5.4h15.2v9.4h-6.9l-3.9 4v-4H4.4z"/><path d="M9.2 10l1.9 1.9 3.7-3.7"/>',
- intel:'<circle cx="10.6" cy="10.6" r="5.9"/><path d="M14.9 14.9 20.6 20.6"/>',
- numbers:'<path d="M4.4 19.6V13M9.2 19.6V7.6M14 19.6v-4.6M18.8 19.6V4.6"/>',
- prices:'<path d="M12.6 3.4H20.6v8l-9.2 9.2-8-8 9.2-9.2Z"/><circle cx="16.7" cy="7.3" r="1.5"/>',
- videos:'<rect x="3.4" y="6.2" width="12.6" height="11.6" rx="2"/><path d="M16 12l4.6-3.1v6.2L16 12Z"/>',
- rights:'<path d="M12 4.2v15.6M7.4 19.8h9.2M4.2 7.6h15.6"/><path d="M4.2 7.6 2.2 12.6h4L4.2 7.6Z"/><path d="M19.8 7.6l-2 5h4l-2-5Z"/>',
- tasks:'<rect x="5.4" y="4.4" width="13.2" height="15.8" rx="1.6"/><path d="M9.4 4.4V3.2h5.2v1.2"/><path d="M9 9h6M9 12.6h6M9 16.2h3.6"/>',
- settings:'<circle cx="12" cy="12" r="3.1"/><path d="M12 2.9v2.3M12 18.8v2.3M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M2.9 12h2.3M18.8 12h2.3M5.2 18.8l1.6-1.6M17.2 6.8l1.6-1.6"/>'
+var NCOL={
+ home:['#ff9a6b','#a8330f'], studio:['#a78bfa','#4c1d95'], week:['#2dd4bf','#0f766e'],
+ assets:['#60a5fa','#1e40af'], agenda:['#38bdf8','#0369a1'], content:['#fbbf24','#92400e'],
+ watch:['#34d399','#065f46'], claims:['#f472b6','#9d174d'], intel:['#818cf8','#312e81'],
+ numbers:['#a3e635','#3f6212'], prices:['#facc15','#854d0e'], videos:['#e879f9','#86198f'],
+ rights:['#d6a06a','#6b3f14'], tasks:['#94a3b8','#334155'], settings:['#9aa8bd','#3b4a5f']
 };
+var NGL={
+ home:'<path d="M4 11.2 12 4l8 7.2"/><path d="M6.6 10.6V19.4h10.8V10.6"/><path d="M10.2 19.4v-4.2h3.6v4.2"/>',
+ studio:'<rect x="3.4" y="6.2" width="17.2" height="12.4" rx="2.2"/><path d="M3.4 10.4h17.2"/><path d="M7.4 6.2v4.2M12 6.2v4.2M16.6 6.2v4.2"/>',
+ week:'<rect x="3.6" y="5.4" width="16.8" height="14.2" rx="2.2"/><path d="M3.6 9.8h16.8M8.2 3.6v3.2M15.8 3.6v3.2"/><path d="M8 14h8"/>',
+ assets:'<rect x="3.4" y="4.8" width="17.2" height="4.4" rx="1.4"/><path d="M5.4 9.2v10h13.2v-10"/><path d="M10 13h4"/>',
+ agenda:'<path d="M20.6 4.4 3.8 10.6l6.2 2.6 2.6 6.2 8-15Z"/><path d="M10 13.2 20.6 4.4"/>',
+ content:'<path d="M6.4 3.8h7.4l3.8 3.8v12.6H6.4z"/><path d="M13.8 3.8v3.8h3.8"/><path d="M9.4 12.6h5.2M9.4 16h5.2"/>',
+ claims:'<path d="M4.6 5.6h14.8v9.2h-6.8l-3.6 3.8v-3.8H4.6z"/><path d="M9.4 10.2l1.8 1.8 3.6-3.6"/>',
+ intel:'<circle cx="10.8" cy="10.8" r="5.8"/><path d="M15 15 20.4 20.4"/>',
+ numbers:'<path d="M4.8 19.4V13.2M9.6 19.4V7.8M14.4 19.4v-4.4M19.2 19.4V4.8"/>',
+ prices:'<path d="M12.8 3.6h7.6v7.6l-9 9-7.6-7.6 9-9Z"/><circle cx="16.8" cy="7.4" r="1.5" fill="#fff" stroke="none"/>',
+ videos:'<rect x="3.6" y="6.4" width="12.2" height="11.2" rx="2.2"/><path d="M15.8 12l4.6-3.2v6.4L15.8 12Z"/>',
+ rights:'<path d="M12 4.4v15.2M7.8 19.6h8.4M4.4 7.8h15.2"/><path d="M4.4 7.8 2.4 12.8h4L4.4 7.8Z"/><path d="M19.6 7.8l-2 5h4l-2-5Z"/>',
+ tasks:'<rect x="5.6" y="4.6" width="12.8" height="15.4" rx="2"/><path d="M9.6 4.6V3.4h4.8v1.2"/><path d="M9.2 9.4h5.6M9.2 13h5.6M9.2 16.6h3.4"/>',
+ settings:'<circle cx="12" cy="12" r="3"/><path d="M12 3.2v2.2M12 18.6v2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M3.2 12h2.2M18.6 12h2.2M5.4 18.6l1.6-1.6M17 7l1.6-1.6"/>'
+};
+function navTile(id){
+ var c=NCOL[id]||['#9aa8bd','#3b4a5f'];
+ var k='mg-'+id;
+ var s='<span class="nico" aria-hidden="true"><svg viewBox="0 0 28 28" width="24" height="24">';
+ s+='<defs><linearGradient id="'+k+'" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="'+c[0]+'"/><stop offset="1" stop-color="'+c[1]+'"/></linearGradient>';
+ s+='<linearGradient id="'+k+'d" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="'+c[1]+'"/><stop offset="1" stop-color="#050b16"/></linearGradient></defs>';
+ s+='<ellipse cx="14" cy="25.6" rx="9.6" ry="1.5" fill="#000" opacity=".35"/>';
+ s+='<rect x="1.8" y="3.4" width="24.4" height="22.4" rx="7.6" fill="url(#'+k+'d)"/>';
+ s+='<rect x="1.8" y="1.8" width="24.4" height="22.4" rx="7.6" fill="url(#'+k+')"/>';
+ s+='<path d="M9.4 2.6h9.2a6.8 6.8 0 0 1 6.8 6.8v1.4H2.6V9.4a6.8 6.8 0 0 1 6.8-6.8z" fill="#fff" opacity=".2"/>';
+ s+='<ellipse cx="8.9" cy="6.6" rx="2.9" ry="1.6" fill="#fff" opacity=".35" transform="rotate(-18 8.9 6.6)"/>';
+ if(id==='watch'){
+  s+='<g fill="none" stroke="#fff" stroke-linecap="round">';
+  s+='<circle cx="14" cy="14" r="6.6" stroke-width="1.4" opacity=".8"/><circle cx="14" cy="14" r="3.5" stroke-width="1" opacity=".5"/>';
+  s+='<g class="sweep"><path d="M14 14 L14 6.8" stroke-width="2"/></g>';
+  s+='</g><circle cx="14" cy="14" r="1.5" fill="#fff"/>';
+ } else {
+  var g=NGL[id]||'';
+  s+='<g transform="translate(2 2)" fill="none" stroke="#000" stroke-opacity=".38" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><g transform="translate(.7 .9)">'+g+'</g></g>';
+  s+='<g transform="translate(2 2)" fill="none" stroke="#fff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">'+g+'</g>';
+ }
+ return s+'</svg></span>';
+}
 function navHTML(){
  function row(list,cls){return '<div class="navrow '+cls+'">'+list.map(function(t){
-   var ico=t[0]==='watch'?'<span class="nico radarico" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".5"/><circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".35"/><g class="sweep"><path d="M12 12 L12 3.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12 12 L18.6 6.6" stroke="currentColor" stroke-width="1.1" opacity=".45"/></g><circle cx="12" cy="12" r="1.7" fill="currentColor"/></svg></span>':(NIC[t[0]]?'<span class="nico" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">'+NIC[t[0]]+'</svg></span>':'');
+   var ico=t[0]==='watch'?navTile('watch').replace('class="nico"','class="nico radarico"'):navTile(t[0]);
    return '<button data-act="tab" data-id="'+t[0]+'" class="'+(ST.tab===t[0]?'on':'')+' hasico">'+ico+t[1]+'</button>'}).join('')+'</div>'}
  return row(TA,'a')+row(TB,'b');
 }
