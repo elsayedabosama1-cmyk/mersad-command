@@ -69,6 +69,24 @@ border-radius:12px;padding:11px 14px;font-size:13.5px;opacity:0;transform:transl
 .toast.bad{background:#3a1d22;border-color:var(--bad)}
 .spin{width:26px;height:26px;border:3px solid var(--ln);border-top-color:var(--gold);border-radius:50%;animation:s 1s linear infinite;margin:26px auto}
 @keyframes s{to{transform:rotate(360deg)}}
+.cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+@media(max-width:520px){.cards{grid-template-columns:1fr}}
+.acc{display:flex;align-items:center;gap:10px}
+.av{width:42px;height:42px;flex:0 0 42px;border-radius:50%;display:grid;place-items:center;background:#1c3358;color:var(--gold);font-weight:800;font-size:18px;border:1px solid #2f4c7d}
+.tabbar{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
+.tabbar button{background:var(--card2);color:var(--mut);border:1px solid var(--ln);border-radius:99px;padding:7px 11px;font:inherit;font-size:12px;cursor:pointer;min-height:34px}
+.tabbar button.on{background:var(--gold);color:#0b1426;border-color:var(--gold);font-weight:700}
+.preview{aspect-ratio:16/9;background:#050b14;border:1px solid var(--ln);border-radius:12px;display:grid;place-items:center;overflow:hidden;margin:6px 0}
+.preview video{width:100%;height:100%;object-fit:contain}
+.scene{display:flex;align-items:center;gap:7px;padding:8px;background:var(--card2);border:1px solid var(--ln);border-radius:10px;margin:5px 0;font-size:13px}
+.scene.on{border-color:var(--gold)}
+.scene span{flex:1}
+.status{font-size:12.5px;color:var(--warn);min-height:20px;margin-top:6px}
+.days{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin:6px 0}
+.days div{background:var(--card2);border:1px solid var(--ln);border-radius:8px;padding:5px 2px;text-align:center;font-size:11px}
+.days b{display:block;color:var(--gold);font-size:14px}
+.days .z{opacity:.45}
+
 .back{background:transparent;border:0;color:var(--gold);font:inherit;font-size:13.5px;padding:6px 0;cursor:pointer}
 </style></head><body>
 <header><div class="brand">مرصد <span>· مركز القيادة</span></div><div class="who" id="who"></div></header>
@@ -77,7 +95,7 @@ border-radius:12px;padding:11px 14px;font-size:13.5px;opacity:0;transform:transl
 <div class="toast" id="toast"></div>
 <script>
 var K='mersad_token';
-var TA=[['home','الرئيسية'],['assets','الأصول'],['agenda','النشر'],['content','المحتوى'],['radar','الرصد'],['claims','الادعاءات'],['intel','المركز الاستخباراتي'],['numbers','الأرقام']];
+var TA=[['home','الرئيسية'],['studio','الاستوديو'],['week','الأسبوع'],['assets','الأصول'],['agenda','النشر'],['content','المحتوى'],['radar','الرصد'],['claims','الادعاءات'],['intel','المركز الاستخباراتي'],['numbers','الأرقام']];
 var TB=[['prices','الأسعار'],['videos','الفيديوهات'],['rights','الحقوق'],['tasks','المهام والسجل'],['settings','الإعدادات']];
 var A='٠١٢٣٤٥٦٧٨٩';
 function ar(n){return String(n==null?'':n).replace(/[0-9]/g,function(d){return A[+d]})}
@@ -92,7 +110,7 @@ function api(p,opt){opt=opt||{};var t=token();
  return fetch(p,{method:opt.method||'GET',headers:h,body:opt.body?JSON.stringify(opt.body):undefined})
  .then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(r.status===401&&token()){localStorage.removeItem(K);boot()}
  if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})}
-var ST={tab:null,q:'',offset:0};
+var ST={tab:null,q:'',offset:0,at:0,acc:null,proj:null,scenes:[],sel:0,dirty:false,vurl:null};
 
 function loginView(msg){
  q('#nav').innerHTML='';q('#who').innerHTML='';
@@ -610,62 +628,288 @@ function spark(series){
  return '<svg class="spark" viewBox="0 0 '+w+' '+h+'" preserveAspectRatio="none"><polyline points="'+pts+'" fill="none" stroke="#d9a93a" stroke-width="2"/></svg>'+
   '<div class="sub" style="display:flex;justify-content:space-between;direction:ltr"><span>'+esc(series[0].day)+'</span><span>'+esc(series[series.length-1].day)+'</span></div>';
 }
-function home(){
+/* ---------- الرئيسية: مركز القيادة — كل رقم من D1 ---------- */
+var ACC_TABS=['نظرة عامة','المنشورات','الفيديوهات والريلز','الجمهور','التعليقات والرسائل','جدول النشر','تحقيق الأرباح','المنافسون','التحليلات','هوية الحساب'];
+function na(reason){return '<span class="chip warn">غير متاح</span>'+(reason?' <span class="sub">'+esc(reason)+'</span>':'')}
+function metricRow(label,val,unit,reason){
+ return '<div class="kv"><b>'+esc(label)+'</b><span>'+(val==null?na(reason):(ar(val)+(unit?' '+esc(unit):'')))+'</span></div>';
+}
+function dash(){
  setTab('home');loading();
- api('/api/home').then(function(d){
-  var s='';
-  var tk=d.counts||{};
-  s+='<div class="card"><div class="sub">حالة التشغيل النهاردة. كل رقم تحته تاريخه ومصدره.</div>'+
-   '<div class="m" style="margin-top:8px"><span class="chip">منشورات النهاردة: '+ar(tk.posts_today||0)+'</span>'+
-   '<span class="chip">فيديوهات: '+ar(tk.videos_today||0)+'</span>'+
-   '<span class="chip '+(tk.scheduled?'ok':'')+'">مجدول: '+ar(tk.scheduled||0)+'</span>'+
-   '<span class="chip '+(tk.waiting?'warn':'')+'">ينتظر موافقة: '+ar(tk.waiting||0)+'</span>'+
-   '<span class="chip">مهام مفتوحة: '+ar(tk.tasks_open||0)+'</span></div></div>';
-
-  s+='<div class="sec">السوق</div>';
-  d.market.forEach(function(p){
-   var val=p.value==null?'غير متاح':(ar(p.value)+' <span style="font-size:13px;color:var(--mut)">'+esc(p.unit)+'</span>');
-   var dlt='';
-   if(p.delta!=null){dlt='<span class="chip '+(p.delta>0?'ok':p.delta<0?'bad':'')+'">'+(p.delta===0?'بدون تغيير':(p.delta>0?'+':'')+ar(p.delta))+'</span>';}
-   s+='<div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline"><div style="font-weight:600">'+esc(p.name)+'</div>'+dlt+'</div>'+
-    '<div style="font-size:26px;font-weight:700;color:var(--gold);margin:4px 0">'+val+'</div>';
-   if(p.series&&p.series.length>=2){s+=spark(p.series);}
-   else if(p.value!=null){s+='<div class="sub" style="color:var(--warn)">نقطة واحدة، التاريخ هيتراكم من بكرة</div>';}
-   if(p.key==='egx'){
-    s+='<div class="sub" style="margin-top:6px">مؤشر EGX30 وEGX70: غير متاح — مفيش مصدر مباشر لإغلاق المؤشر عندنا. الرقم اللي فوق من عنوان خبر (مستوى دعم ذُكر فيه)، مش إغلاق.</div>';
-    s+='<div class="sub">أبرز المتحركين: غير متاح — اللقطة الحالية ما فيهاش قائمة المتحركين.</div>';
-   }
-   if(p.value==null){s+='<div class="sub" style="color:var(--warn)">غير متاح: مفيش خبر بسعر موثوق للدولار في اللقطة الحالية.</div>';}
-   s+='<div class="sub" style="margin-top:6px">المصدر: '+esc(p.source_name||'غير متاح')+' · التاريخ: '+(p.at?fmt(p.at):'غير متاح')+'</div>';
-   if(p.item_id)s+='<div class="btns"><button class="ghost" data-act="open-editor" data-id="'+p.item_id+'">افتح الخبر</button></div>';
-   s+='</div>';
+ Promise.all([api('/api/accounts'),api('/api/health')]).then(function(r){
+  var d=r[0],h=r[1],c=d.counts||{};
+  var s='<div class="stat">'+
+   '<div><b>'+ar(c.destinations||0)+'</b><span>وجهة مسجّلة · '+ar(c.measured||0)+' ليها أصل مقيس</span></div>'+
+   '<div><b>'+ar(c.projects||0)+'</b><span>مشاريع استوديو محفوظة في D1</span></div>'+
+   '<div><b>'+ar(c.posts_today||0)+'</b><span>منشور النهاردة على الصفحات المرصودة</span></div>'+
+   '<div><b style="font-size:15px;color:'+(h.ok?'var(--ok)':'var(--bad)')+'">'+(h.ok?'يعمل':'متوقف')+'</b><span>حالة النظام · '+esc(String(h.db||''))+'</span></div></div>';
+  s+='<div class="card"><h3>حساباتك وصفحاتك</h3><div class="sub">كل صف من D1. اللي مفيش له مصدر مكتوب «غير متاح» وجنبه السبب.</div>';
+  (d.accounts||[]).forEach(function(a){
+   s+='<button class="row acc" data-act="open-account" data-id="'+esc(a.key)+'">'+
+    '<span class="av">'+esc(String(a.name||'؟').slice(0,1))+'</span>'+
+    '<span style="flex:1"><span class="t">'+esc(a.name)+'</span>'+
+    '<span class="m"><span class="chip">'+esc(a.kind_ar)+'</span>'+
+    (a.page_id?'<span class="chip">ID '+esc(a.page_id)+'</span>':'<span class="chip warn">ID غير متاح</span>')+
+    '<span class="chip">'+esc(a.publish_mode_ar)+'</span>'+
+    '<span class="chip '+(a.posts_today?'ok':'')+'">'+(a.posts_today==null?'منشورات النهاردة: غير متاح':'منشورات النهاردة: '+ar(a.posts_today))+'</span>'+
+    '<span class="chip '+(a.measured?(a.health==='ok'?'ok':'warn'):'warn')+'">'+(a.measured?('قياس: '+esc(a.health||'غير محدد')):'قياس: غير متاح')+'</span>'+
+    (a.scheduled?'<span class="chip g">مجدول: '+ar(a.scheduled)+'</span>':'')+
+    '</span></span><span style="color:var(--gold)">‹</span></button>';
   });
+  s+='<div class="sub" style="margin-top:6px">آخر لقطة قياس: '+(d.checked_at?fmt(d.checked_at):'غير متاح')+'</div></div>';
 
-  s+='<div class="sec">النهاردة</div><div class="card">';
-  if(!d.today.posts.length)s+='<div class="sub">لا منشورات نزلت النهاردة على الصفحات المتابعة.</div>';
-  d.today.posts.forEach(function(x){
-   s+='<div class="it"><div style="font-weight:600">'+esc(x.page||'صفحة غير معروفة')+'</div>'+
-    '<div class="m" style="margin-top:4px"><span class="chip">'+ar(x.n)+' منشور</span><span class="chip">آخر واحد: '+fmt(x.last_at)+'</span></div></div>';
-  });
-  s+='<div class="sub" style="margin-top:8px">المجدول بعد كده: '+(d.today.scheduled.length?d.today.scheduled.map(function(q){return esc((q.title||'#'+q.id).slice(0,40))+' · '+fmt(q.run_at)}).join(' — '):'لا شيء مجدول')+'</div>';
-  if(d.today.waiting.length){
-   s+='<div class="sub" style="margin-top:6px">ينتظر موافقتك:</div>';
-   d.today.waiting.forEach(function(w){
-    s+='<div class="it"><div>'+esc((w.title||('#'+w.id)).slice(0,90))+'</div><div class="btns"><button class="ghost" data-act="open-editor" data-id="'+w.id+'">افتح</button></div></div>';
-   });
-  }
-  if(d.today.videos.length){
-   s+='<div class="sub" style="margin-top:6px">فيديوهات النهاردة:</div>';
-   d.today.videos.forEach(function(v){s+='<div class="sub">· '+esc((v.title||'').slice(0,70))+' — '+esc(v.source_name||'')+'</div>';});
-  }
-  s+='</div>';
+  s+='<div class="card"><h3>أدوات سريعة</h3><div class="btns">'+
+   '<button class="act" data-act="tab" data-id="studio">فتح استوديو المونتاج</button>'+
+   '<button class="ghost" data-act="tab" data-id="week/plan">خطة محتوى أسبوعية</button>'+
+   '<button class="ghost" data-act="tab" data-id="week/report">تقرير أداء أسبوعي</button>'+
+   '<button class="ghost" data-act="tab" data-id="agenda">إدارة النشر</button>'+
+   '<button class="ghost" data-act="tab" data-id="assets">الأصول والقياسات</button></div>'+
+   '<div class="sub" style="margin-top:8px">الخطة والتقرير محسوبين من نفس البيانات: اللي اتنشر آخر ٧ أيام، والمجدول، والمنشور جوه المنصة. أي رقم مالوش مصدر مكتوب «غير متاح» وسببه.</div></div>';
 
-  s+='<div class="sec">اللي اتحرك النهاردة</div><div class="card">';
-  d.moved.forEach(function(x){s+='<div class="sub" style="padding:4px 0;border-bottom:1px solid var(--ln)">· '+esc(x)+'</div>';});
-  s+='</div>';
+  s+='<div class="card"><h3>مساعد الذكاء الاصطناعي</h3><div class="sub">المفتاح على الخادم فقط. مفيش أي مفتاح في المتصفح.</div>'+
+   '<label>الطلب</label><textarea id="aiq" style="min-height:90px" placeholder="اكتب المطلوب..."></textarea>'+
+   '<div class="btns"><button class="ghost" data-act="ai-ask">إرسال</button></div><div class="sub" id="aia" style="margin-top:8px"></div></div>';
   q('#app').innerHTML=s;
  }).catch(function(e){fail('الرئيسية',e)});
 }
+
+function accountView(key){
+ setTab('home');loading();ST.at=ST.at||0;
+ api('/api/accounts/'+key).then(function(d){
+  var a=d.account;ST.acc=d;
+  var s='<button class="back" data-act="tab" data-id="home">→ كل الحسابات</button>';
+  s+='<div class="card"><div class="acc" style="display:flex">'+
+   '<span class="av">'+esc(String(a.name||'؟').slice(0,1))+'</span><div>'+
+   '<div style="font-weight:700;font-size:17px">'+esc(a.name)+'</div>'+
+   '<div class="sub">'+esc(a.kind_ar)+' · '+(a.page_id?('ID '+esc(a.page_id)):'ID غير متاح')+' · '+esc(a.publish_mode_ar)+'</div></div></div>';
+  if(a.url)s+='<div class="sub" style="margin-top:6px" dir="ltr"><a href="'+esc(a.url)+'" target="_blank" rel="noopener">'+esc(a.url)+'</a></div>';
+  s+='</div>';
+  s+='<div class="tabbar">'+ACC_TABS.map(function(t,i){return '<button class="'+(i===ST.at?'on':'')+'" data-act="acc-tab" data-id="'+i+'">'+t+'</button>'}).join('')+'</div><div id="accc"></div>';
+  q('#app').innerHTML=s;
+  accTab(ST.at);
+ }).catch(function(e){fail('الحساب',e)});
+}
+
+function accTab(i){
+ ST.at=i;var d=ST.acc;if(!d)return;
+ var a=d.account;var s='';
+ if(i===0){
+  s+='<div class="card"><h3>نظرة عامة</h3>'+
+   metricRow('المتابعين',a.followers,null,'مفيش لقطة قياس للصفحة دي')+
+   metricRow('منشورات آخر ١٤ يوم',a.posts14,null,'مفيش لقطة قياس')+
+   metricRow('تفاعل آخر ٢٨ يوم',a.eng28,null,'مفيش لقطة قياس')+
+   metricRow('مشاهدات آخر ٢٨ يوم',a.views28,null,'مفيش لقطة قياس')+
+   '<div class="kv"><b>آخر منشور</b><span>'+(a.last_post_at?fmt(a.last_post_at):na('مفيش منشور مسجّل'))+'</span></div>'+
+   '<div class="kv"><b>آخر فحص للصفحة</b><span>'+(a.checked_at?fmt(a.checked_at):na('ما اتفحصتش'))+'</span></div>'+
+   '<div class="kv"><b>حالة القياس</b><span>'+(a.measured?('<span class="chip '+(a.health==='ok'?'ok':'warn')+'">'+esc(a.health||'غير محدد')+'</span>'):na(a.note||'مفيش أصل رصد مربوط'))+'</span></div>';
+  if(a.note)s+='<div class="sub" style="margin-top:6px">ملاحظة: '+esc(a.note)+'</div>';
+  if(a.last_post_text)s+='<div class="tx" style="margin-top:8px">'+esc(String(a.last_post_text).slice(0,700))+'</div>';
+  if(a.last_post_url)s+='<div class="sub" style="margin-top:6px" dir="ltr"><a href="'+esc(a.last_post_url)+'" target="_blank" rel="noopener">'+esc(a.last_post_url)+'</a></div>';
+  s+='</div>';
+ }
+ if(i===1){
+  s+='<div class="card"><h3>المنشورات المرصودة</h3><div class="sub">آخر ٢٠ منشور مسجّل للصفحة في D1.</div>';
+  if(!d.posts.length)s+='<div class="empty">مفيش منشورات مسجّلة للصفحة دي في D1.</div>';
+  d.posts.forEach(function(p){
+   s+='<div class="it"><div style="font-weight:600">'+esc(String(p.title||('#'+p.id)).slice(0,120))+'</div>'+
+    '<div class="m" style="margin-top:4px"><span class="chip">'+esc(stateAr(p.status))+'</span><span class="chip">'+esc(p.kind||'')+'</span><span class="chip">'+fmt(p.at)+'</span></div>'+
+    (p.source_url?'<div class="sub" dir="ltr" style="margin-top:4px;word-break:break-all"><a href="'+esc(p.source_url)+'" target="_blank" rel="noopener">'+esc(p.source_url)+'</a></div>':'')+
+    '<div class="btns"><button class="ghost" data-act="open-editor" data-id="'+p.id+'">افتح المحرر</button></div></div>';
+  });
+  s+='</div>';
+ }
+ if(i===2){
+  s+='<div class="card"><h3>الفيديوهات والريلز</h3>';
+  if(!d.videos.length)s+='<div class="empty">مفيش فيديو أو ريل مسجّل للصفحة دي في D1.</div>';
+  d.videos.forEach(function(p){
+   s+='<div class="it"><div style="font-weight:600">'+esc(String(p.title||('#'+p.id)).slice(0,120))+'</div>'+
+    '<div class="m" style="margin-top:4px"><span class="chip">'+esc(stateAr(p.status))+'</span><span class="chip">'+fmt(p.at)+'</span></div></div>';
+  });
+  s+='<div class="sub" style="margin-top:8px">إنتاج الفيديو: المنصة بتسجّل المادة والحقوق، ومفيش محرك مونتاج بيرندر فيديو.</div></div>';
+ }
+ if(i===3){
+  s+='<div class="card"><h3>الجمهور</h3>'+
+   metricRow('المتابعين',a.followers,null,'مفيش لقطة قياس')+
+   '<div class="kv"><b>نمو المتابعين</b><span>'+na('لقطة واحدة فقط، ما فيش سلسلة زمنية للمتابعين')+'</span></div>'+
+   '<div class="kv"><b>الديموغرافيا (سن/جنس/مدينة)</b><span>'+na('Graph API ما بيديش ديموغرافيا الصفحة بالصلاحيات الحالية')+'</span></div>'+
+   '<div class="sub" style="margin-top:6px">المصدر: لقطة الصفحة المسجّلة في D1'+(a.checked_at?(' بتاريخ '+fmt(a.checked_at)):'')+'.</div></div>';
+ }
+ if(i===4){
+  s+='<div class="card"><h3>التعليقات والرسائل</h3>'+
+   '<div class="kv"><b>تعليقات الصفحة</b><span>'+na('ما بنجمعش تعليقات كل صفحة على حدة')+'</span></div>'+
+   '<div class="kv"><b>الرسائل الواردة</b><span>'+na('ما فيش ربط صندوق رسائل الصفحة')+'</span></div>'+
+   '<div class="sub" style="margin-top:6px">الموجود فعلاً: '+ar(d.comments_count==null?0:d.comments_count)+' تعليق محفوظ في وحدة «ذكاء التعليقات» على المواد المرصودة، مش مقسّم على الصفحات.</div></div>';
+ }
+ if(i===5){
+  s+='<div class="card"><h3>جدول النشر</h3>';
+  if(!d.queue.length)s+='<div class="empty">مفيش حاجة مجدولة للوجهة دي.</div>';
+  d.queue.forEach(function(x){
+   s+='<div class="it"><div style="font-weight:600">'+esc(String(x.title||('#'+x.id)).slice(0,110))+'</div>'+
+    '<div class="m" style="margin-top:4px"><span class="chip '+(x.status==='queued'?'ok':'warn')+'">'+esc(x.status)+'</span><span class="chip">'+fmt(x.run_at)+'</span></div>'+
+    (x.reason?'<div class="sub">'+esc(x.reason)+'</div>':'')+'</div>';
+  });
+  s+='<div class="sub" style="margin-top:8px">الجدولة بتسجّل النشر جوه المنصة. النشر الفعلي على فيسبوك مش مربوط بخادم المنصة، فما بنقولش إنه اتنشر على الصفحة.</div></div>';
+ }
+ if(i===6){
+  s+='<div class="card"><h3>تحقيق الأرباح</h3>'+
+   '<div class="kv"><b>حالة الأهلية</b><span>'+na('ما فيش مصدر لأرباح الصفحة')+'</span></div>'+
+   '<div class="kv"><b>الدخل</b><span>'+na('Graph API ما بيديش دخل الصفحة')+'</span></div></div>';
+ }
+ if(i===7){
+  s+='<div class="card"><h3>المنافسون</h3>'+
+   '<div class="kv"><b>مصادر متابَعة في المنصة</b><span>'+(d.sources_count==null?na('غير متاح'):ar(d.sources_count)+' مصدر')+'</span></div>'+
+   '<div class="kv"><b>مقارنة قياسات المنافسين</b><span>'+na('ما بنجمعش قياسات صفحات المنافسين')+'</span></div></div>';
+ }
+ if(i===8){
+  s+='<div class="card"><h3>التحليلات</h3>'+
+   metricRow('تفاعل ٢٨ يوم',a.eng28,null,'مفيش لقطة قياس')+
+   metricRow('مشاهدات ٢٨ يوم',a.views28,null,'مفيش لقطة قياس')+
+   metricRow('منشورات ١٤ يوم',a.posts14,null,'مفيش لقطة قياس')+
+   '<div class="kv"><b>الوصول اليومي</b><span>'+na('ما فيش سلسلة يومية محفوظة')+'</span></div>'+
+   '<div class="sub" style="margin-top:6px">الأرقام دي من آخر لقطة صفحة، مش محسوبة من المنصة.</div></div>';
+ }
+ if(i===9){
+  s+='<div class="card"><h3>هوية الحساب</h3>'+
+   '<div class="kv"><b>الاسم</b><span>'+esc(a.name)+'</span></div>'+
+   '<div class="kv"><b>النوع</b><span>'+esc(a.kind_ar)+'</span></div>'+
+   '<div class="kv"><b>معرّف الصفحة</b><span>'+(a.page_id?esc(a.page_id):na('مفيش معرّف في اللقطة'))+'</span></div>'+
+   '<div class="kv"><b>الرابط</b><span>'+(a.url?'<a href="'+esc(a.url)+'" target="_blank" rel="noopener" dir="ltr">'+esc(a.url)+'</a>':na('غير متاح'))+'</span></div>'+
+   '<div class="kv"><b>وضع النشر</b><span>'+esc(a.publish_mode_ar)+'</span></div>'+
+   '<div class="kv"><b>موافقة مطلوبة</b><span>'+(a.approval_required?'نعم':'لا')+'</span></div>'+
+   '<div class="kv"><b>مفعّلة</b><span>'+(a.active?'نعم':'لا')+'</span></div></div>';
+ }
+ q('#accc').innerHTML=s;
+ q('#app').querySelectorAll('.tabbar button').forEach(function(b){b.classList.toggle('on',Number(b.getAttribute('data-id'))===i)});
+}
+
+/* ---------- استوديو المونتاج: مشاريع في D1، ومفيش ادعاء رندر ---------- */
+var VIDEO_REASON='إخراج فيديو MP4 غير متاح: الاستوديو بيجمّع المشاهد ويصدّر ملف المشروع، ومفيش محرك مونتاج على الخادم يرندر الفيديو.';
+function studioView(id){
+ setTab('studio');loading();
+ api('/api/studio').then(function(d){
+  var ps=d.projects||[];
+  var s='<div class="card"><h3>استوديو المونتاج</h3><div class="sub">المشاريع بتتحفظ في D1 من خلال الواجهة المسجّلة، مش في المتصفح.</div>'+
+   '<div class="btns"><button class="act" data-act="studio-new">مشروع جديد</button></div>';
+  if(ps.length){
+   s+='<div class="sec">المشاريع المحفوظة</div>';
+   ps.forEach(function(p){
+    s+='<button class="row" data-act="studio-open" data-id="'+p.id+'"><span class="t">'+esc(p.name)+'</span>'+
+     '<span class="m"><span class="chip">'+ar(p.scenes)+' مشهد</span><span class="chip">آخر حفظ: '+fmt(p.updated_at)+'</span></span></button>';
+   });
+  } else s+='<div class="empty">مفيش مشاريع محفوظة بعد. اضغط «مشروع جديد».</div>';
+  s+='</div><div id="sted"></div>';
+  q('#app').innerHTML=s;
+  var open=id||(ps[0]?ps[0].id:null);
+  if(open)studioOpen(open);
+ }).catch(function(e){fail('الاستوديو',e)});
+}
+function studioOpen(id){
+ api('/api/studio/projects/'+id).then(function(d){
+  ST.proj=d.project;
+  ST.scenes=(d.scenes||[]).map(function(x){return {title:x.title,text:x.text}});
+  ST.sel=0;ST.dirty=false;
+  var s='<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px">'+
+   '<h3 style="margin:0;color:var(--gold)">'+esc(ST.proj.name)+'</h3><span class="chip">مشروع #'+ar(ST.proj.id)+'</span></div>'+
+   '<label>اسم المشروع</label><input id="pn" value="'+esc(ST.proj.name)+'" oninput="ST.dirty=true">'+
+   '<label>معاينة فيديو محلي (ما بيترفعش على أي خادم)</label>'+
+   '<div class="preview" id="prev"><div class="sub">اختار ملف فيديو من جهازك للمعاينة</div></div>'+
+   '<input type="file" id="vf" accept="video/*" onchange="studioPick(this)">'+
+   '<div class="btns"><button class="ghost" data-act="studio-play">▶ تشغيل / إيقاف</button>'+
+   '<button class="ghost" data-act="studio-add">＋ إضافة مشهد</button>'+
+   '<button class="act" data-act="studio-save">حفظ في D1</button>'+
+   '<button class="ghost" data-act="studio-export">تصدير بيانات المشروع</button></div>'+
+   '<div class="sec">المشاهد</div><div id="tl"></div>'+
+   '<label>نص المشهد المحدد</label><textarea id="sct" oninput="studioText(this.value)"></textarea>'+
+   '<div class="btns"><button class="ghost" data-act="studio-del">حذف المشهد المحدد</button>'+
+   '<button class="ghost" data-act="studio-delproj">حذف المشروع</button></div>'+
+   '<div class="status" id="sts"></div></div>'+
+   '<div class="card" style="border-color:#7a3b3b"><h3 style="color:var(--bad)">إخراج فيديو MP4</h3>'+
+   '<div class="sub">'+esc(VIDEO_REASON)+'</div>'+
+   '<div class="btns"><button class="ghost" data-act="studio-video">إخراج فيديو MP4 — غير متاح</button></div></div>';
+  q('#sted').innerHTML=s;renderScenes();
+ }).catch(function(e){toast('تعذّر فتح المشروع: '+e.message,1)});
+}
+function renderScenes(){
+ var tl=q('#tl');if(!tl)return;
+ tl.innerHTML=ST.scenes.map(function(sc,i){
+  return '<div class="scene '+(i===ST.sel?'on':'')+'"><button class="ghost" style="padding:4px 9px;min-height:0" data-act="studio-sel" data-id="'+i+'">'+ar(i+1)+'</button>'+
+   '<span>'+esc(String(sc.title||'مشهد'))+'</span><span class="sub" style="flex:0 0 auto">'+ar(String(sc.text||'').length)+' حرف</span></div>';
+ }).join('')||'<div class="empty">مفيش مشاهد. اضغط «إضافة مشهد».</div>';
+ var ta=q('#sct');if(ta)ta.value=(ST.scenes[ST.sel]&&ST.scenes[ST.sel].text)||'';
+}
+function studioText(v){if(!ST.scenes[ST.sel])return;ST.scenes[ST.sel].text=v;ST.dirty=true;
+ var st=q('#sts');if(st)st.textContent='تعديل غير محفوظ — اضغط «حفظ في D1».';}
+function studioPick(inp){
+ var f=inp.files&&inp.files[0];if(!f)return;
+ if(ST.vurl)URL.revokeObjectURL(ST.vurl);
+ ST.vurl=URL.createObjectURL(f);
+ q('#prev').innerHTML='<video controls playsinline src="'+ST.vurl+'"></video>';
+ q('#sts').textContent='اتحمّل «'+f.name+'» للمعاينة في المتصفح بس. الملف ما اترفعش على أي خادم.';
+}
+function studioPlay(){var v=q('#prev video');if(!v){toast('حمّل ملف فيديو أولًا للمعاينة',1);return}
+ if(v.paused)v.play();else v.pause();}
+function studioSave(){
+ var id=ST.proj&&ST.proj.id;if(!id)return;
+ var st=q('#sts');st.textContent='جاري الحفظ في D1...';
+ api('/api/studio/projects/'+id,{method:'POST',body:{name:(q('#pn')||{}).value||ST.proj.name,scenes:ST.scenes,preview_name:(q('#vf')&&q('#vf').files&&q('#vf').files[0])?q('#vf').files[0].name:null}})
+ .then(function(r){ST.dirty=false;toast('اتحفظ في D1 · '+ar(r.scenes)+' مشهد');st.textContent='آخر حفظ: '+fmt(r.saved_at);studioView(id)})
+ .catch(function(e){st.textContent='تعذّر الحفظ: '+e.message});
+}
+function studioExport(){
+ var data={name:(q('#pn')||{}).value||'',scenes:ST.scenes,exported_at:new Date().toISOString(),note:'ملف مشروع (JSON) وليس فيديو.'};
+ var blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
+ var a=document.createElement('a');a.href=URL.createObjectURL(blob);
+ a.download='mersad-project-'+(ST.proj?ST.proj.id:'new')+'.json';a.click();URL.revokeObjectURL(a.href);
+ q('#sts').textContent='اتصدّر ملف المشروع JSON. مفيش فيديو MP4 بيتصدّر من المنصة.';
+}
+
+/* ---------- خطة الأسبوع وتقريره ---------- */
+function weekView(part){
+ setTab('week');loading();
+ api('/api/week').then(function(d){
+  var days=d.days||[],pages=d.pages||[],queue=d.queue||[],waiting=d.waiting||[];
+  var total=pages.reduce(function(s2,p){return s2+p.total},0);
+  var idle=pages.filter(function(p){return p.total===0}).length;
+  var s='<div class="card"><h3>خطة المحتوى والتقرير الأسبوعي</h3>'+
+   '<div class="sub">محسوبين من D1: آخر ٧ أيام ('+esc(days[0])+' إلى '+esc(days[days.length-1])+'). مفيش رقم متقدّر.</div>'+
+   '<div class="m" style="margin-top:8px"><span class="chip">إجمالي المنشور: '+ar(total)+'</span>'+
+   '<span class="chip '+(idle?'warn':'ok')+'">صفحات بدون نشر: '+ar(idle)+'</span>'+
+   '<span class="chip">مجدول: '+ar(queue.length)+'</span>'+
+   '<span class="chip '+(waiting.length?'warn':'')+'">ينتظر موافقة: '+ar(waiting.length)+'</span></div></div>';
+  if(part!=='report'){
+   s+='<div class="sec">خطة الأسبوع — اللي اتنشر فعلاً يوم بيوم</div>';
+   pages.forEach(function(p){
+    s+='<div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'+
+     '<div style="font-weight:600">'+esc(p.name)+'</div><span class="chip">'+ar(p.total)+' منشور / ٧ أيام</span></div>'+
+     '<div class="days">'+days.map(function(dd,i2){return '<div class="'+(p.series[i2]?'':'z')+'"><b>'+ar(p.series[i2])+'</b>'+esc(dd.slice(5))+'</div>'}).join('')+'</div>'+
+     '<div class="sub">متوسط يومي: '+ar(p.avg)+' · أيام بدون نشر: '+ar(p.empty_days)+' · منشور جوه المنصة: '+ar(p.published_in_platform)+'</div></div>';
+   });
+   s+='<div class="card"><h3>المجدول القادم</h3>';
+   if(!queue.length)s+='<div class="empty">مفيش حاجة مجدولة. الجدولة من تبويب «النشر».</div>';
+   queue.forEach(function(x){s+='<div class="it"><div>'+esc(String(x.title||('#'+x.id)).slice(0,100))+'</div><div class="m" style="margin-top:4px"><span class="chip">'+esc(x.destination||'بدون وجهة')+'</span><span class="chip">'+fmt(x.run_at)+'</span><span class="chip '+(x.status==='queued'?'ok':'warn')+'">'+esc(x.status)+'</span></div></div>'});
+   s+='<div class="sub" style="margin-top:6px">اقتراح موضوعات الأسبوع الجاي: غير متاح — محتاج مساعد ذكاء اصطناعي مفعّل على الخادم، ومفيش مفتاح مضبوط.</div></div>';
+  }
+  if(part!=='plan'){
+   s+='<div class="sec">تقرير الأسبوع — أداء كل صفحة</div>';
+   pages.forEach(function(p){
+    s+='<div class="card"><div style="font-weight:600">'+esc(p.name)+'</div>'+
+     '<div class="kv"><b>منشورات ٧ أيام</b><span>'+ar(p.total)+'</span></div>'+
+     '<div class="kv"><b>متوسط يومي</b><span>'+ar(p.avg)+'</span></div>'+
+     metricRow('متابعين',p.followers,null,'مفيش لقطة قياس للصفحة دي')+
+     metricRow('تفاعل ٢٨ يوم',p.eng28,null,'مفيش لقطة قياس')+
+     metricRow('مشاهدات ٢٨ يوم',p.views28,null,'مفيش لقطة قياس')+
+     metricRow('منشورات ١٤ يوم',p.posts14,null,'مفيش لقطة قياس')+
+     '<div class="kv"><b>آخر منشور</b><span>'+(p.last_post_at?fmt(p.last_post_at):na('مفيش منشور مسجّل'))+'</span></div>'+
+     '<div class="kv"><b>نمو المتابعين</b><span>'+na('لقطة واحدة، ما فيش سلسلة زمنية')+'</span></div>'+
+     '<div class="kv"><b>الوصول اليومي</b><span>'+na('ما فيش سلسلة يومية محفوظة')+'</span></div>'+
+     (p.note?'<div class="sub" style="margin-top:6px">ملاحظة: '+esc(p.note)+'</div>':'')+'</div>';
+   });
+   s+='<div class="card"><h3>ملاحظة على النشر</h3><div class="sub">«منشور جوه المنصة» يعني سجّلناه هنا. النشر الفعلي على فيسبوك مش مربوط بخادم المنصة، فالتقرير ما بيدّعيش إن حد اتنشر على الصفحة.</div></div>';
+  }
+  q('#app').innerHTML=s;
+ }).catch(function(e){fail('تقرير الأسبوع',e)});
+}
+
 
 function taskDetail(id){
  setTab('tasks');loading();
@@ -712,7 +956,9 @@ function route(){
  var h=(location.hash||'#/home').replace(/^#\/?/,'');var p=h.split('/');
  var t=p[0]||'assets';ST.tab=t;
  if(!token())return loginView();
- if(t==='home')return home();
+ if(t==='home')return p[1]?accountView(p[1]):dash();
+ if(t==='studio')return studioView(p[1]?Number(p[1]):null);
+ if(t==='week')return weekView(p[1]||null);
  if(t==='assets')return assets();
  if(t==='agenda')return agenda();
  if(t==='content')return p[1]?editorItem(p[1]):content();
@@ -727,7 +973,7 @@ function route(){
  if(t==='tasks')return p[1]?taskDetail(p[1]):tasks();
  if(t==='settings')return settings();
  if(t==='editor')return p[1]?editorItem(p[1]):content();
- home();
+ dash();
 }
 window.addEventListener('hashchange',route);
 
@@ -736,6 +982,29 @@ document.addEventListener('click',function(ev){
  var b=ev.target.closest('[data-act]');if(!b)return;
  var act=b.getAttribute('data-act'),id=b.getAttribute('data-id'),v=b.getAttribute('data-v');
  if(act==='tab'){location.hash='#/'+id;return}
+ if(act==='open-account'){location.hash='#/home/'+id;return}
+ if(act==='acc-tab'){accTab(Number(id));return}
+ if(act==='ai-ask'){var aq=(q('#aiq')||{}).value||'';var aa=q('#aia');
+  if(!aq.trim()){aa.textContent='اكتب الطلب الأول.';return}
+  aa.textContent='جاري الإرسال...';
+  api('/api/ai/ask',{method:'POST',body:{question:aq}})
+   .then(function(r){aa.textContent=r.ok?(r.answer||''):(r.reason||'غير متاح');})
+   .catch(function(e){aa.textContent='غير متاح: '+e.message});return}
+ if(act==='studio-new'){api('/api/studio/projects',{method:'POST',body:{name:'مشروع '+new Date().toLocaleDateString('ar-EG')}})
+  .then(function(r){toast('اتعمل مشروع جديد');studioView(r.id)})
+  .catch(function(e){toast('تعذّر إنشاء المشروع: '+e.message,1)});return}
+ if(act==='studio-open'){studioOpen(id);return}
+ if(act==='studio-sel'){ST.sel=Number(id);renderScenes();return}
+ if(act==='studio-add'){ST.scenes.push({title:'مشهد جديد',text:''});ST.sel=ST.scenes.length-1;renderScenes();studioSave();return}
+ if(act==='studio-del'){if(!ST.scenes.length)return;if(!confirm('حذف المشهد المحدد؟'))return;
+  ST.scenes.splice(ST.sel,1);ST.sel=Math.max(0,Math.min(ST.sel,ST.scenes.length-1));renderScenes();studioSave();return}
+ if(act==='studio-save'){studioSave();return}
+ if(act==='studio-export'){studioExport();return}
+ if(act==='studio-play'){studioPlay();return}
+ if(act==='studio-video'){q('#sts').textContent=VIDEO_REASON;toast(VIDEO_REASON,1);return}
+ if(act==='studio-delproj'){if(!ST.proj)return;if(!confirm('حذف المشروع من D1؟'))return;
+  api('/api/studio/projects/'+ST.proj.id,{method:'DELETE'}).then(function(){toast('اتحذف المشروع');studioView(null)})
+  .catch(function(e){toast('تعذّر الحذف: '+e.message,1)});return}
  if(act==='open-radar'){location.hash='#/radar/'+id;return}
  if(act==='open-claims'){location.hash='#/claims/'+id;return}
  if(act==='open-editor'){location.hash='#/content/'+id;return}

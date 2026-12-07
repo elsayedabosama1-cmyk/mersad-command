@@ -98,6 +98,69 @@ async function audit(env, actor, action, entity, entityId, detail = null) {
     .run();
 }
 
+// ---------- خرائط شاشة الرئيسية ----------
+// ربط مفتاح الوجهة بمفتاح الأصل الحقيقي في جدول assets (نفس الصفحة باسمين مختلفين).
+const ASSET_LINK = {
+  'fb-mirsad': 'mirsad',
+  'fb-btw': 'btw',
+  'fb-mahalla': 'mahalla',
+  'fb-tagamoa': 'party_gharbia',
+  'fb-belal': 'mp',
+  'grp-mahalla': 'grp-mahalla',
+  'yt-mirsad': 'yt-mirsad',
+};
+const KIND_AR = { facebook_page: 'صفحة فيسبوك', facebook_group: 'جروب فيسبوك', youtube: 'يوتيوب', website: 'موقع', android: 'تطبيق' };
+const MODE_AR = { auto: 'تلقائي', manual: 'يدوي', conditional: 'بشرط', draft_only: 'مسودات فقط', contextual: 'حسب السياق' };
+const pageIdOf = (u) => { const m = String(u || '').match(/(\d{6,})/); return m ? m[1] : null; };
+const CAIRO_DAY = "date(COALESCE(observed_at, created_at), '+2 hours')";
+const CAIRO_TODAY = CAIRO_DAY + " = date('now', '+2 hours')";
+const safeAll = async (env, sql, ...args) => {
+  try { return (await env.DB.prepare(sql).bind(...args).all()).results || []; } catch (e) { return []; }
+};
+const safeFirst = async (env, sql, ...args) => {
+  try { return await env.DB.prepare(sql).bind(...args).first(); } catch (e) { return null; }
+};
+
+// ---------- استوديو المونتاج: المشاريع تُحفظ في D1 ----------
+let STUDIO_READY = false;
+async function ensureStudio(env) {
+  if (STUDIO_READY) return;
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS studio_projects (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       name TEXT NOT NULL,
+       owner_id INTEGER,
+       preview_name TEXT,
+       status TEXT NOT NULL DEFAULT 'draft',
+       created_at TEXT NOT NULL,
+       updated_at TEXT NOT NULL)`
+  ).run();
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS studio_scenes (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       project_id INTEGER NOT NULL,
+       position INTEGER NOT NULL,
+       title TEXT,
+       text TEXT,
+       created_at TEXT NOT NULL)`
+  ).run();
+  STUDIO_READY = true;
+}
+async function createStudioProject(env, me, name) {
+  const t = now();
+  const r = await env.DB.prepare(
+    'INSERT INTO studio_projects (name, owner_id, status, created_at, updated_at) VALUES (?,?,?,?,?)'
+  ).bind(name, me.id, 'draft', t, t).run();
+  const id = r.meta.last_row_id;
+  const def = [['مقدمة', ''], ['المشهد الرئيسي', ''], ['الخاتمة', '']];
+  for (let i = 0; i < def.length; i++) {
+    await env.DB.prepare('INSERT INTO studio_scenes (project_id, position, title, text, created_at) VALUES (?,?,?,?,?)')
+      .bind(id, i, def[i][0], def[i][1], t).run();
+  }
+  await audit(env, me.email, 'studio.create', 'studio_projects', id, name);
+  return id;
+}
+
 async function userFromRequest(env, request) {
   const header = request.headers.get('authorization') || '';
   const m = header.match(/^Bearer\s+([a-f0-9]{64})$/i);
@@ -1331,6 +1394,232 @@ export default {
       }
 
       // ===== الرئيسية: حالة التشغيل من نظرة، وكل رقم بتاريخه ومصدره =====
+      // ===== شاشة الرئيسية: حسابات حقيقية من D1 =====
+      if (path === '/api/accounts' && method === 'GET') {
+        await ensureModules(env);
+        await ensureStudio(env);
+        const dests = (await env.DB.prepare(
+          'SELECT id, key, name, kind, url, publish_mode, approval_required, scheduling, active FROM destinations ORDER BY id'
+        ).all()).results;
+        const assets = await safeAll(env, 'SELECT * FROM assets ORDER BY id');
+        const byKey = {};
+        assets.forEach((a) => { byKey[a.key] = a; });
+        const todayRows = await safeAll(env,
+          "SELECT source_name AS page, count(*) AS n, max(COALESCE(observed_at, created_at)) AS last_at FROM content_items WHERE kind = 'post' AND " + CAIRO_TODAY + ' GROUP BY source_name');
+        const todayBy = {};
+        todayRows.forEach((r) => { todayBy[r.page] = r; });
+        const qRows = await safeAll(env, 'SELECT destination_id, count(*) AS n FROM publish_queue GROUP BY destination_id');
+        const qBy = {};
+        qRows.forEach((r) => { qBy[r.destination_id] = r.n; });
+        const pRows = await safeAll(env, 'SELECT destination_id, count(*) AS n, max(published_at) AS last_at FROM posts GROUP BY destination_id');
+        const pBy = {};
+        pRows.forEach((r) => { pBy[r.destination_id] = r; });
+        const projects = (await safeFirst(env, 'SELECT count(*) AS n FROM studio_projects')) || { n: 0 };
+        const accounts = dests.map((d) => {
+          const ak = ASSET_LINK[d.key] || null;
+          const a = ak ? byKey[ak] || null : null;
+          const page = a && a.name ? todayBy[a.name] || null : null;
+          return {
+            key: d.key, id: d.id, name: d.name, kind: d.kind, kind_ar: KIND_AR[d.kind] || d.kind,
+            page_id: pageIdOf(a && a.url) || pageIdOf(d.url),
+            url: (a && a.url) || d.url || null,
+            publish_mode: d.publish_mode, publish_mode_ar: MODE_AR[d.publish_mode] || d.publish_mode,
+            approval_required: d.approval_required, active: d.active, asset_key: ak,
+            measured: !!(a && a.checked_at),
+            measured_reason: a ? (a.checked_at ? null : 'الأصل مسجل من غير لقطة قياس') : 'مفيش أصل رصد مربوط بالوجهة دي',
+            health: a ? a.health : null,
+            followers: a ? a.followers : null,
+            posts14: a ? a.posts14 : null,
+            eng28: a ? a.eng28 : null,
+            views28: a ? a.views28 : null,
+            last_post_at: a ? a.last_post_at : null,
+            last_post_url: a ? a.last_post_url : null,
+            checked_at: a ? a.checked_at : null,
+            note: a ? a.note : null,
+            posts_today: page ? page.n : null,
+            posts_today_reason: page ? null : 'مفيش منشور للوجهة دي مسجّل في رصد النهاردة',
+            scheduled: qBy[d.id] || 0,
+            published_in_platform: pBy[d.id] ? pBy[d.id].n : 0,
+            last_published_at: pBy[d.id] ? pBy[d.id].last_at : null,
+          };
+        });
+        const checked = assets.map((a) => a.checked_at).filter(Boolean).sort();
+        return json({
+          generated_at: now(),
+          checked_at: checked.length ? checked[checked.length - 1] : null,
+          counts: {
+            destinations: dests.length,
+            measured: accounts.filter((a) => a.measured).length,
+            posts_today: todayRows.reduce((s2, r) => s2 + r.n, 0),
+            projects: projects.n,
+            scheduled: (await safeFirst(env, 'SELECT count(*) AS n FROM publish_queue')).n,
+            waiting: (await safeFirst(env, "SELECT count(*) AS n FROM content_items WHERE status = 'pending_approval'")).n,
+            open_tasks: (await safeFirst(env, "SELECT count(*) AS n FROM tasks WHERE status = 'open'")).n,
+          },
+          accounts,
+        });
+      }
+
+      // تفاصيل حساب واحد: نفس التبويبات العشرة، وكل تبويب من بيانات حقيقية أو يقول لماذا لا توجد.
+      if ((m = path.match(/^\/api\/accounts\/([a-z0-9-]+)$/)) && method === 'GET') {
+        await ensureModules(env);
+        const d = await env.DB.prepare('SELECT * FROM destinations WHERE key = ?').bind(m[1]).first();
+        if (!d) return json({ error: 'الوجهة غير موجودة' }, 404);
+        const ak = ASSET_LINK[d.key] || null;
+        const a = ak ? await safeFirst(env, 'SELECT * FROM assets WHERE key = ?', ak) : null;
+        const pageName = a ? a.name : d.name;
+        const posts = await safeAll(env,
+          'SELECT id, kind, title, status, source_url, ' + CAIRO_DAY + ' AS day, COALESCE(observed_at, created_at) AS at FROM content_items WHERE source_name = ? ORDER BY at DESC LIMIT 20', pageName);
+        const videos = await safeAll(env,
+          "SELECT id, title, status, source_url, COALESCE(observed_at, created_at) AS at FROM content_items WHERE kind IN ('video','reel') AND source_name = ? ORDER BY at DESC LIMIT 15", pageName);
+        const queue = await safeAll(env,
+          'SELECT q.id, q.run_at, q.status, q.reason, (SELECT title FROM content_items c WHERE c.id = q.item_id) AS title FROM publish_queue q WHERE q.destination_id = ? ORDER BY q.run_at LIMIT 20', d.id);
+        const published = await safeAll(env,
+          'SELECT p.id, p.published_at, p.url, p.status, (SELECT title FROM content_items c WHERE c.id = p.item_id) AS title FROM posts p WHERE p.destination_id = ? ORDER BY p.published_at DESC LIMIT 20', d.id);
+        const items = await safeAll(env,
+          'SELECT id, title, status, updated_at FROM content_items WHERE destination_id = ? ORDER BY updated_at DESC LIMIT 10', d.id);
+        const sources = await safeFirst(env, 'SELECT count(*) AS n FROM sources');
+        const mods = await safeAll(env, 'SELECT key, count FROM modules');
+        const modMap = {};
+        mods.forEach((x) => { modMap[x.key] = x.count; });
+        return json({
+          generated_at: now(),
+          account: {
+            key: d.key, id: d.id, name: d.name, kind: d.kind, kind_ar: KIND_AR[d.kind] || d.kind,
+            page_id: pageIdOf(a && a.url) || pageIdOf(d.url), url: (a && a.url) || d.url || null,
+            publish_mode_ar: MODE_AR[d.publish_mode] || d.publish_mode, approval_required: d.approval_required,
+            active: d.active, page_name_measured: a ? a.name : null,
+            measured: !!(a && a.checked_at), health: a ? a.health : null,
+            followers: a ? a.followers : null, posts14: a ? a.posts14 : null,
+            eng28: a ? a.eng28 : null, views28: a ? a.views28 : null,
+            last_post_at: a ? a.last_post_at : null, last_post_text: a ? a.last_post_text : null,
+            last_post_url: a ? a.last_post_url : null, checked_at: a ? a.checked_at : null, note: a ? a.note : null,
+          },
+          posts, videos, queue, published, items,
+          sources_count: sources ? sources.n : null,
+          modules: modMap,
+          comments_count: modMap.comments == null ? null : modMap.comments,
+        });
+      }
+
+      // ===== خطة الأسبوع وتقريره من نفس البيانات =====
+      if (path === '/api/week' && method === 'GET') {
+        await ensureModules(env);
+        const assets = await safeAll(env, 'SELECT key, name, kind, url, followers, eng28, views28, posts14, last_post_at, checked_at, health, note FROM assets ORDER BY id');
+        const days = [];
+        for (let i = 6; i >= 0; i--) {
+          const t = new Date(Date.now() - i * 86400000 + 2 * 3600000);
+          days.push(t.toISOString().slice(0, 10));
+        }
+        const rows = await safeAll(env,
+          "SELECT source_name AS page, " + CAIRO_DAY + ' AS day, count(*) AS n FROM content_items WHERE kind IN (\'post\',\'video\',\'reel\') AND ' + CAIRO_DAY + " >= date('now', '+2 hours', '-6 days') GROUP BY 1, 2");
+        const pubRows = await safeAll(env,
+          "SELECT d.name AS page, date(p.published_at, '+2 hours') AS day, count(*) AS n FROM posts p JOIN destinations d ON d.id = p.destination_id WHERE date(p.published_at, '+2 hours') >= date('now', '+2 hours', '-6 days') GROUP BY 1, 2");
+        const queue = await safeAll(env,
+          'SELECT q.id, q.run_at, q.status, q.reason, d.name AS destination, (SELECT title FROM content_items c WHERE c.id = q.item_id) AS title FROM publish_queue q LEFT JOIN destinations d ON d.id = q.destination_id ORDER BY q.run_at LIMIT 50');
+        const waiting = await safeAll(env,
+          "SELECT id, title, status, updated_at FROM content_items WHERE status = 'pending_approval' ORDER BY updated_at DESC LIMIT 20");
+        const byPage = {};
+        rows.forEach((r) => { if (!byPage[r.page]) byPage[r.page] = {}; byPage[r.page][r.day] = (byPage[r.page][r.day] || 0) + r.n; });
+        const pubByPage = {};
+        pubRows.forEach((r) => { if (!pubByPage[r.page]) pubByPage[r.page] = {}; pubByPage[r.page][r.day] = (pubByPage[r.page][r.day] || 0) + r.n; });
+        const pages = assets.map((a) => {
+          const m2 = byPage[a.name] || {};
+          const series = days.map((dd) => m2[dd] || 0);
+          const total = series.reduce((x, y) => x + y, 0);
+          const pubm = pubByPage[a.name] || {};
+          return {
+            key: a.key, name: a.name, kind: a.kind, url: a.url, series, total,
+            avg: Math.round((total / 7) * 10) / 10,
+            empty_days: days.filter((dd) => !m2[dd]).length,
+            published_in_platform: Object.keys(pubm).reduce((x, k2) => x + pubm[k2], 0),
+            followers: a.followers, eng28: a.eng28, views28: a.views28, posts14: a.posts14,
+            last_post_at: a.last_post_at, checked_at: a.checked_at, health: a.health, note: a.note,
+          };
+        });
+        return json({ generated_at: now(), days, pages, queue, waiting });
+      }
+
+      // ===== استوديو المونتاج: مشاريع في D1 =====
+      if (path === '/api/studio' && method === 'GET') {
+        await ensureStudio(env);
+        const projects = await safeAll(env,
+          'SELECT p.id, p.name, p.status, p.preview_name, p.created_at, p.updated_at, (SELECT count(*) FROM studio_scenes s WHERE s.project_id = p.id) AS scenes FROM studio_projects p ORDER BY p.updated_at DESC');
+        return json({ projects, generated_at: now() });
+      }
+      if (path === '/api/studio/projects' && method === 'POST') {
+        await ensureStudio(env);
+        const nm = String(body.name || '').trim() || 'مشروع جديد';
+        const id = await createStudioProject(env, me, nm);
+        return json({ id }, 201);
+      }
+      if ((m = path.match(/^\/api\/studio\/projects\/(\d+)$/)) && method === 'GET') {
+        await ensureStudio(env);
+        const p = await env.DB.prepare('SELECT * FROM studio_projects WHERE id = ?').bind(Number(m[1])).first();
+        if (!p) return json({ error: 'المشروع غير موجود' }, 404);
+        const scenes = await safeAll(env, 'SELECT id, position, title, text FROM studio_scenes WHERE project_id = ? ORDER BY position, id', p.id);
+        return json({ project: p, scenes });
+      }
+      if ((m = path.match(/^\/api\/studio\/projects\/(\d+)$/)) && method === 'POST') {
+        await ensureStudio(env);
+        const id = Number(m[1]);
+        const p = await env.DB.prepare('SELECT * FROM studio_projects WHERE id = ?').bind(id).first();
+        if (!p) return json({ error: 'المشروع غير موجود' }, 404);
+        const nm = String(body.name || p.name || 'مشروع جديد').trim().slice(0, 120);
+        const scenes = Array.isArray(body.scenes) ? body.scenes.slice(0, 40) : [];
+        const t = now();
+        await env.DB.prepare('UPDATE studio_projects SET name = ?, preview_name = ?, updated_at = ? WHERE id = ?')
+          .bind(nm, body.preview_name ? String(body.preview_name).slice(0, 160) : p.preview_name, t, id).run();
+        await env.DB.prepare('DELETE FROM studio_scenes WHERE project_id = ?').bind(id).run();
+        for (let i = 0; i < scenes.length; i++) {
+          const sc = scenes[i] || {};
+          await env.DB.prepare('INSERT INTO studio_scenes (project_id, position, title, text, created_at) VALUES (?,?,?,?,?)')
+            .bind(id, i, String(sc.title || 'مشهد ' + (i + 1)).slice(0, 120), String(sc.text || '').slice(0, 4000), t).run();
+        }
+        await audit(env, me.email, 'studio.save', 'studio_projects', id, 'scenes ' + scenes.length);
+        return json({ ok: true, id, name: nm, scenes: scenes.length, saved_at: t });
+      }
+      if ((m = path.match(/^\/api\/studio\/projects\/(\d+)$/)) && method === 'DELETE') {
+        await ensureStudio(env);
+        const id = Number(m[1]);
+        await env.DB.prepare('DELETE FROM studio_scenes WHERE project_id = ?').bind(id).run();
+        await env.DB.prepare('DELETE FROM studio_projects WHERE id = ?').bind(id).run();
+        await audit(env, me.email, 'studio.delete', 'studio_projects', id, null);
+        return json({ ok: true });
+      }
+
+      // ===== مساعد الذكاء الاصطناعي: المفتاح على الخادم فقط، ولا يوجد مفتاح في المتصفح =====
+      if (path === '/api/ai/ask' && method === 'POST') {
+        const question = String(body.question || '').trim().slice(0, 2000);
+        if (!question) return json({ ok: false, reason: 'اكتب السؤال الأول.' }, 400);
+        const key = env.ANTHROPIC_API_KEY || '';
+        if (!key) {
+          return json({
+            ok: false,
+            configured: false,
+            reason: 'مساعد الذكاء الاصطناعي غير مفعّل: مفيش مفتاح خدمة مضبوط على الخادم (ANTHROPIC_API_KEY). المنصة ما بتحطش مفاتيح في المتصفح، فلحد ما المفتاح يتضاف كسر على Cloudflare الزر ده ما يقدرش يجاوب.',
+          });
+        }
+        try {
+          const r = await fetch('https://api.anthropic.com/v1/messages', {
+            method: 'POST',
+            headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
+            body: JSON.stringify({
+              model: env.ANTHROPIC_MODEL || 'claude-sonnet-4-5',
+              max_tokens: 1200,
+              messages: [{ role: 'user', content: 'أنت مساعد تحرير إعلامي بالعربية المصرية. لا تختلق أرقامًا. الطلب: ' + question }],
+            }),
+          });
+          const j = await r.json();
+          if (!r.ok) return json({ ok: false, configured: true, reason: 'الخدمة رفضت الطلب: ' + String((j.error && j.error.message) || r.status) });
+          const text = (j.content || []).map((x) => x.text || '').join('') || '';
+          await audit(env, me.email, 'ai.ask', 'platform', null, 'chars ' + text.length);
+          return json({ ok: true, configured: true, answer: text });
+        } catch (e) {
+          return json({ ok: false, configured: true, reason: 'تعذّر الوصول لخدمة الذكاء الاصطناعي: ' + String((e && e.message) || e) });
+        }
+      }
+
       if (path === '/api/home' && method === 'GET') {
         await ensureModules(env);
         const fams = [
