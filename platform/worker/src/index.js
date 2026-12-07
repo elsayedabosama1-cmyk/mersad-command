@@ -764,6 +764,14 @@ async function storePrices(env) {
     if (!row) continue;
     const v = priceFrom(row.title, f);
     if (v == null) continue;
+    // لو نفس السعر مسجّل في آخر ٥٠ دقيقة، مفيش داعي نكتب صف جديد.
+    const prev = await env.DB.prepare(
+      "SELECT price, checked_at FROM item_checks WHERE scope = 'price' AND ref = ? ORDER BY checked_at DESC LIMIT 1"
+    ).bind(f.key).first();
+    if (prev && Number(prev.price) === Number(v)) {
+      const at = prev.checked_at ? Date.parse(String(prev.checked_at).replace(' ', 'T') + 'Z') : 0;
+      if (at && Date.now() - at < 50 * 60000) continue;
+    }
     try {
       await env.DB.prepare(
         'INSERT INTO price_points (kind, day, value, unit, source, url, at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(kind, day) DO UPDATE SET value=excluded.value, unit=excluded.unit, source=excluded.source, url=excluded.url, at=excluded.at'
@@ -837,8 +845,15 @@ async function runTrack(env, reason) {
 
       const posts = await safeAll(env,
         "SELECT p.id, p.external_id, p.item_id, p.published_at, d.name AS page_name FROM posts p LEFT JOIN destinations d ON d.id = p.destination_id WHERE p.external_id IS NOT NULL AND p.deleted_at IS NULL AND p.published_at >= datetime('now','-14 days') ORDER BY p.published_at DESC LIMIT ?", POSTS_PER_RUN);
+      // توفير في الكتابة: المنشور اللي اتفحص في آخر ٥٠ دقيقة ما بيتفحصش تاني في نفس الدورة،
+      // لأن أرقامه مش بتتغير في نص ساعة، وكل صف فحص بيتحسب على حصة الكتابة اليومية.
+      const lastPost = await safeAll(env, "SELECT ref, max(checked_at) AS at FROM item_checks WHERE scope = 'post' GROUP BY ref");
+      const seenPost = {};
+      for (const r of lastPost) seenPost[r.ref] = r.at;
       for (const po of posts) {
         const pid = String(po.external_id || '');
+        const pat = seenPost[pid] ? Date.parse(String(seenPost[pid]).replace(' ', 'T') + 'Z') : 0;
+        if (pat && Date.now() - pat < 50 * 60000) continue;
         const page = acct.pages.find((x) => pid.indexOf(x.id + '_') === 0);
         if (!page) {
           await env.DB.prepare('INSERT INTO item_checks (scope, ref, item_id, page, platform, ok, reason, source, checked_at) VALUES (?,?,?,?,?,0,?,?,?)')
@@ -994,13 +1009,20 @@ async function runClusters(env) {
     "SELECT thread_id, count(*) AS n, count(DISTINCT source_name) AS src, max(added_at) AS last, min(COALESCE(published_at, added_at)) AS first FROM thread_items WHERE added_at >= datetime('now','-7 days') GROUP BY thread_id");
   const titles = {};
   for (const t of threads) titles[t.id] = t.title;
+  // بنقارن بقيم الخيوط الحالية، وبنكتب بس اللي اتغيّر فعلاً — كل صف تحديث بيتحسب على حصة الكتابة.
+  const cur = await safeAll(env, 'SELECT id, item_count, source_count, last_seen, first_seen, importance FROM threads');
+  const curById = {};
+  for (const t of cur) curById[t.id] = t;
   const upd = [];
   for (const a of aggs) {
     const ttl = titles[a.thread_id];
     if (!ttl) continue;
     const imp = importanceOf(ttl, Number(a.src) || 0);
+    const c = curById[a.thread_id];
+    const n = Number(a.n) || 0, src = Number(a.src) || 0;
+    if (c && Number(c.item_count) === n && Number(c.source_count) === src && String(c.last_seen || '') === String(a.last || '') && String(c.first_seen || '') === String(a.first || '') && Number(c.importance) === Number(imp.score)) continue;
     upd.push(env.DB.prepare('UPDATE threads SET item_count = ?, source_count = ?, last_seen = ?, first_seen = ?, importance = ?, importance_reason = ? WHERE id = ?')
-      .bind(Number(a.n) || 0, Number(a.src) || 0, a.last || null, a.first || null, imp.score, imp.reason, a.thread_id));
+      .bind(n, src, a.last || null, a.first || null, imp.score, imp.reason, a.thread_id));
   }
   for (let i = 0; i < upd.length; i += 30) await env.DB.batch(upd.slice(i, i + 30));
   return { items: items.length, threads: threads.length, created, linked };
