@@ -55,6 +55,41 @@ const sha256hex = async (s) =>
     .map((b) => b.toString(16).padStart(2, '0'))
     .join('');
 
+// ---------- رابط دخول مباشر للمالك ----------
+// رمز عشوائي طويل (٢٤ بايت) يُخزَّن مُجزَّأً بـ SHA-256 فقط، فتسريب قاعدة البيانات
+// لا يعطي رابطاً صالحاً. الرمز غرضه الوحيد فتح جلسة للمالك، ولا ينتهي بوقت:
+// يبقى صالحاً حتى يُبطَل صراحةً بأمر المالك.
+const LINK_RE = /^ml_[a-f0-9]{48}$/;
+const randHex = (n) =>
+  [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
+let LINKS_READY = false;
+async function ensureLinksTable(env) {
+  if (LINKS_READY) return;
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS login_links (
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       token_hash TEXT NOT NULL UNIQUE,
+       user_id INTEGER NOT NULL,
+       label TEXT,
+       created_at TEXT NOT NULL,
+       revoked_at TEXT,
+       use_count INTEGER NOT NULL DEFAULT 0,
+       last_used_at TEXT
+     )`
+  ).run();
+  LINKS_READY = true;
+}
+// ينشئ جلسة كاملة (نفس مدة الجلسة العادية وتجديدها الانزلاقي) ويعيد رمزها.
+async function openSession(env, user, how) {
+  const token = randHex(32);
+  const expires = new Date(Date.now() + SESSION_MS).toISOString();
+  await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)')
+    .bind(await sha256hex(token), user.id, expires)
+    .run();
+  await audit(env, user.email, how, 'users', user.id);
+  return { token, expires_at: expires };
+}
+
 async function audit(env, actor, action, entity, entityId, detail = null) {
   await env.DB.prepare('INSERT INTO audit_log (actor, action, entity, entity_id, detail) VALUES (?,?,?,?,?)')
     .bind(String(actor), action, entity, entityId == null ? null : String(entityId), detail)
@@ -185,6 +220,16 @@ export default {
 
       if (path === '/' || path === '/index.html') return new Response(PAGE, { headers: { 'content-type': 'text/html; charset=utf-8' } });
 
+      // صفحة الرابط المباشر: لا تفعل شيئاً بنفسها، فقط تبدّل الرمز بجلسة ثم تدخل.
+      if (path === '/login')
+        return new Response(LOGIN_PAGE, {
+          headers: {
+            'content-type': 'text/html; charset=utf-8',
+            'cache-control': 'no-store',
+            'referrer-policy': 'no-referrer',
+          },
+        });
+
       if (path === '/api/health') {
         if (!env.DB) return json({ ok: false, error: 'd1_binding_missing', fix: 'add a D1 binding named DB pointing to mirsad_db, then reload' }, 500);
         const c = async (sql) => (await env.DB.prepare(sql).first()).n;
@@ -227,6 +272,26 @@ export default {
         return json({ ok: true });
       }
 
+      // تبديل رمز الرابط بجلسة. آمن للتكرار: كل فتح يفتح جلسة سليمة، ولا يُستهلك الرمز.
+      if (path === '/api/auth/login-link' && method === 'POST') {
+        await ensureLinksTable(env);
+        const raw = String(body.t || '').trim();
+        if (!LINK_RE.test(raw)) return json({ error: 'invalid or revoked link' }, 401);
+        const link = await env.DB.prepare('SELECT * FROM login_links WHERE token_hash = ?')
+          .bind(await sha256hex(raw))
+          .first();
+        if (!link || link.revoked_at) return json({ error: 'invalid or revoked link' }, 401);
+        const user = await env.DB.prepare('SELECT id, email, name, role, active FROM users WHERE id = ?')
+          .bind(link.user_id)
+          .first();
+        if (!user || !user.active || user.role !== 'owner') return json({ error: 'invalid or revoked link' }, 401);
+        const s = await openSession(env, user, 'auth.login_link');
+        await env.DB.prepare('UPDATE login_links SET use_count = use_count + 1, last_used_at = ? WHERE id = ?')
+          .bind(now(), link.id)
+          .run();
+        return json({ token: s.token, expires_at: s.expires_at, session_days: SESSION_DAYS, user: { id: user.id, email: user.email, name: user.name, role: user.role } });
+      }
+
       if (path === '/api/sessions' && method === 'POST') {
         const email = String(body.email || '').trim().toLowerCase();
         const user = await env.DB.prepare('SELECT * FROM users WHERE lower(email) = ?').bind(email).first();
@@ -248,6 +313,43 @@ export default {
       const me = auth.user;
 
       if (path === '/api/me' && method === 'GET') return json({ user: me, session_expires_at: me.expires_at, session_days: SESSION_DAYS });
+
+      // إدارة روابط الدخول: إنشاء، عرض، إبطال. للمالك فقط، والرمز الخام يظهر مرة واحدة.
+      if (path === '/api/admin/login-links' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureLinksTable(env);
+        const raw = 'ml_' + randHex(24);
+        const label = body.label ? String(body.label).slice(0, 80) : null;
+        const r = await env.DB.prepare('INSERT INTO login_links (token_hash, user_id, label, created_at) VALUES (?,?,?,?)')
+          .bind(await sha256hex(raw), me.id, label, now())
+          .run();
+        const id = r.meta.last_row_id;
+        await audit(env, me.email, 'auth.link_create', 'login_links', id, label);
+        return json({ ok: true, id, url: `${url.origin}/login?t=${raw}`, label, expires: 'never', revoke_with: `POST /api/admin/login-links/${id}/revoke` }, 201);
+      }
+
+      if (path === '/api/admin/login-links' && method === 'GET') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureLinksTable(env);
+        const { results } = await env.DB.prepare(
+          'SELECT id, label, created_at, revoked_at, use_count, last_used_at FROM login_links ORDER BY id'
+        ).all();
+        return json({ links: results });
+      }
+
+      const linkRevoke = path.match(/^\/api\/admin\/login-links\/(\d+)\/revoke$/);
+      if (linkRevoke && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureLinksTable(env);
+        const id = Number(linkRevoke[1]);
+        const link = await env.DB.prepare('SELECT id, revoked_at FROM login_links WHERE id = ?').bind(id).first();
+        if (!link) return json({ error: 'link not found' }, 404);
+        if (!link.revoked_at) {
+          await env.DB.prepare('UPDATE login_links SET revoked_at = ? WHERE id = ?').bind(now(), id).run();
+          await audit(env, me.email, 'auth.link_revoke', 'login_links', id);
+        }
+        return json({ ok: true, id, revoked: true });
+      }
 
       if (path === '/api/me/password' && method === 'POST') {
         const current = String(body.current || '');
@@ -503,4 +605,51 @@ async function load(){
   }catch(e){$('#out').innerHTML='<div class="card err">'+esc(e.message)+'</div>'}
 }
 if(localStorage.getItem(K)){$('#auth').style.display='none';load()}
+</script></body></html>`;
+
+// صفحة الرابط المباشر. لا شيء يُطلب من الخارج: كل شيء من نفس النطاق.
+// بعد نجاح التبديل يُمسح الرمز من شريط العنوان حتى لا يبقى في تاريخ المتصفح.
+const LOGIN_PAGE = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<title>دخول المالك — منصة مرصد</title>
+<style>
+:root{--gold:#d9a93a;--navy:#0a1428;--card:#12203d;--ln:#243a66;--tx:#eef1fa;--mut:#9aa8c6}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(120% 60% at 50% 0,#14305f 0,#0a1428 60%);color:var(--tx);
+font-family:"IBM Plex Sans Arabic","Noto Sans Arabic",system-ui,sans-serif;padding:26px 16px;min-height:100vh;
+display:flex;align-items:center;justify-content:center}
+.card{background:var(--card);border:1px solid var(--ln);border-radius:16px;padding:22px;max-width:420px;width:100%;text-align:center}
+.badge{display:inline-block;border:1px solid var(--gold);color:var(--gold);border-radius:99px;padding:3px 10px;font-size:12px}
+h1{font-size:20px;margin:14px 0 6px}#msg{color:var(--mut);font-size:14px;line-height:1.7;margin:0}
+.spin{width:34px;height:34px;margin:18px auto 0;border:3px solid #243a66;border-top-color:var(--gold);border-radius:50%;animation:s 1s linear infinite}
+@keyframes s{to{transform:rotate(360deg)}}
+a{color:var(--gold);font-size:14px;text-decoration:none}
+</style></head><body><div class="card">
+<div class="badge">MIRSAD PLATFORM</div>
+<h1>منصة مرصد</h1>
+<p id="msg">جارٍ الدخول…</p>
+<div class="spin" id="spin"></div>
+<div id="act" style="margin-top:14px"></div>
+</div>
+<script>
+var K='mersad_token',q=new URLSearchParams(location.search),t=q.get('t');
+function say(s){document.getElementById('msg').textContent=s}
+function stop(){var s=document.getElementById('spin');if(s)s.remove()}
+function strip(){try{history.replaceState({},'','/login')}catch(e){}}
+async function me(tok){try{var r=await fetch('/api/me',{headers:{authorization:'Bearer '+tok}});return r.ok}catch(e){return false}}
+(async function(){
+  var cur=localStorage.getItem(K);
+  if(cur&&await me(cur)){strip();say('أنت داخل بالفعل…');location.replace('/');return}
+  if(!t){stop();say('الرابط غير مكتمل: الرمز ناقص.');document.getElementById('act').innerHTML='<a href="/">فتح صفحة الدخول</a>';return}
+  try{
+    var r=await fetch('/api/auth/login-link',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({t:t})});
+    var j=await r.json().catch(function(){return{}});
+    if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+    localStorage.setItem(K,j.token);strip();
+    say('تم الدخول: '+(j.user&&j.user.role==='owner'?'المالك':(j.user&&j.user.name)||''));
+    location.replace('/');
+  }catch(e){
+    stop();say('تعذّر الدخول من هذا الرابط: '+e.message);
+    document.getElementById('act').innerHTML='<a href="/">فتح صفحة الدخول بكلمة السر</a>';
+  }
+})();
 </script></body></html>`;

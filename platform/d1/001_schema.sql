@@ -28,6 +28,19 @@ CREATE TABLE IF NOT EXISTS sessions (
   expires_at TEXT NOT NULL
 );
 
+-- روابط دخول مباشرة للمالك: الرمز يُخزَّن مُجزَّأً فقط، ولا ينتهي بوقت.
+-- الإبطال صريح من المالك (revoked_at)، والرمز الخام لا يُحفظ في أي مكان.
+CREATE TABLE IF NOT EXISTS login_links (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  token_hash   TEXT NOT NULL UNIQUE,
+  user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  label        TEXT,
+  created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  revoked_at   TEXT,
+  use_count    INTEGER NOT NULL DEFAULT 0,
+  last_used_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS destinations (
   id               INTEGER PRIMARY KEY,
   key              TEXT NOT NULL UNIQUE,
