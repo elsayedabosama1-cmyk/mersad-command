@@ -243,6 +243,16 @@ function navHTML(){
    var ico=t[0]==='watch'?navTile('watch').replace('class="nico"','class="nico radarico"'):navTile(t[0]);
    return '<button data-act="tab" data-id="'+t[0]+'" title="'+esc(t[1])+'" aria-label="'+esc(t[1])+'" class="'+(ST.tab===t[0]?'on':'')+'">'+ico+'<span class="nlbl">'+t[1]+'</span></button>'}).join('')+'</div>';
 }
+function boot(){
+ if(!token())return loginView();
+ api('/api/me').then(function(r){
+  q('#who').innerHTML='<b>'+esc(r.user.name||r.user.email)+'</b> · '+(r.user.role==='owner'?'المالك':esc(r.user.role));
+  q('#nav').innerHTML=navHTML();
+  if(!location.hash||location.hash==='#/')location.hash='#/home';else route();
+ }).catch(function(e){loginView(e.message)});
+}
+var NAV_ALIAS={radar:'watch',track:'watch',forecast:'watch',news:'watch'};
+
 function setTab(t){ST.tab=NAV_ALIAS[t]||t;q('#nav').innerHTML=navHTML()}
 function loading(){q('#app').innerHTML='<div class="spin"></div>'}
 function fail(what,e){q('#app').innerHTML='<div class="card err">تعذّر تحميل '+what+': '+esc(e.message)+'</div>'}
