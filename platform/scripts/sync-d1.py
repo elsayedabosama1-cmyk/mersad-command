@@ -29,6 +29,7 @@ DEFAULT_DB = ROOT / 'data' / 'mersad.db'
 DEFAULT_SNAP = Path('/downloads/pagedata/current')
 WORKER = 'https://mersadplatform.elsayedabosama1.workers.dev'
 CHUNK = 300
+SNAPSHOT_ID_BASE = 500000
 
 
 def http_json(url, payload=None, token=None, timeout=120):
@@ -106,7 +107,9 @@ def load_snapshot(snap_dir, items, extra_known=None, min_id=0):
     pages = {p['key']: p for p in json.loads(pages_path.read_text(encoding='utf-8'))['pages']}
     known = {i['source_url'] for i in items if i.get('source_url')}
     known |= set(extra_known or ())
-    next_id = max(max((i['id'] for i in items), default=0), min_id) + 1
+    # معرّفات عناصر اللقطات تبدأ من 500000 حتى لا تصطدم بمعرّفات قاعدة المنصة المحلية
+    # التي تنمو من 1 صعوداً (وإلا كتب عنصر محلي جديد فوق منشور لقطة).
+    next_id = max(SNAPSHOT_ID_BASE, max((i['id'] for i in items), default=0) + 1, min_id + 1)
     added, skipped = [], 0
     posts_dir = snap_dir / 'posts'
     for f in sorted(posts_dir.glob('*.json')) if posts_dir.exists() else []:
