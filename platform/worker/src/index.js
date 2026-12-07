@@ -2423,6 +2423,22 @@ export default {
 
       // ===== الرئيسية: حالة التشغيل من نظرة، وكل رقم بتاريخه ومصدره =====
       // ===== شاشة الرئيسية: حسابات حقيقية من D1 =====
+      // ===== تشخيص مؤقت: أرقام منشور واحد من Graph كما هي =====
+      if (path === '/api/_dbg/post' && method === 'GET') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const post = url.searchParams.get('post') || '';
+        const acct = await fbAccounts(env, true);
+        const pid = post.split('_')[0];
+        const page = (acct.pages || []).find((p) => p.id === pid);
+        if (!page) return json({ ok: false, reason: 'الصفحة مش في حساباته', page_ids: (acct.pages || []).map((p) => p.id) });
+        const u = FB_API + '/' + encodeURIComponent(post) +
+          '?fields=id,created_time,reactions.summary(total_count).limit(0),comments.summary(true).limit(0),shares,insights.metric(post_clicks)&access_token=' + encodeURIComponent(page.access_token);
+        const r = await fetch(u);
+        const j = await r.json().catch(() => ({}));
+        const parsed = await fbPostCounts(env, page, post);
+        return json({ ok: r.ok, status: r.status, page: page.name, raw: j, parsed });
+      }
+
       // ===== لوحة القيادة: أرقام حقيقية من قاعدة البيانات ومن Graph، وبلا نسب مخترعة =====
       if (path === '/api/dashboard' && method === 'GET') {
         await ensureTrack(env);
