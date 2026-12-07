@@ -1020,7 +1020,7 @@ document.addEventListener('click',function(ev){
   api('/api/items/'+id+'/publish',{method:'POST',body:{destinationId:Number(sel.value)}})
    .then(function(r){var m=r.external?('اتنشر على فيسبوك: '+r.url):(r.note||'اتسجّل النشر جوه المنصة');
      if(st2)st2.textContent=m;toast('تم: '+m)})
-   .catch(function(e){b.disabled=false;if(st2)st2.textContent='مرفوض: '+e.message;toast('مرفوض: '+e.message,1)});return}
+   .catch(function(e){b.disabled=false;if(st2)st2.textContent=e.message;toast(e.message,1)});return}
  if(act==='studio-new'){api('/api/studio/projects',{method:'POST',body:{name:'مشروع '+new Date().toLocaleDateString('ar-EG')}})
   .then(function(r){toast('اتعمل مشروع جديد');studioView(r.id)})
   .catch(function(e){toast('تعذّر إنشاء المشروع: '+e.message,1)});return}
