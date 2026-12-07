@@ -11,6 +11,7 @@ import * as li from '../lib/listening.js';
 import * as se from '../lib/sentiment.js';
 import * as pr from '../lib/production.js';
 import * as ti from '../lib/timing.js';
+import * as ri from '../lib/rights.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -282,6 +283,9 @@ export function createServer({ db }) {
     // One story, multi content
     ['POST', /^\/api\/items\/(\d+)\/repurpose$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: pr.repurposeItem(db, c.user.id, Number(c.params[0]), { kinds: c.body.kinds || null, brand: c.body.brand || null }) })],
     ['GET', /^\/api\/items\/(\d+)\/package$/, {}, (c) => ({ status: 200, body: pr.packageFor(db, Number(c.params[0])) })],
+    ['GET', /^\/api\/items\/(\d+)\/assets$/, {}, (c) => ({ status: 200, body: { assets: ri.assetsFor(db, Number(c.params[0])), gate: ri.publishGate(db, Number(c.params[0])) } })],
+    ['POST', /^\/api\/items\/(\d+)\/assets$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: ri.addAsset(db, c.user.id, Number(c.params[0]), c.body) })],
+    ['GET', /^\/api\/rights\/expiring$/, {}, (c) => ({ status: 200, body: { days: Number(c.url.searchParams.get('days') || 30), assets: ri.expiringSoon(db, Number(c.url.searchParams.get('days') || 30)) } })],
 
 
     // Best time predictor (real comment engagement by hour)

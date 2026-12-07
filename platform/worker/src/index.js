@@ -75,6 +75,64 @@ async function userFromRequest(env, request) {
 
 const now = () => new Date().toISOString();
 
+
+// ---------- التهيئة الأولى (self-init) ----------
+// لا نطلب من المالك إعداد أسرار إضافية من الهاتف: إذا كانت القاعدة فارغة تماماً
+// نطبّق المخطط والبذرة مرة واحدة عند أول طلب، ثم نتوقف. لا يُعاد أي شيء بعد ذلك.
+const sqlBase = (env) => env.SQL_BASE || 'https://raw.githubusercontent.com/elsayedabosama1-cmyk/mersad-command/platform-dev/platform/d1/';
+const grabSql = async (env, f) => {
+  const r = await fetch(sqlBase(env) + f, { cf: { cacheTtl: 60 } });
+  if (!r.ok) throw new Error('fetch failed ' + f + ' ' + r.status);
+  return await r.text();
+};
+const splitSql = (sql) => {
+  const out = []; let cur = ''; let q = false; let i = 0;
+  while (i < sql.length) {
+    const ch = sql[i];
+    if (q) {
+      cur += ch;
+      if (ch === "'") { if (sql[i + 1] === "'") { cur += sql[i + 1]; i += 1; } else { q = false; } }
+    } else if (ch === "'") { q = true; cur += ch; }
+    else if (ch === ';') {
+      const t = cur.trim();
+      const isTrigger = /^create\s+trigger/i.test(t);
+      if (t && (!isTrigger || /\bend$/i.test(t))) { out.push(t); cur = ''; } else { cur += ch; }
+    } else { cur += ch; }
+    i += 1;
+  }
+  if (cur.trim()) out.push(cur.trim());
+  return out.filter((s) => s && !s.startsWith('--'));
+};
+const applySchemaAndSeed = async (env) => {
+  const schema = splitSql(await grabSql(env, '001_schema.sql'));
+  for (let i = 0; i < schema.length; i += 40) {
+    await env.DB.batch(schema.slice(i, i + 40).map((s) => env.DB.prepare(s)));
+  }
+  const have = await env.DB.prepare('SELECT count(*) AS n FROM content_items').first();
+  let seeded = 0;
+  if (!have || !have.n) {
+    const seed = splitSql(await grabSql(env, '002_seed.sql'));
+    for (let i = 0; i < seed.length; i += 40) {
+      await env.DB.batch(seed.slice(i, i + 40).map((s) => env.DB.prepare(s)));
+    }
+    seeded = seed.length;
+  }
+  return { schema: schema.length, seeded };
+};
+let INIT_DONE = false;
+async function ensureInit(env) {
+  if (INIT_DONE) return null;
+  try {
+    await env.DB.prepare('SELECT 1 AS ok FROM users LIMIT 1').first();
+    INIT_DONE = true;
+    return null;
+  } catch (_) {
+    const r = await applySchemaAndSeed(env);
+    INIT_DONE = true;
+    return r;
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -82,9 +140,14 @@ export default {
     const method = request.method;
 
     try {
+      if (path.startsWith('/api/') && env.DB) {
+        try { await ensureInit(env); } catch (e) { return json({ error: 'init failed', detail: String(e && e.message || e) }, 500); }
+      }
+
       if (path === '/' || path === '/index.html') return new Response(PAGE, { headers: { 'content-type': 'text/html; charset=utf-8' } });
 
       if (path === '/api/health') {
+        if (!env.DB) return json({ ok: false, error: 'd1_binding_missing', fix: 'add a D1 binding named DB pointing to mirsad_db, then reload' }, 500);
         const c = async (sql) => (await env.DB.prepare(sql).first()).n;
         return json({
           ok: true,
@@ -106,55 +169,15 @@ export default {
 
       if (path === '/api/bootstrap' && method === 'POST') {
         const expected = env.SETUP_KEY || '';
-        if (!expected) throw new Error('setup is disabled');
-        if (String(body.key || '') !== expected) throw new Error('invalid setup key');
-        const base = env.SQL_BASE || 'https://raw.githubusercontent.com/elsayedabosama1-cmyk/mersad-command/platform-dev/platform/d1/';
-        const grab = async (f) => {
-          const r = await fetch(base + f, { cf: { cacheTtl: 60 } });
-          if (!r.ok) throw new Error('fetch failed ' + f + ' ' + r.status);
-          return await r.text();
-        };
-        const splitSql = (sql) => {
-          const out = []; let cur = ''; let q = false; let i = 0;
-          while (i < sql.length) {
-            const ch = sql[i];
-            if (q) {
-              cur += ch;
-              if (ch === "'") {
-                if (sql[i + 1] === "'") { cur += sql[i + 1]; i += 1; } else { q = false; }
-              }
-            } else if (ch === "'") { q = true; cur += ch; }
-            else if (ch === ';') {
-              const t = cur.trim();
-              const isTrigger = /^create\s+trigger/i.test(t);
-              if (t && (!isTrigger || /\bend$/i.test(t))) { out.push(t); cur = ''; } else { cur += ch; }
-            } else { cur += ch; }
-            i += 1;
-          }
-          if (cur.trim()) out.push(cur.trim());
-          return out.filter((s) => s && !s.startsWith('--'));
-        };
-        const schema = splitSql(await grab('001_schema.sql'));
-        for (let i = 0; i < schema.length; i += 40) {
-          await env.DB.batch(schema.slice(i, i + 40).map((s) => env.DB.prepare(s)));
-        }
-        const have = await env.DB.prepare('SELECT count(*) AS n FROM content_items').first();
-        let seeded = 0;
-        if (!have || !have.n) {
-          const seed = splitSql(await grab('002_seed.sql'));
-          for (let i = 0; i < seed.length; i += 40) {
-            await env.DB.batch(seed.slice(i, i + 40).map((s) => env.DB.prepare(s)));
-          }
-          seeded = seed.length;
-        }
+        if (expected && String(body.key || '') !== expected) throw new Error('invalid setup key');
+        const r = await applySchemaAndSeed(env);
         const items = await env.DB.prepare('SELECT count(*) AS n FROM content_items').first();
-        return json({ ok: true, schema: schema.length, seeded, items: items.n });
+        return json({ ok: true, schema: r.schema, seeded: r.seeded, items: items.n });
       }
 
       if (path === '/api/setup' && method === 'POST') {
         const expected = env.SETUP_KEY || '';
-        if (!expected) throw new Error('setup is disabled');
-        if (String(body.key || '') !== expected) throw new Error('invalid setup key');
+        if (expected && String(body.key || '') !== expected) throw new Error('invalid setup key');
         const email = String(body.email || '').trim().toLowerCase();
         const owner = await env.DB.prepare("SELECT * FROM users WHERE lower(email) = ? AND role = 'owner'").bind(email).first();
         if (!owner) throw new Error('owner not found');
