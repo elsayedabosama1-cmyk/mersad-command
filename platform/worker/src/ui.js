@@ -186,6 +186,24 @@ font:inherit;font-size:11px;color:var(--tx);cursor:pointer;min-height:40px}
 .days button.z{opacity:.45}
 
 .back{background:transparent;border:0;color:var(--gold);font:inherit;font-size:13.5px;padding:6px 0;cursor:pointer}
+.pgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(148px,1fr));gap:8px;margin-top:10px}
+.pcard{display:flex;flex-direction:column;align-items:center;gap:6px;background:var(--card2);border:1px solid var(--ln);
+border-radius:12px;padding:11px 9px;font:inherit;color:var(--tx);text-align:center;min-width:0;cursor:default}
+button.pcard{cursor:pointer}
+button.pcard:active{border-color:var(--gold)}
+.pcard .av{width:52px;height:52px;flex:0 0 52px;font-size:20px}
+.pcard .pn{font-size:12.5px;font-weight:600;line-height:1.35;max-width:100%;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
+.pcard .pm{display:flex;gap:4px;flex-wrap:wrap;justify-content:center}
+.feed{display:flex;flex-direction:column;gap:7px;margin-top:8px}
+.feed .fi{border:1px solid var(--ln);border-radius:11px;padding:9px 10px;background:var(--card2);min-width:0}
+.feed .ft{font-size:13px;font-weight:600;line-height:1.4}
+.feed .fm{font-size:11px;color:var(--mut);margin-top:3px;display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.banner{background:linear-gradient(90deg,rgba(217,169,58,.18),rgba(20,48,95,.35));border:1px solid #3a4f7a;border-radius:14px;
+padding:14px;margin:0 0 10px;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.banner b{display:block;font-size:15px}
+.banner .sub{font-size:12px}
+.footbar{display:flex;flex-wrap:wrap;gap:4px 12px;justify-content:center;font-size:11px;color:var(--mut);
+padding:10px 6px 4px;border-top:1px solid var(--ln);margin-top:6px}
 .chiprow{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 12px}
 .chiprow .chip{font-size:11.5px;padding:3px 8px;border-radius:8px}
 .tgs{display:flex;gap:6px;margin:10px 0 6px}
@@ -998,6 +1016,75 @@ function kpiCards(dd){
  h+='<div class="kpifoot">المصدر: /api/dashboard من D1 ولقطات القياس · آخر توليد: '+(dd.generated_at?fmt(dd.generated_at):'غير متاح')+'</div>';
  return h;
 }
+function relTime(iso){
+ if(!iso)return 'غير متاح';
+ var t=new Date(iso).getTime();if(isNaN(t))return 'غير متاح';
+ var m=Math.round((Date.now()-t)/60000);
+ if(m<1)return 'دلوقتي';
+ if(m<60)return 'منذ '+ar(m)+' دقيقة';
+ var h=Math.round(m/60);if(h<24)return 'منذ '+ar(h)+' ساعة';
+ var d=Math.round(h/24);if(d===1)return 'امبارح';if(d<30)return 'منذ '+ar(d)+' يوم';
+ return fmt(iso);
+}
+function quickActions(){
+ return '<div class="card"><h3>إجراءات سريعة</h3><div class="btns">'+
+  '<button class="act" data-act="tab" data-id="content">نشر خبر جديد</button>'+
+  '<button class="ghost" data-act="tab" data-id="studio">إنشاء فيديو بالذكاء الاصطناعي</button>'+
+  '<button class="ghost" data-act="tab" data-id="numbers">عرض التحليلات</button>'+
+  '<button class="ghost" data-act="tab" data-id="studio">فتح استوديو المونتاج</button>'+
+  '<button class="ghost" data-act="tab" data-id="assets">إدارة المصادر</button></div></div>';
+}
+function pagesGrid(dd,pics,acc){
+ var pg=(dd&&dd.pages)||[];
+ if(!pg.length)return '<div class="card"><h3>حساباتنا على فيسبوك</h3><div class="sub" style="color:var(--bad);margin-top:6px">مفيش صفحات راجعة من Graph دلوقتي'+(dd&&dd.pages_reason?' · '+esc(dd.pages_reason):'')+'.</div></div>';
+ var byPage={};(acc&&acc.accounts||[]).forEach(function(a){if(a.page_id)byPage[String(a.page_id)]=a.key});
+ var s='<div class="card"><h3>حساباتنا على فيسبوك</h3><div class="sub">الاسم والصورة من Graph مباشرة. علامة «موثّقة» تظهر بس لو Graph رجّع verified.</div><div class="pgrid">';
+ pg.forEach(function(p){
+  var k=byPage[String(p.id)];
+  var open=k?'<button class="pcard" data-act="open-account" data-id="'+esc(k)+'">':'<div class="pcard">';
+  s+=open+avHtml(p.name,p.picture)+'<span class="pn">'+esc(p.name)+'</span>'+
+     '<span class="pm"><span class="chip '+(p.can_post?'ok':'warn')+'">'+(p.can_post?'النشر متاح':'النشر غير متاح')+'</span>'+
+     (p.verified?'<span class="chip g">موثّقة</span>':'')+'</span>'+(k?'</button>':'</div>');
+ });
+ return s+'</div></div>';
+}
+function waitingCard(dd){
+ var w=(dd&&dd.waiting)||[];
+ var s='<div class="card"><h3>أحدث الأخبار في انتظار المراجعة</h3><div class="sub">آخر المواد اللي دخلت المرصد ولسه محتاجة قرار نشر.</div>';
+ if(!w.length)return s+'<div class="empty">مفيش مواد في الانتظار.</div></div>';
+ s+='<div class="feed">';
+ w.forEach(function(x){
+  s+='<div class="fi"><div class="ft">'+esc(x.title)+'</div><div class="fm">'+
+   '<span class="chip">'+esc(x.source_name||'مصدر غير معروف')+'</span>'+
+   '<span>'+relTime(x.published_at)+'</span>'+
+   (x.source_url?'<a href="'+esc(x.source_url)+'" target="_blank" rel="noopener" style="color:var(--gold)">فتح المصدر</a>':'')+
+   '</div></div>';
+ });
+ return s+'</div></div>';
+}
+function activityCard(dd){
+ var a=(dd&&dd.activity)||[];
+ var s='<div class="card"><h3>أحدث الأنشطة</h3><div class="sub">من سجل تشغيل الفحص الدوري في العامل، مش نشاط مزوّر.</div>';
+ if(!a.length)return s+'<div class="empty">مفيش تشغيلات مسجّلة.</div></div>';
+ s+='<div class="feed">';
+ a.forEach(function(x){
+  var ok=Number(x.ok)>0;
+  s+='<div class="fi"><div class="ft">'+(ok?'فحص دوري خلص':'فحص دوري فشل')+' · '+esc(x.reason||'')+'</div><div class="fm">'+
+   '<span class="chip '+(ok?'ok':'bad')+'">'+(ok?'نجح':'فشل')+'</span>'+
+   '<span>'+ar(x.checked||0)+' فحص · '+ar(x.failed||0)+' فشل</span>'+
+   '<span>'+relTime(x.started_at)+'</span></div></div>';
+ });
+ return s+'</div></div>';
+}
+function studioBanner(){
+ return '<div class="banner"><div style="flex:1;min-width:180px"><b>استوديو المونتاج</b><span class="sub">اقطع، رتّب، اكتب على الفيديو، وصدّر MP4 من المتصفح. المشاريع بتتحفظ في D1.</span></div>'+
+  '<button class="act" data-act="tab" data-id="studio">افتح الاستوديو</button></div>';
+}
+function footBar(dd,h){
+ return '<div class="footbar"><span>مرصد · منصة إعلامية ذكية متكاملة</span>'+
+  '<span>آخر تحديث للبيانات: '+(dd&&dd.generated_at?fmt(dd.generated_at):'غير متاح')+'</span>'+
+  '<span>حالة النظام: '+(h&&h.ok?'يعمل':'متوقف')+'</span></div>';
+}
 function chartBody(dd){
  var c=(dd&&dd.chart)||{},days=c.days||7;
  var f=(c.followers||[]).map(function(x){return {day:String(x.day),v:Number(x.followers)||0}});
@@ -1057,26 +1144,13 @@ function dash(){
     '</span></span><span style="color:var(--gold)">‹</span></button>';
   });
   s+='<div class="sub" style="margin-top:6px">آخر لقطة قياس: '+(d.checked_at?fmt(d.checked_at):'غير متاح')+'</div></div>';
-  var fbp=((fb&&fb.pages)||[]).filter(function(x){return x.page_id});
-  s+='<div class="card"><h3>حالة الربط بفيسبوك</h3><div class="sub">قراءة مباشرة من /me/accounts في كل فتح، مش قائمة ثابتة.</div>';
-  if(!fb||!fb.configured)s+='<div class="sub" style="color:var(--bad);margin-top:6px">'+esc((fb&&fb.reason)||'مفيش رمز على الخادم')+'</div>';
-  fbp.forEach(function(p){
-   s+='<div class="it"><div style="font-weight:600;display:flex;align-items:center;gap:8px">'+avHtml(p.graph_name||p.name,(pics[String(p.page_id||'')]||{}).picture)+'<span>'+esc(p.name)+' <span class="chip '+(p.connected?'ok':'bad')+'">'+(p.connected?'مربوط':'غير مربوط')+'</span></span></div>'+
-    '<div class="m" style="margin-top:4px"><span class="chip">ID '+esc(p.page_id)+'</span>'+
-    (p.graph_name?'<span class="chip">اسم فيسبوك: '+esc(p.graph_name)+'</span>':'')+
-    '<span class="chip '+(p.connected?'ok':'warn')+'">'+(p.connected?'CREATE_CONTENT موجود':'CREATE_CONTENT غير موجود')+'</span></div>'+
-    (p.reason?'<div class="sub" style="margin-top:4px">السبب: '+esc(p.reason)+'</div>':'')+'</div>';
-  });
-  if(!fbp.length)s+='<div class="empty">مفيش صفحات ليها معرّف في D1.</div>';
-  s+='<div class="sub" style="margin-top:6px">آخر فحص: '+((fb&&fb.checked_at)?fmt(fb.checked_at):'غير متاح')+'</div></div>';
 
-  s+='<div class="card"><h3>أدوات سريعة</h3><div class="btns">'+
-   '<button class="act" data-act="tab" data-id="studio">فتح استوديو المونتاج</button>'+
-   '<button class="ghost" data-act="tab" data-id="week/plan">خطة محتوى أسبوعية</button>'+
-   '<button class="ghost" data-act="tab" data-id="week/report">تقرير أداء أسبوعي</button>'+
-   '<button class="ghost" data-act="tab" data-id="agenda">إدارة النشر</button>'+
-   '<button class="ghost" data-act="tab" data-id="assets">الأصول والقياسات</button></div>'+
-   '<div class="sub" style="margin-top:8px">الخطة والتقرير محسوبين من نفس البيانات: اللي اتنشر آخر ٧ أيام، والمجدول، والمنشور جوه المنصة. أي رقم مالوش مصدر مكتوب «غير متاح» وسببه.</div></div>';
+  s+=quickActions();
+  s+=pagesGrid(dd,pics,d);
+  s+=waitingCard(dd);
+  s+=activityCard(dd);
+  s+=studioBanner();
+  s+=footBar(dd,h);
 
   s+='<div class="card"><h3>مساعد الذكاء الاصطناعي</h3><div class="sub">المفتاح على الخادم فقط. مفيش أي مفتاح في المتصفح.</div>'+
    '<label>الطلب</label><textarea id="aiq" style="min-height:90px" placeholder="اكتب المطلوب..."></textarea>'+
