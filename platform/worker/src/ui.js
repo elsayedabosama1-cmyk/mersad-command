@@ -37,11 +37,24 @@ border-radius:12px;padding:11px 12px;margin:0 0 8px;color:var(--tx);font:inherit
 .row:active{border-color:var(--gold)}
 .row .t{font-size:14px;font-weight:600;display:block;margin-bottom:3px}
 .row .m{font-size:12px;color:var(--mut);display:flex;flex-wrap:wrap;gap:6px;align-items:center}
-.chip{display:inline-block;border-radius:99px;padding:1px 8px;font-size:11px;border:1px solid var(--ln);color:var(--mut)}
-.chip.g{color:var(--gold);border-color:var(--gold)}
-.chip.ok{color:var(--ok);border-color:#2f6b52}
-.chip.bad{color:var(--bad);border-color:#7a3b3b}
-.chip.warn{color:var(--warn);border-color:#6b5a2f}
+/* الشيب لافتة نص، مش زرار: مفيش إطار ولا شكل حبة الدوا اللي بيستدعي دوسة */
+.chip{display:inline-block;border-radius:6px;padding:0 6px;font-size:11px;border:0;background:rgba(154,168,198,.14);color:var(--mut);cursor:default}
+.chip.g{color:var(--gold);background:rgba(217,169,58,.16)}
+.chip.ok{color:var(--ok);background:rgba(76,195,138,.15)}
+.chip.bad{color:var(--bad);background:rgba(255,138,138,.16)}
+.chip.warn{color:var(--warn);background:rgba(232,194,106,.16)}
+/* زرار رقمي حقيقي: ده الوحيد اللي شكله زرار لأنه بيفتح حاجة فعلاً */
+.chipbtn{display:inline-flex;align-items:center;gap:5px;border-radius:99px;padding:6px 11px;font:inherit;font-size:12px;
+border:1px solid var(--ln);background:var(--card2);color:var(--tx);cursor:pointer;min-height:34px}
+.chipbtn:active{border-color:var(--gold)}
+.chipbtn::after{content:'\203A';color:var(--gold);font-weight:700;font-size:15px;line-height:1}
+.chipbtn.warn{border-color:#6b5a2f;color:var(--warn)}
+.chipbtn.ok{border-color:#2f6b52;color:var(--ok)}
+.chipbtn[aria-expanded="true"]{border-color:var(--gold);background:#1b2b4c}
+.chipbtn[aria-expanded="true"]::after{content:'\00D7'}
+.wkh{color:var(--gold);font-size:12.5px;font-weight:700;margin:12px 0 6px}
+#wkpanel:not(:empty){border-top:1px solid var(--ln);margin-top:10px}
+#wkpanel .row{margin:0 0 6px}
 button.act{background:var(--gold);color:#0b1426;border:1px solid var(--gold);border-radius:10px;padding:11px 14px;font:700 14px inherit;cursor:pointer;min-height:44px}
 button.ghost{background:transparent;color:var(--tx);border:1px solid var(--ln);border-radius:10px;padding:10px 13px;font:inherit;font-size:13.5px;cursor:pointer;min-height:44px}
 button.act:disabled,button.ghost:disabled{opacity:.45;cursor:not-allowed}
@@ -60,7 +73,7 @@ details.card[open]>summary{margin-bottom:9px;border-bottom:1px solid var(--ln);p
 .spark{width:100%;height:56px;display:block;margin:8px 0 2px}
 .it:first-of-type{margin-top:10px}
 .stat{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin:0 0 10px}
-.stat div{background:var(--card);border:1px solid var(--ln);border-radius:12px;padding:10px 12px}
+.stat div{background:#0f1e39;border:0;border-radius:12px;padding:10px 12px;cursor:default}
 .stat b{display:block;font-size:21px;color:var(--gold)}
 .stat span{font-size:11.5px;color:var(--mut)}
 .sec{color:var(--gold);font-size:13px;font-weight:700;margin:16px 0 8px}
@@ -90,9 +103,11 @@ border-radius:12px;padding:11px 14px;font-size:13.5px;opacity:0;transform:transl
 .scene span{flex:1}
 .status{font-size:12.5px;color:var(--warn);min-height:20px;margin-top:6px}
 .days{display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin:6px 0}
-.days div{background:var(--card2);border:1px solid var(--ln);border-radius:8px;padding:5px 2px;text-align:center;font-size:11px}
+.days button{background:var(--card2);border:1px solid var(--ln);border-radius:8px;padding:5px 2px;text-align:center;
+font:inherit;font-size:11px;color:var(--tx);cursor:pointer;min-height:40px}
+.days button:active{border-color:var(--gold)}
 .days b{display:block;color:var(--gold);font-size:14px}
-.days .z{opacity:.45}
+.days button.z{opacity:.45}
 
 .back{background:transparent;border:0;color:var(--gold);font:inherit;font-size:13.5px;padding:6px 0;cursor:pointer}
 </style></head><body>
@@ -1142,18 +1157,21 @@ function weekView(part){
   var days=d.days||[],pages=d.pages||[],queue=d.queue||[],waiting=d.waiting||[];
   var total=pages.reduce(function(s2,p){return s2+p.total},0);
   var idle=pages.filter(function(p){return p.total===0}).length;
+  ST.week={days:days,pages:pages,queue:queue,waiting:waiting,posts:d.posts||[]};
   var s='<div class="card"><h3>خطة المحتوى والتقرير الأسبوعي</h3>'+
    '<div class="sub">محسوبين من D1: آخر ٧ أيام ('+esc(days[0])+' إلى '+esc(days[days.length-1])+'). مفيش رقم متقدّر.</div>'+
-   '<div class="m" style="margin-top:8px"><span class="chip">إجمالي المنشور: '+ar(total)+'</span>'+
-   '<span class="chip '+(idle?'warn':'ok')+'">صفحات بدون نشر: '+ar(idle)+'</span>'+
-   '<span class="chip">مجدول: '+ar(queue.length)+'</span>'+
-   '<span class="chip '+(waiting.length?'warn':'')+'">ينتظر موافقة: '+ar(waiting.length)+'</span></div></div>';
+   '<div class="m" style="margin-top:8px">'+
+   '<button class="chipbtn" data-act="wk-posts" aria-expanded="false">إجمالي المنشور: '+ar(total)+'</button>'+
+   '<button class="chipbtn '+(idle?'warn':'ok')+'" data-act="wk-idle" aria-expanded="false">صفحات بدون نشر: '+ar(idle)+'</button>'+
+   '<button class="chipbtn" data-act="wk-queue" aria-expanded="false">مجدول: '+ar(queue.length)+'</button>'+
+   '<button class="chipbtn '+(waiting.length?'warn':'')+'" data-act="wk-wait" aria-expanded="false">ينتظر موافقة: '+ar(waiting.length)+'</button>'+
+   '</div><div id="wkpanel"></div></div>';
   if(part!=='report'){
    s+='<div class="sec">خطة الأسبوع — اللي اتنشر فعلاً يوم بيوم</div>';
    pages.forEach(function(p){
     s+='<div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'+
      '<div style="font-weight:600">'+esc(p.name)+'</div><span class="chip">'+ar(p.total)+' منشور / ٧ أيام</span></div>'+
-     '<div class="days">'+days.map(function(dd,i2){return '<div class="'+(p.series[i2]?'':'z')+'"><b>'+ar(p.series[i2])+'</b>'+esc(dd.slice(5))+'</div>'}).join('')+'</div>'+
+     '<div class="days">'+days.map(function(dd,i2){return '<button class="'+(p.series[i2]?'':'z')+'" data-act="wk-day" data-id="'+esc(p.name)+'" data-v="'+esc(dd)+'"><b>'+ar(p.series[i2])+'</b>'+esc(dd.slice(5))+'</button>'}).join('')+'</div>'+
      '<div class="sub">متوسط يومي: '+arAvg(p.avg)+' · أيام بدون نشر: '+ar(p.empty_days)+' · منشور جوه المنصة: '+ar(p.published_in_platform)+'</div></div>';
    });
    s+='<div class="card"><h3>المجدول القادم</h3>';
@@ -1182,6 +1200,61 @@ function weekView(part){
  }).catch(function(e){fail('تقرير الأسبوع',e)});
 }
 
+/* لوحة أرقام الأسبوع: كل رقم بيفتح تفصيله. مفيش رقم بيدّعي إنه زرار وخلاص. */
+function wkKind(k){return {post:'منشور',video:'فيديو',reel:'ريل',story:'ستوري'}[k]||k}
+function wkItemRow(x){
+ return '<button class="row" data-act="open-editor" data-id="'+esc(x.id)+'"><span class="t">'+esc(String(x.title||('عنصر #'+x.id)).slice(0,110))+'</span>'+
+  '<span class="m"><span class="chip g">'+esc(x.page||'بدون صفحة')+'</span><span>'+esc(String(x.day||'').slice(5))+'</span>'+
+  (x.kind?'<span class="chip">'+esc(wkKind(x.kind))+'</span>':'')+'</span></button>';
+}
+function wkPanelOpen(act,id,v){
+ var box=q('#wkpanel');if(!box)return;
+ var W=ST.week||{days:[],pages:[],queue:[],waiting:[],posts:[]};
+ var key=act+'|'+(id||'')+'|'+(v||'');
+ var all=document.querySelectorAll('.chipbtn[data-act^="wk-"]');
+ for(var i=0;i<all.length;i++)all[i].setAttribute('aria-expanded','false');
+ if(box.getAttribute('data-k')===key){box.innerHTML='';box.removeAttribute('data-k');return}
+ box.setAttribute('data-k',key);
+ var btn=null;try{btn=document.querySelector('[data-act="'+act+'"]'+(id?'[data-id="'+id+'"]':'')+'[data-v="'+(v||'')+'"]')}catch(e){btn=null}
+ if(btn)btn.setAttribute('aria-expanded','true');
+ var h='';
+ if(act==='wk-posts'){
+  var ps=W.posts||[];
+  h='<div class="wkh">منشورات آخر ٧ أيام ('+ar(ps.length)+') — كل صف بيفتح العنصر</div>';
+  h+=ps.length?ps.map(wkItemRow).join(''):'<div class="empty">مفيش منشورات مسجّلة في الأسبوع ده.</div>';
+ }else if(act==='wk-idle'){
+  var idle=W.pages.filter(function(p){return p.total===0});
+  h='<div class="wkh">صفحات مفيش عليها منشور في آخر ٧ أيام ('+ar(idle.length)+')</div>';
+  h+=idle.length?idle.map(function(p){return '<div class="it"><div style="font-weight:600">'+esc(p.name)+'</div>'+
+   '<div class="m" style="margin-top:4px"><span class="chip bad">'+ar(p.empty_days)+' يوم بدون نشر من ٧</span>'+
+   '<span class="chip">آخر منشور: '+(p.last_post_at?fmt(p.last_post_at):'غير متاح')+'</span></div></div>'}).join(''):
+   '<div class="empty">كل الصفحات نشرت في الأسبوع ده.</div>';
+ }else if(act==='wk-queue'){
+  var qq=W.queue||[];
+  h='<div class="wkh">المجدول ('+ar(qq.length)+')</div>';
+  if(qq.length){
+   h+=qq.map(function(x){return '<div class="it"><div style="font-weight:600">'+esc(String(x.title||('#'+x.id)).slice(0,100))+'</div>'+
+    '<div class="m" style="margin-top:4px"><span class="chip">'+esc(x.destination||'بدون وجهة')+'</span><span class="chip">'+fmt(x.run_at)+'</span>'+
+    '<span class="chip '+(x.status==='queued'?'ok':'warn')+'">'+esc(x.status)+'</span></div></div>'}).join('');
+  }else{
+   h+='<div class="empty">مفيش حاجة مجدولة دلوقتي. الجدولة من تبويب «النشر»: تختار العنصر والوجهة والوقت وتضغط «جدولة».</div>'+
+    '<div class="btns"><button class="ghost" data-act="tab" data-id="agenda">افتح تبويب النشر</button></div>';
+  }
+ }else if(act==='wk-wait'){
+  var wt=W.waiting||[];
+  h='<div class="wkh">ينتظر موافقة ('+ar(wt.length)+') — افتح العنصر عشان تعتمد أو ترفض</div>';
+  h+=wt.length?wt.map(function(x){return '<button class="row" data-act="open-editor" data-id="'+esc(x.id)+'">'+
+   '<span class="t">'+esc(String(x.title||('عنصر #'+x.id)).slice(0,110))+'</span>'+
+   '<span class="m"><span class="chip warn">'+esc(stateAr(x.status))+'</span><span>'+fmt(x.updated_at)+'</span></span></button>'}).join(''):
+   '<div class="empty">مفيش عناصر مستنية موافقة.</div>';
+ }else if(act==='wk-day'){
+  var rows=(W.posts||[]).filter(function(x){return x.page===id&&x.day===v});
+  h='<div class="wkh">'+esc(id)+' · '+esc(String(v||'').slice(5))+' — '+ar(rows.length)+' منشور</div>';
+  h+=rows.length?rows.map(wkItemRow).join(''):'<div class="empty">مفيش منشور للصفحة دي في اليوم ده.</div>';
+ }
+ box.innerHTML=h;
+ if(act==='wk-day'){try{box.scrollIntoView({block:'start'})}catch(e){}}
+}
 
 function taskDetail(id){
  setTab('tasks');loading();
@@ -1387,6 +1460,7 @@ document.addEventListener('click',function(ev){
  if(act==='open-radar'){location.hash='#/radar/'+id;return}
  if(act==='open-claims'){location.hash='#/claims/'+id;return}
  if(act==='open-editor'){location.hash='#/content/'+id;return}
+ if(act==='wk-posts'||act==='wk-idle'||act==='wk-queue'||act==='wk-wait'||act==='wk-day'){wkPanelOpen(act,id,v);return}
  if(act==='open-task'){location.hash='#/tasks/'+id;return}
  if(act==='search'){ST.q=(q('#q').value||'').trim();ST.offset=0;content();return}
  if(act==='more'){ST.offset+=20;content();return}

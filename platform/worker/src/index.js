@@ -1969,6 +1969,8 @@ export default {
           'SELECT q.id, q.run_at, q.status, q.reason, d.name AS destination, (SELECT title FROM content_items c WHERE c.id = q.item_id) AS title FROM publish_queue q LEFT JOIN destinations d ON d.id = q.destination_id ORDER BY q.run_at LIMIT 50');
         const waiting = await safeAll(env,
           "SELECT id, title, status, updated_at FROM content_items WHERE status = 'pending_approval' ORDER BY updated_at DESC LIMIT 20");
+        const postRows = await safeAll(env,
+          'SELECT c.id, c.title, c.kind, c.source_name AS page, ' + CAIRO_DAY + ' AS day FROM content_items c WHERE c.kind IN (\'post\',\'video\',\'reel\') AND ' + CAIRO_DAY + " >= date('now', '+2 hours', '-6 days') ORDER BY c.id DESC LIMIT 300");
         const byPage = {};
         rows.forEach((r) => { if (!byPage[r.page]) byPage[r.page] = {}; byPage[r.page][r.day] = (byPage[r.page][r.day] || 0) + r.n; });
         const pubByPage = {};
@@ -1987,7 +1989,7 @@ export default {
             last_post_at: a.last_post_at, checked_at: a.checked_at, health: a.health, note: a.note,
           };
         });
-        return json({ generated_at: now(), days, pages, queue, waiting });
+        return json({ generated_at: now(), days, pages, queue, waiting, posts: postRows });
       }
 
       // ===== استوديو المونتاج: مشاريع في D1 =====
