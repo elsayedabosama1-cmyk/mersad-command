@@ -186,6 +186,10 @@ font:inherit;font-size:11px;color:var(--tx);cursor:pointer;min-height:40px}
 .days button.z{opacity:.45}
 
 .back{background:transparent;border:0;color:var(--gold);font:inherit;font-size:13.5px;padding:6px 0;cursor:pointer}
+/* تجاوزات الشاشات الصغيرة في آخر الورقة عشان تكسب أي قاعدة أساسية فوقها */
+@media (max-width:900px){main{padding:12px 10px 80px}}
+@media (max-width:420px){.kpis{grid-template-columns:1fr}.stat{grid-template-columns:1fr}}
+@media (max-width:430px){.brand em{display:none}header{padding:7px 10px;gap:8px}.topr{gap:6px}}
 </style></head><body>
 <div class="shell">
 <aside id="side"><nav id="nav"></nav>
