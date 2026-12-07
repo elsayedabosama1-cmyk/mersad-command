@@ -311,9 +311,10 @@ function taskAr(s){return {open:'مفتوحة',sent:'مرسلة',answered:'تم 
 function reasonAr(r){
  if(!r)return 'غير متاح';
  var i=String(r).indexOf(':'),k=(i<0?String(r):String(r).slice(0,i)).trim(),v=i<0?'':String(r).slice(i+1);
- var M={source_name_used:'اعتماد على اسم المصدر بدل الرابط',number_in_text:'رقم في النص يحتاج تحققاً',
+ var M={source_named:'اعتماد على اسم المصدر بدل الرابط',source_name_used:'اعتماد على اسم المصدر بدل الرابط',number_in_text:'رقم في النص يحتاج تحققاً',
   missing_source:'لا يوجد رابط مصدر',no_source:'لا يوجد مصدر مسجل',low_trust_source:'مصدر منخفض الثقة'};
  if(M[k])return M[k]+(v?': '+ar(v):'');
+ if(/^[a-z0-9_]+$/i.test(k))return 'سبب تقني غير مترجم'+(v?': '+v:'');
  return String(r);
 }
 function taskKind(k){return {question:'سؤال',missing_info:'معلومة ناقصة',comment_request:'طلب تعليق',assignment:'تكليف'}[k]||k}
