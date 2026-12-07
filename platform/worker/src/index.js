@@ -2,6 +2,8 @@
 // نفس قواعد المنصة: موافقة على نفس الإصدار قبل النشر، محتوى مجمّد لا يُنشر،
 // سجل تدقيق، وإصدارات محتوى غير قابلة للتعديل (مفروضة في مخطط قاعدة البيانات).
 
+import { PAGE } from './ui.js';
+
 const enc = new TextEncoder();
 // حد Cloudflare Workers لتكرارات PBKDF2 هو 100000، وأي قيمة أعلى ترفض الطلب كله.
 const ITER = 100000;
@@ -121,6 +123,40 @@ async function userFromRequest(env, request) {
 
 const now = () => new Date().toISOString();
 
+// ===== جداول الوحدات =====
+// D1 لا يدعم CREATE TRIGGER، والقواعد الحقيقية في الشيفرة. هذه الجداول تُنشأ عند أول
+// طلب في كل نسخة من العامل، فلا تحتاج خطوة نشر يدوية.
+let MODULES_READY = false;
+async function ensureModules(env) {
+  if (MODULES_READY) return;
+  const t = [
+    `CREATE TABLE IF NOT EXISTS intake (
+       id INTEGER PRIMARY KEY, item_id INTEGER, url TEXT NOT NULL, platform TEXT NOT NULL, state TEXT NOT NULL,
+       title TEXT, caption TEXT, publisher TEXT, published_at TEXT, thumbnail_url TEXT, media_path TEXT,
+       media_bytes INTEGER, duration_seconds REAL, fetched_at TEXT, detail TEXT)`,
+    `CREATE TABLE IF NOT EXISTS claims (
+       id INTEGER PRIMARY KEY, item_id INTEGER, text TEXT NOT NULL, subject TEXT, predicate TEXT, object TEXT,
+       status TEXT NOT NULL DEFAULT 'unverified', origin TEXT NOT NULL DEFAULT 'manual', confidence REAL,
+       extracted_at TEXT, reviewed_by INTEGER, reviewed_at TEXT)`,
+    `CREATE TABLE IF NOT EXISTS claim_evidence (
+       id INTEGER PRIMARY KEY, claim_id INTEGER NOT NULL, source_url TEXT NOT NULL, excerpt TEXT,
+       stance TEXT NOT NULL, origin TEXT NOT NULL DEFAULT 'manual', added_at TEXT)`,
+    `CREATE TABLE IF NOT EXISTS claim_reviews (
+       id INTEGER PRIMARY KEY AUTOINCREMENT, claim_id INTEGER NOT NULL, reviewer INTEGER,
+       decision TEXT NOT NULL, note TEXT, at TEXT NOT NULL DEFAULT (datetime('now')))`,
+    `CREATE TABLE IF NOT EXISTS rights (
+       id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT NOT NULL, media_sha256 TEXT UNIQUE, item_id INTEGER,
+       holder TEXT, basis TEXT, status TEXT NOT NULL DEFAULT 'pending', evidence_url TEXT, note TEXT,
+       updated_at TEXT, updated_by INTEGER)`,
+    `CREATE TABLE IF NOT EXISTS tasks (
+       id INTEGER PRIMARY KEY, item_id INTEGER, kind TEXT, body TEXT NOT NULL, reason TEXT, assignee INTEGER,
+       due_on TEXT, status TEXT NOT NULL DEFAULT 'open', response TEXT, created_at TEXT, closed_at TEXT)`,
+  ];
+  await env.DB.batch(t.map((x) => env.DB.prepare(x)));
+  MODULES_READY = true;
+}
+
+
 
 // ---------- التهيئة الأولى (self-init) ----------
 // لا نطلب من المالك إعداد أسرار إضافية من الهاتف: إذا كانت القاعدة فارغة تماماً
@@ -215,7 +251,7 @@ export default {
 
     try {
       if (path.startsWith('/api/') && env.DB) {
-        try { await ensureInit(env); } catch (e) { return json({ error: 'init failed', detail: String(e && e.message || e) }, 500); }
+        try { await ensureInit(env); await ensureModules(env); } catch (e) { return json({ error: 'init failed', detail: String(e && e.message || e) }, 500); }
       }
 
       if (path === '/' || path === '/index.html') return new Response(PAGE, { headers: { 'content-type': 'text/html; charset=utf-8' } });
@@ -431,16 +467,91 @@ export default {
         });
       }
 
+      // مزامنة وحدات الرصد والادعاءات والمهام والحقوق من قاعدة المنصة المحلية.
+      if (path === '/api/sync/modules' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureModules(env);
+        const stmts = [];
+        const s0 = (v) => (v == null ? null : String(v));
+        for (const x of body.intake || []) {
+          stmts.push({
+            sql: `INSERT INTO intake (id,item_id,url,platform,state,title,caption,publisher,published_at,thumbnail_url,media_path,media_bytes,duration_seconds,fetched_at,detail)
+                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                  ON CONFLICT(id) DO UPDATE SET item_id=excluded.item_id,url=excluded.url,platform=excluded.platform,state=excluded.state,
+                    title=excluded.title,caption=excluded.caption,publisher=excluded.publisher,published_at=excluded.published_at,
+                    media_path=excluded.media_path,media_bytes=excluded.media_bytes,duration_seconds=excluded.duration_seconds,detail=excluded.detail`,
+            args: [Number(x.id), x.item_id == null ? null : Number(x.item_id), String(x.url), String(x.platform), String(x.state), s0(x.title), s0(x.caption), s0(x.publisher), s0(x.published_at), s0(x.thumbnail_url), s0(x.media_path), x.media_bytes == null ? null : Number(x.media_bytes), x.duration_seconds == null ? null : Number(x.duration_seconds), s0(x.fetched_at), s0(x.detail)],
+          });
+        }
+        for (const x of body.claims || []) {
+          stmts.push({
+            sql: `INSERT INTO claims (id,item_id,text,subject,predicate,object,status,origin,confidence,extracted_at,reviewed_at)
+                  VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                  ON CONFLICT(id) DO UPDATE SET text=excluded.text,status=excluded.status,confidence=excluded.confidence,
+                    reviewed_at=excluded.reviewed_at,item_id=excluded.item_id`,
+            args: [Number(x.id), x.item_id == null ? null : Number(x.item_id), String(x.text), s0(x.subject), s0(x.predicate), s0(x.object), String(x.status || 'unverified'), String(x.origin || 'manual'), x.confidence == null ? null : Number(x.confidence), s0(x.extracted_at), s0(x.reviewed_at)],
+          });
+        }
+        for (const x of body.evidence || []) {
+          stmts.push({
+            sql: `INSERT INTO claim_evidence (id,claim_id,source_url,excerpt,stance,origin,added_at) VALUES (?,?,?,?,?,?,?)
+                  ON CONFLICT(id) DO UPDATE SET source_url=excluded.source_url,excerpt=excluded.excerpt,stance=excluded.stance`,
+            args: [Number(x.id), Number(x.claim_id), String(x.source_url), s0(x.excerpt), String(x.stance || 'neutral'), String(x.origin || 'manual'), s0(x.added_at)],
+          });
+        }
+        for (const x of body.reviews || []) {
+          stmts.push({
+            sql: `INSERT INTO claim_reviews (id,claim_id,reviewer,decision,note,at) VALUES (?,?,?,?,?,?)
+                  ON CONFLICT(id) DO UPDATE SET decision=excluded.decision,note=excluded.note,at=excluded.at`,
+            args: [Number(x.id), Number(x.claim_id), x.reviewer == null ? null : Number(x.reviewer), String(x.decision), s0(x.note), s0(x.at)],
+          });
+        }
+        for (const x of body.tasks || []) {
+          stmts.push({
+            sql: `INSERT INTO tasks (id,item_id,kind,body,reason,assignee,due_on,status,response,created_at,closed_at)
+                  VALUES (?,?,?,?,?,?,?,?,?,?,?)
+                  ON CONFLICT(id) DO UPDATE SET status=excluded.status,body=excluded.body,reason=excluded.reason,due_on=excluded.due_on,closed_at=excluded.closed_at`,
+            args: [Number(x.id), x.item_id == null ? null : Number(x.item_id), s0(x.kind), String(x.body), s0(x.reason), x.assignee == null ? null : Number(x.assignee), s0(x.due_on), String(x.status || 'open'), s0(x.response), s0(x.created_at), s0(x.closed_at)],
+          });
+        }
+        for (const x of body.rights || []) {
+          stmts.push({
+            sql: `INSERT INTO rights (ref,media_sha256,item_id,holder,basis,status,note,updated_at)
+                  SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM rights WHERE ref = ?)`,
+            args: [String(x.ref), s0(x.media_sha256), x.item_id == null ? null : Number(x.item_id), s0(x.holder), s0(x.basis), String(x.status || 'pending'), s0(x.note), s0(x.updated_at || now()), String(x.ref)],
+          });
+        }
+        for (let i = 0; i < stmts.length; i += 40) {
+          await env.DB.batch(stmts.slice(i, i + 40).map((x) => env.DB.prepare(x.sql).bind(...x.args)));
+        }
+        await audit(env, me.email, 'modules.sync', 'platform', null, `intake ${(body.intake || []).length} claims ${(body.claims || []).length}`);
+        const t = async (sql) => (await env.DB.prepare(sql).first()).n;
+        return json({
+          ok: true,
+          statements: stmts.length,
+          totals: {
+            intake: await t('SELECT count(*) AS n FROM intake'),
+            claims: await t('SELECT count(*) AS n FROM claims'),
+            evidence: await t('SELECT count(*) AS n FROM claim_evidence'),
+            tasks: await t('SELECT count(*) AS n FROM tasks'),
+            rights: await t('SELECT count(*) AS n FROM rights'),
+          },
+        });
+      }
+
       if (path === '/api/items' && method === 'GET') {
-        const q = (url.searchParams.get('q') || '').trim();
+        const qq = (url.searchParams.get('q') || '').trim();
         const limit = Math.min(Number(url.searchParams.get('limit') || 100) || 100, 500);
-        const cols = 'id, kind, title, status, current_version, source_name, source_url, observed_at';
-        const stmt = q
-          ? env.DB.prepare(`SELECT ${cols} FROM content_items WHERE title LIKE ? OR body LIKE ? OR source_name LIKE ? ORDER BY id DESC LIMIT ?`)
-              .bind(`%${q}%`, `%${q}%`, `%${q}%`, limit)
-          : env.DB.prepare(`SELECT ${cols} FROM content_items ORDER BY id DESC LIMIT ?`).bind(limit);
-        const { results } = await stmt.all();
-        return json({ items: results, query: q || null, limit });
+        const offset = Math.max(Number(url.searchParams.get('offset') || 0) || 0, 0);
+        const cols = 'id, kind, title, status, current_version, source_name, source_url, observed_at, updated_at';
+        const where = qq ? 'WHERE title LIKE ? OR body LIKE ? OR source_name LIKE ?' : '';
+        const args = qq ? [`%${qq}%`, `%${qq}%`, `%${qq}%`] : [];
+        const { results } = await env.DB.prepare(`SELECT ${cols} FROM content_items ${where} ORDER BY id DESC LIMIT ? OFFSET ?`)
+          .bind(...args, limit, offset)
+          .all();
+        const total = (await env.DB.prepare(`SELECT count(*) AS n FROM content_items ${where}`).bind(...args).first()).n;
+        const drafts = (await env.DB.prepare("SELECT count(*) AS n FROM content_items WHERE status = 'draft'").first()).n;
+        return json({ items: results, query: qq || null, limit, offset, total, drafts });
       }
 
       if (path === '/api/items' && method === 'POST') {
@@ -459,6 +570,248 @@ export default {
       }
 
       let m;
+      // ===== الرصد =====
+      if (path === '/api/radar' && method === 'GET') {
+        const counts = await env.DB.prepare(
+          'SELECT (SELECT count(*) FROM intake) AS intake, (SELECT count(*) FROM claims) AS claims'
+        ).first();
+        const { results } = await env.DB.prepare(
+          `SELECT i.id, i.item_id, i.platform, i.state, i.publisher, i.title, i.published_at, i.url,
+                  (SELECT count(*) FROM claims c WHERE c.item_id = i.item_id) AS claims,
+                  (SELECT count(*) FROM claim_evidence e JOIN claims c2 ON c2.id = e.claim_id WHERE c2.item_id = i.item_id) AS evidence
+             FROM intake i ORDER BY i.id DESC LIMIT 100`
+        ).all();
+        return json({ counts, items: results });
+      }
+
+      if ((m = path.match(/^\/api\/radar\/(\d+)$/)) && method === 'GET') {
+        const id = Number(m[1]);
+        const intake = await env.DB.prepare('SELECT * FROM intake WHERE id = ?').bind(id).first();
+        if (!intake) return json({ error: 'المادة غير موجودة' }, 404);
+        let detail = {};
+        try { detail = intake.detail ? JSON.parse(intake.detail) : {}; } catch (_) { detail = { transcript_ar: String(intake.detail || '') }; }
+        const { results: claims } = await env.DB.prepare('SELECT * FROM claims WHERE item_id = ? ORDER BY id').bind(intake.item_id).all();
+        for (const c of claims) {
+          c.evidence = (await env.DB.prepare('SELECT id, source_url, excerpt, stance, added_at FROM claim_evidence WHERE claim_id = ? ORDER BY id').bind(c.id).all()).results;
+        }
+        return json({ intake, detail, claims });
+      }
+
+      // ===== فحص الادعاءات =====
+      if (path === '/api/claims' && method === 'GET') {
+        const { results } = await env.DB.prepare(
+          `SELECT c.item_id, count(*) AS n,
+                  sum(CASE WHEN c.status IN ('verified','supported') THEN 1 ELSE 0 END) AS ok,
+                  sum(CASE WHEN c.status = 'disputed' THEN 1 ELSE 0 END) AS dis,
+                  sum(CASE WHEN c.status = 'refuted' THEN 1 ELSE 0 END) AS bad,
+                  sum(CASE WHEN c.status = 'unverified' THEN 1 ELSE 0 END) AS unk,
+                  (SELECT title FROM content_items ci WHERE ci.id = c.item_id) AS title
+             FROM claims c GROUP BY c.item_id ORDER BY n DESC`
+        ).all();
+        return json({ items: results });
+      }
+
+      if ((m = path.match(/^\/api\/claims\/(\d+)$/)) && method === 'GET') {
+        const itemId = Number(m[1]);
+        const item = await env.DB.prepare('SELECT id, title, status FROM content_items WHERE id = ?').bind(itemId).first();
+        const { results: claims } = await env.DB.prepare('SELECT * FROM claims WHERE item_id = ? ORDER BY id').bind(itemId).all();
+        for (const c of claims) {
+          c.evidence = (await env.DB.prepare('SELECT id, source_url, excerpt, stance, added_at FROM claim_evidence WHERE claim_id = ? ORDER BY id').bind(c.id).all()).results;
+        }
+        return json({ item: item || { id: itemId, title: '#' + itemId, status: null }, claims });
+      }
+
+      if ((m = path.match(/^\/api\/claims\/(\d+)\/review$/)) && method === 'POST') {
+        if (!['owner', 'reviewer', 'editor'].includes(me.role)) return json({ error: 'role cannot review' }, 403);
+        const id = Number(m[1]);
+        const decision = String(body.decision || '');
+        const map = { verify: 'verified', dispute: 'disputed', refute: 'refuted', reopen: 'unverified' };
+        if (!map[decision]) return json({ error: 'قرار مراجعة غير معروف' }, 400);
+        const c = await env.DB.prepare('SELECT id FROM claims WHERE id = ?').bind(id).first();
+        if (!c) return json({ error: 'الادعاء غير موجود' }, 404);
+        await env.DB.batch([
+          env.DB.prepare('INSERT INTO claim_reviews (claim_id, reviewer, decision, note) VALUES (?,?,?,?)').bind(id, me.id, decision, body.note ? String(body.note) : null),
+          env.DB.prepare('UPDATE claims SET status = ?, reviewed_by = ?, reviewed_at = ? WHERE id = ?').bind(map[decision], me.id, now(), id),
+        ]);
+        await audit(env, me.email, 'claim.review', 'claims', id, decision);
+        return json({ ok: true, id, status: map[decision] });
+      }
+
+      // ===== المحرر =====
+      if ((m = path.match(/^\/api\/items\/(\d+)$/)) && method === 'GET') {
+        const id = Number(m[1]);
+        const item = await env.DB.prepare('SELECT * FROM content_items WHERE id = ?').bind(id).first();
+        if (!item) return json({ error: 'العنصر غير موجود' }, 404);
+        const { results: versions } = await env.DB.prepare(
+          'SELECT version, title, created_at FROM content_versions WHERE item_id = ? ORDER BY version DESC LIMIT 8'
+        ).bind(id).all();
+        const ap = await env.DB.prepare("SELECT 1 AS ok FROM approvals WHERE item_id = ? AND version = ? AND decision = 'approved'")
+          .bind(id, item.current_version)
+          .first();
+        return json({ item: { ...item, approved: !!ap }, versions });
+      }
+
+      if ((m = path.match(/^\/api\/items\/(\d+)\/save$/)) && method === 'POST') {
+        if (!['owner', 'editor', 'reviewer'].includes(me.role)) return json({ error: 'role cannot edit' }, 403);
+        const id = Number(m[1]);
+        const item = await env.DB.prepare('SELECT * FROM content_items WHERE id = ?').bind(id).first();
+        if (!item) return json({ error: 'العنصر غير موجود' }, 404);
+        if (item.status === 'frozen') return json({ error: 'العنصر مجمّد ولا يمكن تعديله' }, 409);
+        const title = String(body.title || '').trim();
+        const text = String(body.body || '');
+        if (!title) return json({ error: 'العنوان مطلوب' }, 400);
+        const next = Number(item.current_version) + 1;
+        const hash = await sha256hex(title + '\u0000' + text);
+        await env.DB.batch([
+          env.DB.prepare('INSERT INTO content_versions (item_id, version, title, body, hash, created_by) VALUES (?,?,?,?,?,?)').bind(id, next, title, text, hash, me.id),
+          env.DB.prepare('UPDATE content_items SET title = ?, body = ?, current_version = ?, status = ?, updated_at = ? WHERE id = ?').bind(title, text, next, 'draft', now(), id),
+        ]);
+        await audit(env, me.email, 'content.save', 'content_items', id, 'v' + next);
+        return json({ ok: true, version: next, status: 'draft' });
+      }
+
+      if ((m = path.match(/^\/api\/items\/(\d+)\/submit$/)) && method === 'POST') {
+        const id = Number(m[1]);
+        const item = await env.DB.prepare('SELECT * FROM content_items WHERE id = ?').bind(id).first();
+        if (!item) return json({ error: 'العنصر غير موجود' }, 404);
+        if (!String(item.body || '').trim()) return json({ error: 'لا يمكن الإرسال للموافقة قبل كتابة النص' }, 400);
+        await env.DB.prepare("UPDATE content_items SET status = 'pending_approval', updated_at = ? WHERE id = ?").bind(now(), id).run();
+        await audit(env, me.email, 'content.submit', 'content_items', id);
+        return json({ ok: true, status: 'pending_approval' });
+      }
+
+      if ((m = path.match(/^\/api\/items\/(\d+)\/draft$/)) && method === 'POST') {
+        const id = Number(m[1]);
+        const src = await env.DB.prepare('SELECT * FROM content_items WHERE id = ?').bind(id).first();
+        if (!src) return json({ error: 'العنصر غير موجود' }, 404);
+        const title = String(body.title || src.title || '').trim();
+        const text = String(body.body || src.body || '');
+        if (!title) return json({ error: 'العنوان مطلوب لإنشاء المسودة' }, 400);
+        const r = await env.DB.prepare("INSERT INTO content_items (kind, title, body, status, created_by, story_ref) VALUES ('news',?,?, 'draft', ?, ?)")
+          .bind(title, text, me.id, src.story_ref || src.source_url || null)
+          .run();
+        const newId = r.meta.last_row_id;
+        await env.DB.prepare('INSERT INTO content_versions (item_id, version, title, body, hash, created_by) VALUES (?,1,?,?,?,?)')
+          .bind(newId, title, text, await sha256hex(title + '\u0000' + text), me.id)
+          .run();
+        await audit(env, me.email, 'content.draft_from', 'content_items', newId, 'from ' + id);
+        return json({ ok: true, id: newId }, 201);
+      }
+
+      // ===== الحقوق =====
+      if (path === '/api/rights' && method === 'GET') {
+        const { results } = await env.DB.prepare(
+          'SELECT r.*, (SELECT title FROM content_items c WHERE c.id = r.item_id) AS item_title FROM rights r ORDER BY r.id'
+        ).all();
+        return json({ items: results });
+      }
+
+      if (path === '/api/rights' && method === 'POST') {
+        const ref = String(body.ref || '').trim();
+        if (!ref) return json({ error: 'اسم المقطع مطلوب' }, 400);
+        const st = ['cleared', 'pending', 'denied'].includes(String(body.status)) ? String(body.status) : 'pending';
+        const r = await env.DB.prepare(
+          'INSERT INTO rights (ref, media_sha256, item_id, holder, basis, status, evidence_url, note, updated_at, updated_by) VALUES (?,?,?,?,?,?,?,?,?,?)'
+        )
+          .bind(ref, body.media_sha256 || null, body.item_id == null ? null : Number(body.item_id), body.holder || null, body.basis || null, st, body.evidence_url || null, body.note || null, now(), me.id)
+          .run();
+        await audit(env, me.email, 'rights.create', 'rights', r.meta.last_row_id, ref);
+        return json({ ok: true, id: r.meta.last_row_id, status: st }, 201);
+      }
+
+      if ((m = path.match(/^\/api\/rights\/(\d+)\/status$/)) && method === 'POST') {
+        const id = Number(m[1]);
+        const st = String(body.status || '');
+        if (!['cleared', 'pending', 'denied'].includes(st)) return json({ error: 'حالة حقوق غير معروفة' }, 400);
+        const row = await env.DB.prepare('SELECT id, ref FROM rights WHERE id = ?').bind(id).first();
+        if (!row) return json({ error: 'سطر الحقوق غير موجود' }, 404);
+        await env.DB.prepare('UPDATE rights SET status = ?, updated_at = ?, updated_by = ? WHERE id = ?').bind(st, now(), me.id, id).run();
+        await audit(env, me.email, 'rights.status', 'rights', id, st);
+        return json({ ok: true, id, status: st });
+      }
+
+      // ===== المهام =====
+      if (path === '/api/tasks' && method === 'GET') {
+        const { results } = await env.DB.prepare(
+          "SELECT t.*, (SELECT title FROM content_items c WHERE c.id = t.item_id) AS item_title FROM tasks t ORDER BY CASE t.status WHEN 'open' THEN 0 ELSE 1 END, t.id DESC LIMIT 200"
+        ).all();
+        return json({ items: results });
+      }
+
+      if ((m = path.match(/^\/api\/tasks\/(\d+)\/status$/)) && method === 'POST') {
+        const id = Number(m[1]);
+        const st = String(body.status || '');
+        if (!['open', 'sent', 'answered', 'closed'].includes(st)) return json({ error: 'حالة مهمة غير معروفة' }, 400);
+        const row = await env.DB.prepare('SELECT id FROM tasks WHERE id = ?').bind(id).first();
+        if (!row) return json({ error: 'المهمة غير موجودة' }, 404);
+        await env.DB.prepare('UPDATE tasks SET status = ?, closed_at = ? WHERE id = ?').bind(st, st === 'closed' ? now() : null, id).run();
+        await audit(env, me.email, 'task.status', 'tasks', id, st);
+        return json({ ok: true, id, status: st });
+      }
+
+      // ===== النشر =====
+      if (path === '/api/publish' && method === 'GET') {
+        const { results: queue } = await env.DB.prepare(
+          `SELECT q.id, q.item_id, q.destination_id, q.run_at, q.status, q.reason,
+                  (SELECT title FROM content_items c WHERE c.id = q.item_id) AS title,
+                  (SELECT name FROM destinations d WHERE d.id = q.destination_id) AS destination,
+                  EXISTS(SELECT 1 FROM approvals a JOIN content_items c2 ON c2.id = a.item_id
+                          WHERE a.item_id = q.item_id AND a.version = c2.current_version AND a.decision = 'approved') AS approved,
+                  NOT EXISTS(SELECT 1 FROM rights r WHERE r.item_id = q.item_id AND r.status <> 'cleared') AS rights_ok
+             FROM publish_queue q ORDER BY q.run_at LIMIT 100`
+        ).all();
+        const { results: candidates } = await env.DB.prepare(
+          "SELECT id, title, status FROM content_items WHERE status IN ('approved','pending_approval','scheduled','draft') ORDER BY updated_at DESC LIMIT 40"
+        ).all();
+        const { results: destinations } = await env.DB.prepare(
+          'SELECT id, name, approval_required, active FROM destinations WHERE active = 1 ORDER BY id'
+        ).all();
+        return json({ queue, candidates, destinations });
+      }
+
+      if (path === '/api/publish/schedule' && method === 'POST') {
+        const itemId = Number(body.item_id);
+        const destId = Number(body.destination_id);
+        const runAt = String(body.run_at || '');
+        const item = await env.DB.prepare('SELECT * FROM content_items WHERE id = ?').bind(itemId).first();
+        if (!item) return json({ error: 'العنصر غير موجود' }, 404);
+        const dest = await env.DB.prepare('SELECT * FROM destinations WHERE id = ?').bind(destId).first();
+        if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
+        if (!dest.active) return json({ error: 'الوجهة غير مفعّلة' }, 409);
+        if (!runAt || isNaN(new Date(runAt).getTime())) return json({ error: 'الموعد غير صالح' }, 400);
+        if (item.status === 'frozen') return json({ error: 'العنصر مجمّد ولا يمكن جدولته' }, 409);
+        let status = 'queued';
+        let reason = null;
+        const badRights = await env.DB.prepare("SELECT count(*) AS n FROM rights WHERE item_id = ? AND status <> 'cleared'").bind(itemId).first();
+        const ap = await env.DB.prepare("SELECT 1 AS ok FROM approvals WHERE item_id = ? AND version = ? AND decision = 'approved'")
+          .bind(itemId, item.current_version)
+          .first();
+        if (badRights && badRights.n > 0) { status = 'blocked'; reason = 'الحقوق غير مبرأة: يوجد مقطع غير مبرأ مرتبط بهذا العنصر'; }
+        else if (dest.approval_required === 1 && !ap) { status = 'blocked'; reason = 'بانتظار الموافقة على الإصدار الحالي'; }
+        else if (dest.publish_mode === 'draft_only') { status = 'blocked'; reason = 'الوجهة للمسودات فقط'; }
+        const r = await env.DB.prepare('INSERT INTO publish_queue (item_id, destination_id, run_at, status, reason) VALUES (?,?,?,?,?)')
+          .bind(itemId, destId, runAt, status, reason)
+          .run();
+        if (status === 'queued') {
+          await env.DB.prepare("UPDATE content_items SET status = 'scheduled', updated_at = ? WHERE id = ?").bind(now(), itemId).run();
+        }
+        await audit(env, me.email, 'publish.schedule', 'content_items', itemId, dest.key + ' ' + status);
+        return json({ ok: true, id: r.meta.last_row_id, status, reason }, status === 'queued' ? 201 : 200);
+      }
+
+      if (path === '/api/publish/cancel' && method === 'POST') {
+        const id = Number(body.id);
+        const row = await env.DB.prepare('SELECT * FROM publish_queue WHERE id = ?').bind(id).first();
+        if (!row) return json({ error: 'الجدولة غير موجودة' }, 404);
+        await env.DB.prepare('DELETE FROM publish_queue WHERE id = ?').bind(id).run();
+        const still = await env.DB.prepare('SELECT count(*) AS n FROM publish_queue WHERE item_id = ?').bind(row.item_id).first();
+        if (still && !still.n) {
+          await env.DB.prepare("UPDATE content_items SET status = 'approved', updated_at = ? WHERE id = ? AND status = 'scheduled'").bind(now(), row.item_id).run();
+        }
+        await audit(env, me.email, 'publish.cancel', 'content_items', row.item_id, 'queue ' + id);
+        return json({ ok: true });
+      }
+
       if ((m = path.match(/^\/api\/items\/(\d+)\/decisions$/)) && method === 'POST') {
         if (!['owner', 'reviewer'].includes(me.role)) return json({ error: `role ${me.role} cannot approve` }, 403);
         const id = Number(m[1]);
@@ -483,6 +836,8 @@ export default {
         const item = await env.DB.prepare('SELECT * FROM content_items WHERE id = ?').bind(id).first();
         if (!item) return json({ error: 'item not found' }, 404);
         if (item.status === 'frozen') return json({ error: 'item is frozen' }, 409);
+        const badRights = await env.DB.prepare("SELECT count(*) AS n FROM rights WHERE item_id = ? AND status <> 'cleared'").bind(id).first();
+        if (badRights && badRights.n > 0) return json({ error: 'الحقوق غير مبرأة: لا يمكن النشر قبل تبرئة حقوق المقطع' }, 409);
         const dest = await env.DB.prepare('SELECT * FROM destinations WHERE id = ?').bind(Number(body.destinationId)).first();
         if (!dest) return json({ error: 'destination not found' }, 404);
         if (!dest.active) return json({ error: 'destination is not active' }, 409);
@@ -544,68 +899,6 @@ export default {
     }
   },
 };
-
-const PAGE = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><title>MIRSAD PLATFORM</title>
-<style>
-:root{--gold:#d9a93a;--navy:#0a1428;--card:#12203d;--ln:#243a66;--tx:#eef1fa;--mut:#9aa8c6}
-*{box-sizing:border-box}body{margin:0;background:radial-gradient(120% 60% at 50% 0,#14305f 0,#0a1428 60%);color:var(--tx);font-family:"IBM Plex Sans Arabic","Noto Sans Arabic",system-ui,sans-serif;padding:18px 14px 40px;min-height:100vh}
-h1{font-size:20px;margin:6px 0 2px}.sub{color:var(--mut);font-size:13px;margin:0 0 16px}
-.card{background:var(--card);border:1px solid var(--ln);border-radius:14px;padding:14px;margin:0 0 12px}
-label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
-input{width:100%;padding:12px;border-radius:10px;border:1px solid var(--ln);background:#0d1b33;color:var(--tx);font:inherit}
-button{width:100%;margin-top:14px;padding:13px;border-radius:10px;border:1px solid var(--gold);background:var(--gold);color:#0b1426;font:700 15px inherit;cursor:pointer}
-.badge{display:inline-block;border:1px solid var(--gold);color:var(--gold);border-radius:99px;padding:3px 10px;font-size:12px}
-.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
-.t{background:#0f1c36;border:1px solid var(--ln);border-radius:12px;padding:10px}
-.t b{display:block;font-size:20px;color:var(--gold)}.t span{font-size:12px;color:var(--mut)}
-ul{list-style:none;margin:0;padding:0}li{padding:8px 0;border-bottom:1px solid #1b2b4c;font-size:13px}
-li small{display:block;color:var(--mut);font-size:12px;margin-top:2px}
-.err{color:#ff9a9a;font-size:13px;margin-top:10px}
-</style></head><body>
-<div class="badge">MIRSAD PLATFORM</div>
-<h1>منصة مرصد</h1>
-<p class="sub" id="sub">تسجيل الدخول بحسابك</p>
-<div class="card" id="auth">
-  <label>البريد الإلكتروني</label><input id="email" type="email" autocomplete="username" dir="ltr">
-  <label>كلمة السر</label><input id="password" type="password" autocomplete="current-password">
-  <button id="go">دخول</button>
-  <div class="err" id="err"></div>
-</div>
-<div id="out"></div>
-<script>
-const K='mersad_token';
-const $=(s)=>document.querySelector(s);
-const esc=(s)=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
-async function api(p,opt={}){const t=localStorage.getItem(K);const r=await fetch(p,{...opt,headers:{...(opt.body?{'content-type':'application/json'}:{}),...(t?{authorization:'Bearer '+t}:{}),...opt.headers}});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j}
-const setupKey=new URLSearchParams(location.search).get('k');
-if(setupKey){$('#sub').textContent='التهيئة الأولى: عيّن كلمة سر المالك';$('#go').textContent='حفظ كلمة السر';$('#go').dataset.setup='1'}
-$('#go').onclick=async()=>{try{
-  $('#err').textContent='';
-  if($('#go').dataset.setup){
-    await api('/api/setup',{method:'POST',body:JSON.stringify({key:setupKey,email:$('#email').value.trim(),password:$('#password').value})});
-    history.replaceState({},'',location.pathname);delete $('#go').dataset.setup;$('#go').textContent='دخول';$('#sub').textContent='تم تعيين كلمة السر. ادخل الآن.';
-    return;
-  }
-  const r=await api('/api/sessions',{method:'POST',body:JSON.stringify({email:$('#email').value.trim(),password:$('#password').value})});
-  localStorage.setItem(K,r.token);$('#auth').style.display='none';$('#sub').textContent='مرحبًا، '+r.user.name+' — '+(r.user.role==='owner'?'المالك':r.user.role);load();
-}catch(e){$('#err').textContent=e.message}};
-async function load(){
-  if(!localStorage.getItem(K))return;
-  try{
-    const h=await api('/api/health');const d=await api('/api/destinations');const it=await api('/api/items');
-    $('#out').innerHTML='<div class="card"><div class="grid">'+
-      '<div class="t"><b>'+h.counts.items+'</b><span>عنصر محتوى</span></div>'+
-      '<div class="t"><b>'+h.counts.destinations+'</b><span>وجهة</span></div>'+
-      '<div class="t"><b>'+h.counts.sources+'</b><span>مصدر</span></div>'+
-      '<div class="t"><b>'+h.counts.audit+'</b><span>سجل تدقيق</span></div>'+
-      '</div></div>'+
-      '<div class="card"><div class="sub">الوجهات</div><ul>'+d.destinations.map(x=>'<li>'+esc(x.name)+'<small>'+esc(x.kind)+' · '+(x.approval_required?'🔒 موافقة مطلوبة':'نشر مباشر')+'</small></li>').join('')+'</ul></div>'+
-      '<div class="card"><div class="sub">أحدث المحتوى</div><ul>'+it.items.slice(0,12).map(x=>'<li>'+esc(x.title).slice(0,120)+'<small>'+esc(x.source_name||'غير متاح')+' · '+esc(x.status)+'</small></li>').join('')+'</ul></div>';
-  }catch(e){$('#out').innerHTML='<div class="card err">'+esc(e.message)+'</div>'}
-}
-if(localStorage.getItem(K)){$('#auth').style.display='none';load()}
-</script></body></html>`;
 
 // صفحة الرابط المباشر. لا شيء يُطلب من الخارج: كل شيء من نفس النطاق.
 // بعد نجاح التبديل يُمسح الرمز من شريط العنوان حتى لا يبقى في تاريخ المتصفح.

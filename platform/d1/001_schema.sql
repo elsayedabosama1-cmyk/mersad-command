@@ -227,3 +227,84 @@ ALTER TABLE content_items ADD COLUMN story_ref TEXT;
 CREATE UNIQUE INDEX IF NOT EXISTS items_source_url ON content_items(source_url) WHERE source_url IS NOT NULL;
 CREATE INDEX IF NOT EXISTS items_status ON content_items(status);
 CREATE INDEX IF NOT EXISTS items_observed ON content_items(observed_at);
+
+-- ============ وحدات المنصة (الرصد، الادعاءات، الحقوق، المهام) ============
+CREATE TABLE IF NOT EXISTS intake (
+  id               INTEGER PRIMARY KEY,
+  item_id          INTEGER,
+  url              TEXT NOT NULL,
+  platform         TEXT NOT NULL,
+  state            TEXT NOT NULL,
+  title            TEXT,
+  caption          TEXT,
+  publisher        TEXT,
+  published_at     TEXT,
+  thumbnail_url    TEXT,
+  media_path       TEXT,
+  media_bytes      INTEGER,
+  duration_seconds REAL,
+  fetched_at       TEXT,
+  detail           TEXT
+);
+
+CREATE TABLE IF NOT EXISTS claims (
+  id           INTEGER PRIMARY KEY,
+  item_id      INTEGER,
+  text         TEXT NOT NULL,
+  subject      TEXT,
+  predicate    TEXT,
+  object       TEXT,
+  status       TEXT NOT NULL DEFAULT 'unverified',
+  origin       TEXT NOT NULL DEFAULT 'manual',
+  confidence   REAL,
+  extracted_at TEXT,
+  reviewed_by  INTEGER,
+  reviewed_at  TEXT
+);
+
+CREATE TABLE IF NOT EXISTS claim_evidence (
+  id         INTEGER PRIMARY KEY,
+  claim_id   INTEGER NOT NULL,
+  source_url TEXT NOT NULL,
+  excerpt    TEXT,
+  stance     TEXT NOT NULL,
+  origin     TEXT NOT NULL DEFAULT 'manual',
+  added_at   TEXT
+);
+
+CREATE TABLE IF NOT EXISTS claim_reviews (
+  id       INTEGER PRIMARY KEY AUTOINCREMENT,
+  claim_id INTEGER NOT NULL,
+  reviewer INTEGER,
+  decision TEXT NOT NULL,
+  note     TEXT,
+  at       TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS rights (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  ref          TEXT NOT NULL,
+  media_sha256 TEXT UNIQUE,
+  item_id      INTEGER,
+  holder       TEXT,
+  basis        TEXT,
+  status       TEXT NOT NULL DEFAULT 'pending',
+  evidence_url TEXT,
+  note         TEXT,
+  updated_at   TEXT,
+  updated_by   INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS tasks (
+  id         INTEGER PRIMARY KEY,
+  item_id    INTEGER,
+  kind       TEXT,
+  body       TEXT NOT NULL,
+  reason     TEXT,
+  assignee   INTEGER,
+  due_on     TEXT,
+  status     TEXT NOT NULL DEFAULT 'open',
+  response   TEXT,
+  created_at TEXT,
+  closed_at  TEXT
+);

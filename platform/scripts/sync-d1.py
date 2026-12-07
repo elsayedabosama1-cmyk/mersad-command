@@ -97,6 +97,43 @@ def load_local(db_path):
     return sources, destinations, items
 
 
+def load_modules(db_path):
+    """وحدات المنصة: الرصد، الادعاءات وأدلتها ومراجعاتها، المهام، وسجل الحقوق.
+
+    سجل الحقوق يُبنى من مكتبة الوسائط الحقيقية: كل مقطع بحالته الفعلية، ولا يُدّعى
+    ترخيص غير مسجل — الحالة الافتراضية «قيد المراجعة» حتى يبرئها المالك بنفسه.
+    """
+    db = sqlite3.connect(str(db_path))
+    db.row_factory = sqlite3.Row
+    intake = [dict(r) for r in db.execute(
+        'SELECT id,item_id,url,platform,state,title,caption,publisher,published_at,thumbnail_url,'
+        'media_path,media_bytes,duration_seconds,fetched_at,detail FROM manual_intake ORDER BY id')]
+    claims = [dict(r) for r in db.execute(
+        'SELECT id,item_id,text,subject,predicate,object,status,origin,confidence,extracted_at,'
+        'reviewed_at FROM claims ORDER BY id')]
+    evidence = [dict(r) for r in db.execute(
+        'SELECT id,claim_id,source_url,excerpt,stance,origin,added_at FROM claim_evidence ORDER BY id')]
+    reviews = [dict(r) for r in db.execute(
+        'SELECT id,claim_id,reviewer,decision,note,at FROM claim_reviews ORDER BY id')]
+    tasks = [dict(r) for r in db.execute(
+        'SELECT id,item_id,kind,body,reason,assignee,due_on,status,response,created_at,closed_at '
+        'FROM follow_up_tasks ORDER BY id')]
+    media = [dict(r) for r in db.execute('SELECT id,path,sha256 FROM media ORDER BY id')]
+    by_path = {r['media_path']: r.get('item_id') for r in intake if r.get('media_path')}
+    rights = [{
+        'ref': Path(m['path']).name,
+        'media_sha256': m['sha256'],
+        'item_id': by_path.get(m['path']),
+        'holder': None,
+        'basis': None,
+        'status': 'pending',
+        'note': 'لا يوجد مستند ترخيص مسجل لهذا المقطع',
+    } for m in media]
+    db.close()
+    return {'intake': intake, 'claims': claims, 'evidence': evidence,
+            'reviews': reviews, 'tasks': tasks, 'rights': rights}
+
+
 def load_snapshot(snap_dir, items, extra_known=None, min_id=0):
     """منشورات اللقطة التي لم يُرصد رابطها بعد، كعناصر draft جديدة."""
     meta_path = snap_dir / 'meta.json'
@@ -206,6 +243,8 @@ def main():
         'payload': {'items': len(payload_items), 'sources': len(sources), 'destinations': len(destinations)},
         'flags': {'replace': a.replace, 'prune': a.prune, 'prune_destinations': a.prune_destinations},
     }
+    mods = load_modules(a.db)
+    summary['modules'] = {k: len(v) for k, v in mods.items()}
     if a.dry_run:
         summary['dry_run'] = True
         if snap_items:
@@ -235,6 +274,13 @@ def main():
         first = False
 
     summary['sync'] = {'chunks': len(results), 'statements': total_statements, 'last': results[-1]['response'] if results else None}
+
+    # وحدات المنصة (الرصد والادعاءات والمهام والحقوق) في طلب واحد.
+    st, mres = http_json(a.worker + '/api/sync/modules', mods, token=token)
+    if st != 200:
+        print(json.dumps({'error': 'modules sync failed', 'status': st, 'body': mres}, ensure_ascii=False, indent=2))
+        return 5
+    summary['modules_sync'] = mres.get('totals')
     st, health = http_json(a.worker + '/api/health')
     summary['health'] = {'status': st, 'counts': health.get('counts')}
     print(json.dumps(summary, ensure_ascii=False, indent=2))
