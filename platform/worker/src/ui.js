@@ -23,7 +23,7 @@ border-inline-end:1px solid var(--ln);display:flex;flex-direction:column;padding
 .wrap{flex:1;min-width:0}
 nav{background:transparent;border:0;padding:0;position:static}
 .navgrid{display:block}
-.navsec{font-size:10.5px;color:#6f86a8;padding:11px 10px 4px;letter-spacing:.2px}
+.navsec{font-size:9.5px;color:#5a6d8c;padding:13px 10px 3px;letter-spacing:.6px;font-weight:400;text-transform:none}
 nav button{display:flex;align-items:center;gap:9px;width:100%;background:transparent;color:#c6d2e8;
 border:0;border-inline-end:3px solid transparent;border-radius:10px;padding:7px 9px;font:inherit;
 font-size:13px;line-height:1.3;text-align:start;cursor:pointer;min-height:38px;white-space:nowrap}
@@ -368,7 +368,8 @@ var NGRP=[
 function navHTML(){
  var done={};
  return '<div class="navgrid">'+NGRP.map(function(g){
-  return '<div class="navsec">'+esc(g[0])+'</div>'+g[1].map(function(t){
+  var head=(g[1].length>1)?'<div class="navsec">'+esc(g[0])+'</div>':'';
+  return head+g[1].map(function(t){
    var on=(!done[t[0]]&&ST.tab===t[0]);if(on)done[t[0]]=1;
    var ico=(t[0]==='watch')?navTile('watch').replace('class="nico"','class="nico radarico"'):navTile(t[0]);
    return '<button data-act="tab" data-id="'+t[0]+'" title="'+esc(t[1])+'" aria-label="'+esc(t[1])+'" class="'+(on?'on':'')+'">'+ico+'<span class="nlbl">'+t[1]+'</span>'+(t[2]?'<span class="soon" style="margin-inline-start:auto;font-size:9.5px;color:#8aa0bf">'+esc(t[2])+'</span>':'')+'</button>'}).join('');
