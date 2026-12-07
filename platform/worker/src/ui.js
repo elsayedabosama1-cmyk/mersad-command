@@ -945,7 +945,7 @@ function studioOpen(id){
    '<button class="ghost" data-act="studio-delproj">حذف المشروع</button></div>'+
    '<div class="status" id="sts"></div></div>'+
    '<div class="card"><h3>إخراج فيديو</h3>'+
-   '<div class="sub">الرندر بيحصل جوه المتصفح على جهازك، مش على الخادم: المشاهد والنص بيترسموا على كانفس والتسجيل بـ MediaRecorder.</div>'+
+   '<div class="sub">الرندر بيحصل جوه المتصفح على جهازك، مش على الخادم: المشاهد والنص بيترسموا على كانفس والتسجيل بـ MediaRecorder. المخرج MP4 (H.264) من غير صوت — المتصفح بيسجّل الصوت بصيغة مش مقبولة على فيسبوك.</div>'+
    '<div class="btns"><button class="act" data-act="studio-video">إخراج الفيديو</button></div>'+
    '<div class="status" id="vst"></div></div>';
   q('#sted').innerHTML=s;renderScenes();
@@ -1031,8 +1031,9 @@ function studioRender(){
  try{stream=cv.captureStream(0);vtrack=stream.getVideoTracks()[0];
   if(!vtrack||typeof vtrack.requestFrame!=='function'){stream=cv.captureStream(30);vtrack=null}
  }catch(e){stream=cv.captureStream(30);vtrack=null}
- var withAudio=false;
- if(src&&src.captureStream&&!src.muted){try{src.captureStream().getAudioTracks().forEach(function(t){stream.addTrack(t);withAudio=true})}catch(e){}}
+ // صوت من غير إعادة ترميز مش متاح: MediaRecorder في كروم بيسجّل MP4 بصوت Opus وده مش مقبول على فيسبوك،
+ // فالمخرج H.264 من غير صوت. الصوت محتاج محرك ترميز (ffmpeg) وده مش موجود على الخادم.
+ if(src){try{src.muted=true}catch(e){}}
  var rec;try{rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:4500000})}catch(e){vst.textContent='تعذّر بدء التسجيل: '+e.message;return}
  var chunks=[],t0=Date.now(),done=false;
  rec.ondataavailable=function(e){if(e.data&&e.data.size)chunks.push(e.data)};
@@ -1041,7 +1042,7 @@ function studioRender(){
   var ext=/mp4/.test(mime)?'mp4':'webm';
   var url=URL.createObjectURL(bl);
   var secs=Math.round((Date.now()-t0)/1000);
-  vst.innerHTML='خلص في '+ar(secs)+' ثانية · '+ar((bl.size/1048576).toFixed(2))+' ميجا · الصيغة: '+(ext==='mp4'?'MP4':'WebM')+(withAudio?' مع الصوت':' من غير صوت')+
+  vst.innerHTML='خلص في '+ar(secs)+' ثانية · '+ar((bl.size/1048576).toFixed(2))+' ميجا · الصيغة: '+(ext==='mp4'?'MP4':'WebM')+' من غير صوت'+
    ' · <a href="'+url+'" download="mersad-video-'+(ST.proj?ST.proj.id:'new')+'.'+ext+'">نزّل الملف</a>'+
    (ext==='mp4'?'':' — المتصفح ده ما بيسجّلش MP4، وWebM مش مقبول على فيسبوك.');
   btn.disabled=false;
@@ -1054,16 +1055,7 @@ function studioRender(){
  rec.start(500);
  if(src&&srcDur){
   src.currentTime=0;
-  var started=false;
-  try{var pp=src.play();if(pp&&pp.then)pp.then(function(){started=true}).catch(function(){tryPlayMuted()});else started=true}catch(e){tryPlayMuted()}
-  function tryPlayMuted(){
-   try{
-    src.muted=true;
-    var p2=src.play();
-    if(p2&&p2.catch)p2.catch(function(){});
-    vst.textContent='المتصفح منع تشغيل الصوت تلقائيًا، فالتسجيل شغال من غير صوت.';
-   }catch(e){}
-  }
+  try{var pp=src.play();if(pp&&pp.catch)pp.catch(function(){})}catch(e){}
  }
  t0=Date.now();
  function frame(){
