@@ -16,11 +16,11 @@ border-bottom:1px solid var(--ln);padding:9px 14px 7px;display:flex;align-items:
 .who{margin-inline-start:auto;font-size:12px;color:var(--mut)}
 .who b{color:var(--gold);font-weight:600}
 nav{position:sticky;top:48px;z-index:19;background:rgba(10,20,40,.97);border-bottom:1px solid var(--ln);padding:6px 10px 7px}
-.navrow{display:flex;gap:7px;overflow-x:auto;scrollbar-width:none;padding-bottom:5px}
+.navrow{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:4px}
 .navrow::-webkit-scrollbar{display:none}
 .navrow.b{margin-top:3px;padding-top:5px;border-top:1px solid #1b2b4c}
 nav button{flex:0 0 auto;background:var(--card2);color:var(--mut);border:1px solid var(--ln);border-radius:99px;
-padding:8px 13px;font:inherit;font-size:12.5px;white-space:nowrap;cursor:pointer;min-height:38px}
+padding:7px 11px;font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;min-height:34px}
 nav button.on{background:var(--gold);color:#0b1426;border-color:var(--gold);font-weight:700}
 main{padding:12px 12px 90px;max-width:820px;margin:0 auto}
 .card{background:var(--card);border:1px solid var(--ln);border-radius:14px;padding:13px;margin:0 0 10px}
