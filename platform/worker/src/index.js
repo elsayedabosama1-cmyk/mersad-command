@@ -2428,11 +2428,14 @@ export default {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
         const post = url.searchParams.get('post') || '';
         const acct = await fbAccounts(env, true);
+        if (!post) {
+          return json({ ok: !!acct.ok, reason: acct.reason || null, pages: (acct.pages || []).map((p) => ({ id: p.id, name: p.name, has_token: !!p.access_token, can_post: p.can_post, tasks: p.tasks })) });
+        }
         const pid = post.split('_')[0];
         const page = (acct.pages || []).find((p) => p.id === pid);
         if (!page) return json({ ok: false, reason: 'الصفحة مش في حساباته', page_ids: (acct.pages || []).map((p) => p.id) });
         const u = FB_API + '/' + encodeURIComponent(post) +
-          '?fields=id,created_time,reactions.summary(total_count).limit(0),comments.summary(true).limit(0),shares,insights.metric(post_clicks)&access_token=' + encodeURIComponent(page.access_token);
+          '?fields=id,created_time,reactions.summary(total_count).limit(0),comments.summary(true).limit(0),shares,insights.metric(post_clicks,post_video_views)&access_token=' + encodeURIComponent(page.access_token);
         const r = await fetch(u);
         const j = await r.json().catch(() => ({}));
         const parsed = await fbPostCounts(env, page, post);
