@@ -375,34 +375,32 @@ const INTEL_MODULES = [
   { n: 5, ar: 'المساعد الذكي', state: 'off', need: 'مفتاح Google AI Studio مربوط بالعامل (المفتاح موجود عندك، مش محمول على العامل).' },
   { n: 6, ar: 'مركز الإبداع', state: 'off', need: 'حساب Canva أو CapCut، أو رفع ملفات جاهزة يدويًا.' },
   { n: 7, ar: 'التواصل الاجتماعي', state: 'live', surface: '#/assets' },
-  { n: 8, ar: 'التحليلات', state: 'live', surface: '#/numbers' },
+  { n: 8, ar: 'التحليلات وتحليلات المنشورات', state: 'live', surface: '#/numbers' },
   { n: 9, ar: 'مركز الحسابات', state: 'off', need: 'صلاحية نشر (Graph API) لكل صفحة؛ القراءة شغالة، النشر لأ.' },
   { n: 10, ar: 'الأرشيف', state: 'live', surface: '#/content' },
-  { n: 11, ar: 'مركز الإجراءات', state: 'live', surface: '#/tasks' },
-  { n: 12, ar: 'تحليلات المنشورات', state: 'live', surface: '#/numbers' },
-  { n: 13, ar: 'إدارة الهوية', state: 'off', need: 'ملفات الهوية (شعار وألوان وخطوط) معتمدة منك.' },
-  { n: 14, ar: 'العلامة المائية الآلية', state: 'off', need: 'ffmpeg على سيرفر دائم؛ العامل مابيشغّلش ffmpeg.' },
-  { n: 15, ar: 'الأجندة التحريرية', state: 'off', need: 'موافقتك على جدول نشر ثابت (أيام وساعات لكل صفحة).' },
-  { n: 16, ar: 'رادار الترند', state: 'live', surface: '#/intel' },
-  { n: 17, ar: 'إدارة سير العمل', state: 'off', need: 'أدوار تانية (محرر ومراجع)؛ مفيش غير حساب المالك.' },
-  { n: 18, ar: 'مكتبة الوسائط', state: 'off', need: 'تخزين دائم للملفات (R2)؛ الملفات دلوقتي على جهاز واحد بس.' },
-  { n: 19, ar: 'إدارة المجتمع', state: 'live', surface: '#/intel' },
-  { n: 20, ar: 'مركز التقارير', state: 'off', need: 'تحديد التقارير المطلوبة ودوريتها منك.' },
-  { n: 21, ar: 'إدارة المهام', state: 'live', surface: '#/tasks' },
-  { n: 22, ar: 'مركز الموافقات', state: 'live', surface: '#/agenda' },
-  { n: 23, ar: 'جهات الاتصال', state: 'off', need: 'دفتر جهات؛ مفيش بيانات جهات محفوظة.' },
-  { n: 24, ar: 'قاعدة المعرفة', state: 'off', need: 'محتوى القاعدة منك (مصطلحات وسياسات تحريرية).' },
-  { n: 25, ar: 'مركز الأمان', state: 'off', need: 'سجل أمني للأحداث الحساسة؛ الموجود سجل تدقيق للتغييرات بس.' },
-  { n: 26, ar: 'التكاملات', state: 'off', need: 'مفاتيح كل خدمة عايز توصلها (بتتخزن في الخزنة، مش في الكود).' },
-  { n: 27, ar: 'مراقبة المنافسين', state: 'off', need: 'تحديد المنافسين ومصادرهم.' },
-  { n: 28, ar: 'إدارة SEO', state: 'off', need: 'بيانات الموقع والكلمات المفتاحية.' },
-  { n: 29, ar: 'طابور النشر', state: 'live', surface: '#/agenda' },
-  { n: 30, ar: 'مراقبة الأزمات', state: 'off', need: 'تعريف الأزمة والعتبات اللي تنبّه عليها.' },
-  { n: 31, ar: 'النسخ الاحتياطي', state: 'off', need: 'مساحة نسخ احتياطي معتمدة.' },
-  { n: 32, ar: 'صحة النظام', state: 'live', surface: '#/settings' },
-  { n: 33, ar: 'ملف القصة', state: 'off', need: 'تجميع القصص المتشابهة في قصة واحدة؛ جدول القصص موجود وفاضي.' },
-  { n: 34, ar: 'محرك العلامات المتعددة', state: 'off', need: 'تخصيص لكل علامة (مرصد، بتوقيت المحلة، By The Way).' },
-  { n: 35, ar: 'الاتفاقيات والسياسات', state: 'off', need: 'نصوص الاتفاقيات والسياسات اللي تعتمدها.' },
+  { n: 11, ar: 'المهام والإجراءات', state: 'live', surface: '#/tasks' },
+  { n: 12, ar: 'إدارة الهوية', state: 'off', need: 'ملفات الهوية (شعار وألوان وخطوط) معتمدة منك.' },
+  { n: 13, ar: 'العلامة المائية الآلية', state: 'off', need: 'ffmpeg على سيرفر دائم؛ العامل مابيشغّلش ffmpeg.' },
+  { n: 14, ar: 'الأجندة التحريرية', state: 'off', need: 'موافقتك على جدول نشر ثابت (أيام وساعات لكل صفحة).' },
+  { n: 15, ar: 'رادار الترند', state: 'live', surface: '#/intel' },
+  { n: 16, ar: 'إدارة سير العمل', state: 'off', need: 'أدوار تانية (محرر ومراجع)؛ مفيش غير حساب المالك.' },
+  { n: 17, ar: 'مكتبة الوسائط', state: 'off', need: 'تخزين دائم للملفات (R2)؛ الملفات دلوقتي على جهاز واحد بس.' },
+  { n: 18, ar: 'إدارة المجتمع', state: 'live', surface: '#/intel' },
+  { n: 19, ar: 'مركز التقارير', state: 'off', need: 'تحديد التقارير المطلوبة ودوريتها منك.' },
+  { n: 20, ar: 'مركز الموافقات', state: 'live', surface: '#/agenda' },
+  { n: 21, ar: 'جهات الاتصال', state: 'off', need: 'دفتر جهات؛ مفيش بيانات جهات محفوظة.' },
+  { n: 22, ar: 'قاعدة المعرفة', state: 'off', need: 'محتوى القاعدة منك (مصطلحات وسياسات تحريرية).' },
+  { n: 23, ar: 'مركز الأمان', state: 'off', need: 'سجل أمني للأحداث الحساسة؛ الموجود سجل تدقيق للتغييرات بس.' },
+  { n: 24, ar: 'التكاملات', state: 'off', need: 'مفاتيح كل خدمة عايز توصلها (بتتخزن في الخزنة، مش في الكود).' },
+  { n: 25, ar: 'مراقبة المنافسين', state: 'off', need: 'تحديد المنافسين ومصادرهم.' },
+  { n: 26, ar: 'إدارة SEO', state: 'off', need: 'بيانات الموقع والكلمات المفتاحية.' },
+  { n: 27, ar: 'طابور النشر', state: 'live', surface: '#/agenda' },
+  { n: 28, ar: 'مراقبة الأزمات', state: 'off', need: 'تعريف الأزمة والعتبات اللي تنبّه عليها.' },
+  { n: 29, ar: 'النسخ الاحتياطي', state: 'off', need: 'مساحة نسخ احتياطي معتمدة.' },
+  { n: 30, ar: 'صحة النظام', state: 'live', surface: '#/settings' },
+  { n: 31, ar: 'ملف القصة', state: 'off', need: 'تجميع القصص المتشابهة في قصة واحدة بدل الخيوط الحالية.' },
+  { n: 32, ar: 'محرك العلامات المتعددة', state: 'off', need: 'تخصيص لكل علامة (مرصد، بتوقيت المحلة، By The Way).' },
+  { n: 33, ar: 'الاتفاقيات والسياسات', state: 'off', need: 'نصوص الاتفاقيات والسياسات اللي تعتمدها.' },
 ];
 
 
@@ -1164,14 +1162,6 @@ export default {
       const ctype = (request.headers.get('content-type') || '').toLowerCase();
       if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(method) && (ctype === '' || ctype.indexOf('application/json') >= 0)) {
         body = await request.json().catch(() => ({}));
-      }
-
-      if (path === '/api/bootstrap' && method === 'POST') {
-        const expected = env.SETUP_KEY || '';
-        if (expected && String(body.key || '') !== expected) throw new Error('invalid setup key');
-        const r = await applySchemaAndSeed(env);
-        const items = await env.DB.prepare('SELECT count(*) AS n FROM content_items').first();
-        return json({ ok: true, schema: r.schema, seeded: r.seeded, items: items.n });
       }
 
       if (path === '/api/setup' && method === 'POST') {

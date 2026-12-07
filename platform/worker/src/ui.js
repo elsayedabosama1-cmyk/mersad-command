@@ -1595,14 +1595,12 @@ function route(){
  if(t==='forecast')return forecastView();
  if(t==='news')return newsView();
  if(t==='intel')return intel();
- if(t==='ai')return intel();
  if(t==='numbers')return numbers();
  if(t==='prices')return prices();
  if(t==='videos')return videos();
  if(t==='rights')return rights();
  if(t==='tasks')return p[1]?taskDetail(p[1]):tasks();
  if(t==='settings')return settings();
- if(t==='editor')return p[1]?editorItem(p[1]):content();
  dash();
 }
 window.addEventListener('hashchange',route);
