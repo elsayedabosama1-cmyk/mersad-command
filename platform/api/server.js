@@ -15,6 +15,7 @@ import * as ri from '../lib/rights.js';
 import * as cb from '../lib/collab.js';
 import * as wn from '../lib/warnings.js';
 import * as kg from '../lib/graph.js';
+import * as fo from '../lib/forensics.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -306,6 +307,9 @@ export function createServer({ db }) {
     ['POST', /^\/api\/entities\/link$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: kg.link(db, c.user.id, Number(c.body.from_id), Number(c.body.to_id), c.body.kind, { evidenceUrl: c.body.evidence_url || null, evidenceItemId: c.body.evidence_item_id ? Number(c.body.evidence_item_id) : null, note: c.body.note || null }) })],
     ['POST', /^\/api\/items\/(\d+)\/mentions$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: kg.extractMentions(db, c.user.id, Number(c.params[0])) })],
     ['GET', /^\/api\/items\/(\d+)\/mentions$/, {}, (c) => ({ status: 200, body: { mentions: kg.mentionsFor(db, Number(c.params[0])) } })],
+    ['POST', /^\/api\/forensics$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: fo.analyze(db, c.user.id, { itemId: c.body.item_id ? Number(c.body.item_id) : null, filePath: c.body.file_path }) })],
+    ['GET', /^\/api\/forensics\/(\d+)$/, {}, (c) => ({ status: 200, body: fo.report(db, Number(c.params[0])) })],
+    ['GET', /^\/api\/forensics\/(\d+)\/integrity$/, {}, (c) => ({ status: 200, body: fo.integrity(db, Number(c.params[0])) })],
 
 
     // Best time predictor (real comment engagement by hour)
