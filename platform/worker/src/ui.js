@@ -52,6 +52,12 @@ border:1px solid var(--ln);background:var(--card2);color:var(--tx);cursor:pointe
 .chipbtn.ok{border-color:#2f6b52;color:var(--ok)}
 .chipbtn[aria-expanded="true"]{border-color:var(--gold);background:#1b2b4c}
 .chipbtn[aria-expanded="true"]::after{content:'\00D7'}
+.radarico{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;margin-inline-end:6px;color:var(--gold)}
+.radarico svg{display:block}
+.radarico .sweep{transform-box:view-box;transform-origin:center;animation:radarsweep 2.8s linear infinite}
+@keyframes radarsweep{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion: reduce){.radarico .sweep{animation:none}}
+nav button.hasico{display:inline-flex;align-items:center}
 .wkh{color:var(--gold);font-size:12.5px;font-weight:700;margin:12px 0 6px}
 #wkpanel:not(:empty){border-top:1px solid var(--ln);margin-top:10px}
 #wkpanel .row{margin:0 0 6px}
@@ -117,7 +123,7 @@ font:inherit;font-size:11px;color:var(--tx);cursor:pointer;min-height:40px}
 <div class="toast" id="toast"></div>
 <script>
 var K='mersad_token';
-var TA=[['home','الرئيسية'],['studio','الاستوديو'],['week','الأسبوع'],['assets','الأصول'],['agenda','النشر'],['content','المحتوى'],['radar','الرصد'],['claims','الادعاءات'],['intel','المركز الاستخباراتي'],['numbers','الأرقام']];
+var TA=[['home','الرئيسية'],['studio','الاستوديو'],['week','الأسبوع'],['assets','الأصول'],['agenda','النشر'],['content','المحتوى'],['watch','الرصد والتتبع والتنبؤ'],['claims','الادعاءات'],['intel','المركز الاستخباراتي'],['numbers','الأرقام']];
 var TB=[['prices','الأسعار'],['videos','الفيديوهات'],['rights','الحقوق'],['tasks','المهام والسجل'],['settings','الإعدادات']];
 var A='٠١٢٣٤٥٦٧٨٩';
 function ar(n){return String(n==null?'':n).replace(/[0-9]/g,function(d){return A[+d]})}
@@ -184,7 +190,8 @@ function loginView(msg){
 }
 function navHTML(){
  function row(list,cls){return '<div class="navrow '+cls+'">'+list.map(function(t){
-   return '<button data-act="tab" data-id="'+t[0]+'" class="'+(ST.tab===t[0]?'on':'')+'">'+t[1]+'</button>'}).join('')+'</div>'}
+   var ico=t[0]==='watch'?'<span class="radarico" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".5"/><circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".35"/><g class="sweep"><path d="M12 12 L12 3.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12 12 L18.6 6.6" stroke="currentColor" stroke-width="1.1" opacity=".45"/></g><circle cx="12" cy="12" r="1.7" fill="currentColor"/></svg></span>':'';
+   return '<button data-act="tab" data-id="'+t[0]+'" class="'+(ST.tab===t[0]?'on':'')+(t[0]==='watch'?' hasico':'')+'">'+ico+t[1]+'</button>'}).join('')+'</div>'}
  return row(TA,'a')+row(TB,'b');
 }
 function boot(){
@@ -195,7 +202,8 @@ function boot(){
   if(!location.hash||location.hash==='#/')location.hash='#/home';else route();
  }).catch(function(e){loginView(e.message)});
 }
-function setTab(t){ST.tab=t;q('#nav').innerHTML=navHTML()}
+var NAV_ALIAS={radar:'watch',track:'watch',forecast:'watch',news:'watch'};
+function setTab(t){ST.tab=NAV_ALIAS[t]||t;q('#nav').innerHTML=navHTML()}
 function loading(){q('#app').innerHTML='<div class="spin"></div>'}
 function fail(what,e){q('#app').innerHTML='<div class="card err">تعذّر تحميل '+what+': '+esc(e.message)+'</div>'}
 
@@ -372,7 +380,11 @@ function radar(){
   d.items.forEach(function(x){
    s+='<button class="row" data-act="open-radar" data-id="'+x.id+'"><span class="t">'+esc((x.title||'بلا عنوان').slice(0,110))+'</span>'+
     '<span class="m"><span class="chip g">'+esc(x.platform)+'</span><span>'+esc(x.publisher||'ناشر غير متاح')+'</span>'+
-    '<span>'+fmt(x.published_at)+'</span><span class="chip">'+ar(x.claims)+' ادعاء</span><span class="chip">'+ar(x.evidence)+' دليل</span></span></button>';
+    '<span>'+fmt(x.published_at)+'</span><span class="chip">'+ar(x.claims)+' ادعاء</span><span class="chip">'+ar(x.evidence)+' دليل</span>'+
+    trackStateChip(x.track_state)+
+    '<span class="chip">اتجلب: '+(x.fetched_at?fmt(x.fetched_at):'غير متاح')+'</span>'+
+    (x.last_check?'<span class="chip">آخر فحص: '+fmt(x.last_check)+'</span>':'')+'</span></button>'+
+    (x.url?'<div class="sub" style="margin:-4px 0 10px;word-break:break-all" dir="ltr"><a href="'+esc(x.url)+'" target="_blank" rel="noreferrer">المصدر</a></div>':'');
   });
   q('#app').innerHTML=s;
  }).catch(function(e){fail('الرصد',e)});
@@ -384,6 +396,8 @@ function radarItem(id){
   var s='<button class="back" data-act="tab" data-id="radar">→ الرصد</button>';
   s+='<div class="card"><h3>'+esc((i.title||'').slice(0,140))+'</h3>'+
    '<div class="m sub">'+esc(i.publisher||'ناشر غير متاح')+' · '+fmt(i.published_at)+' · <a href="'+esc(i.url)+'" target="_blank" rel="noreferrer">المصدر</a></div>'+
+   '<div class="m" style="margin:6px 0">'+trackStateChip(i.track_state)+'<span class="chip">اتجلب: '+(i.fetched_at?fmt(i.fetched_at):'غير متاح')+'</span></div>'+
+   (i.track_reason?'<div class="sub" style="color:var(--bad)">'+esc(i.track_reason)+'</div>':'')+
    '<div class="kv"><b>المنصة</b><span>'+esc(i.platform)+'</span><b>الحالة</b><span>'+esc(i.state==='fetched'?'تم الجلب':'بيانات فقط')+'</span>'+
    '<b>عنصر المنصة</b><span>#'+ar(i.item_id||0)+'</span><b>المدة</b><span>'+(i.duration_seconds?ar(Math.round(i.duration_seconds))+' ثانية':'غير متاح')+'</span></div>';
   if(det.stats)s+='<div class="kv"><b>مشاهدات</b><span>'+ar(det.stats.plays||0)+'</span><b>تفاعلات</b><span>'+ar((det.stats.likes||0)+'+'+(det.stats.comments||0))+'</span></div>';
@@ -398,6 +412,22 @@ function radarItem(id){
   if(!d.claims.length)s+='<div class="card empty">لم تُستخرج ادعاءات من هذه المادة بعد.</div>';
   d.claims.forEach(function(c){
    s+='<div class="card"><div>'+esc(c.text)+'</div><div class="m sub" style="margin-top:6px">'+verdictChip(c.status)+' · '+ar(c.evidence.length)+' دليل</div></div>';
+  });
+  s+='<div class="sec">الخط الزمني للفحص ('+ar((d.checks||[]).length)+')</div>';
+  if(!(d.checks||[]).length)s+='<div class="card empty">مفيش فحوص محفوظة للمادة دي لسه. الفحص الدوري بيسجّل كل مرة بتلقى نفسها.</div>';
+  (d.checks||[]).forEach(function(c){
+   var vals=[];
+   if(c.reactions!=null)vals.push('تفاعلات '+ar(c.reactions));
+   if(c.comments!=null)vals.push('تعليقات '+ar(c.comments));
+   if(c.shares!=null)vals.push('مشاركات '+ar(c.shares));
+   if(c.clicks!=null)vals.push('كليكات '+ar(c.clicks));
+   if(c.engagements!=null)vals.push('تفاعل الصفحة '+ar(c.engagements));
+   if(c.views!=null)vals.push('زيارات '+ar(c.views));
+   if(c.followers!=null)vals.push('متابعين '+ar(c.followers));
+   if(c.price!=null)vals.push('سعر '+ar(c.price)+(c.price_unit?' '+esc(c.price_unit):''));
+   s+='<div class="card"><div class="m"><span class="chip">'+esc(c.scope)+'</span><span class="chip">'+fmt(c.checked_at)+'</span>'+(c.ok?'<span class="chip ok">نجح</span>':'<span class="chip bad">فشل</span>')+'</div>'+
+    '<div class="sub" style="margin-top:6px">'+(vals.length?vals.join(' · '):'مفيش أرقام في الفحص ده')+'</div>'+
+    (c.reason?'<div class="sub" style="color:var(--warn)">'+esc(c.reason)+'</div>':'')+'</div>';
   });
   if(i.item_id)s+='<div class="btns"><button class="ghost" data-act="open-claims" data-id="'+i.item_id+'">افتح فحص الادعاءات</button>'+
    '<button class="ghost" data-act="open-editor" data-id="'+i.item_id+'">افتح في المحرر</button></div>';
@@ -1299,6 +1329,253 @@ function taskDetail(id){
  }).catch(function(e){fail('المهمة',e)});
 }
 
+/* ---------- الرصد والتتبع والتنبؤ: تاب واحد، وتلات شاشات ---------- */
+function trackStateAr(s){return {new:'جديد',transcribing:'قيد التفريغ',checking:'قيد الفحص',complete:'مكتمل',failed:'فشل'}[s]||s||'جديد'}
+function trackStateChip(s){var cls=s==='complete'?'ok':s==='failed'?'bad':s==='checking'?'warn':'';return '<span class="chip '+cls+'">'+trackStateAr(s)+'</span>'}
+function miniSpark(series){
+ var vals=(series||[]).map(function(x){return Number(x.v)||0});
+ if(vals.length<2)return '<span class="sub">فحص واحد بس</span>';
+ var w=104,h=24,mx=Math.max.apply(null,vals),mn=Math.min.apply(null,vals),sp=(mx-mn)||1;
+ var pts=vals.map(function(v,i){return (i/(vals.length-1)*w).toFixed(1)+','+(h-((v-mn)/sp)*(h-6)-3).toFixed(1)}).join(' ');
+ return '<svg width="'+w+'" height="'+h+'" viewBox="0 0 '+w+' '+h+'" style="display:block" aria-hidden="true"><polyline points="'+pts+'" fill="none" stroke="#d9a93a" stroke-width="1.6"/></svg>';
+}
+function fcVerdict(v){return v==='right'?'<span class="chip ok">صح</span>':v==='wrong'?'<span class="chip bad">غلط</span>':v==='partial'?'<span class="chip warn">جزئي</span>':v==='unresolved'?'<span class="chip">مش محسوم</span>':'<span class="chip">لسه</span>'}
+
+function watchHub(){
+ setTab('watch');loading();
+ Promise.all([api('/api/radar'),api('/api/track'),api('/api/forecast'),api('/api/news')]).then(function(r){
+  var rad=r[0],tr=r[1],fc=r[2],nw=r[3];
+  var s='<div class="card"><h3>الرصد والتتبع والتنبؤ</h3><div class="sub">تلاتة في مكان واحد: اللي دخل الرصد، اللي بيتفحص دوريًا من العامل، واللي متوقع يحصل.</div></div>';
+  s+='<button class="row" data-act="tab" data-id="radar"><span class="t">الرصد</span><span class="m"><span class="chip">'+ar(rad.counts.intake)+' مادة</span><span class="chip">'+ar(rad.counts.claims)+' ادعاء</span></span></button>';
+  s+='<button class="row" data-act="tab" data-id="track"><span class="t">التتبع</span><span class="m"><span class="chip">'+(tr.last_run?('آخر فحص: '+fmt(tr.last_run.started_at)):'لسه مفيش فحص')+'</span><span class="chip">'+ar((tr.posts||[]).length)+' منشور</span><span class="chip">'+ar((tr.pages||[]).length)+' صفحة</span></span></button>';
+  s+='<button class="row" data-act="tab" data-id="forecast"><span class="t">التنبؤ</span><span class="m"><span class="chip">'+ar(fc.stats.open)+' توقع مفتوح</span><span class="chip">'+ar(fc.stats.scored)+' متصحح</span><span class="chip">'+ar(fc.ready_threads)+' خيط جاهز</span></span></button>';
+  s+='<button class="row" data-act="tab" data-id="news"><span class="t">أخبار من برّه</span><span class="m"><span class="chip">'+ar(nw.counts.items)+' مادة</span><span class="chip">'+ar(nw.counts.today)+' النهاردة</span><span class="chip '+(nw.counts.sources_bad?'bad':'ok')+'">'+ar(nw.counts.sources_ok)+' مصدر شغال</span></span></button>';
+  q('#app').innerHTML=s;
+ }).catch(function(e){fail('الرصد والتتبع والتنبؤ',e)});
+}
+
+function trackView(){
+ setTab('track');loading();
+ api('/api/track').then(function(d){
+  var lr=d.last_run;
+  var s='<div class="card"><h3>التتبع — الفحص الدوري</h3>'+
+   '<div class="sub">العامل بيفحص بنفسه كل ٣٠ دقيقة: أرقام صفحاته، أرقام منشوراته، والأسعار. كل فحص بيتحفظ، ومفيش رقم متقدّر.</div>'+
+   '<div class="m" style="margin-top:8px">'+
+   (lr?'<span class="chip '+(lr.ok?'ok':'bad')+'">'+(lr.ok?'آخر فحص نجح':'آخر فحص فيه فشل')+'</span><span class="chip">'+fmt(lr.started_at)+'</span><span class="chip">'+ar(lr.checked||0)+' فحص</span><span class="chip '+(lr.failed?'bad':'')+'">'+ar(lr.failed||0)+' فشل</span>':'<span class="chip warn">لسه مفيش فحص مسجّل</span>')+
+   '</div>'+
+   (lr&&lr.detail?'<div class="sub" style="margin-top:6px;color:var(--warn)">'+esc(lr.detail)+'</div>':'')+
+   '<div class="btns"><button class="act" data-act="track-run">افحص الآن</button></div></div>';
+
+  s+='<div class="card"><div style="font-weight:600;margin-bottom:6px">حالات مواد الرصد</div><div class="m">'+
+   '<span class="chip">جديد: '+ar(d.states.new||0)+'</span>'+
+   '<span class="chip warn">قيد التفريغ: '+ar(d.states.transcribing||0)+'</span>'+
+   '<span class="chip warn">قيد الفحص: '+ar(d.states.checking||0)+'</span>'+
+   '<span class="chip ok">مكتمل: '+ar(d.states.complete||0)+'</span>'+
+   '<span class="chip bad">فشل: '+ar(d.states.failed||0)+'</span></div>'+
+   '<div class="sub" style="margin-top:6px">التفريغ بيحصل على جهازك بره العامل، فالمادة بتفضل «قيد التفريغ» لحد ما النص يوصل.</div></div>';
+
+  s+='<div class="sec">منشوراتي — أرقام كل منشور</div>';
+  if(!d.posts.length)s+='<div class="card empty">مفيش منشور مسجّل بمعرّف فيسبوك لسه.</div>';
+  d.posts.forEach(function(p){
+   s+='<div class="card"><div style="font-weight:600">'+esc(String(p.title||('منشور '+p.ref)).slice(0,100))+'</div>'+
+    '<div class="m" style="margin:6px 0"><span class="chip g">'+esc(p.page||'صفحة غير معروفة')+'</span>'+
+    (p.ok?'':'<span class="chip bad">فشل الفحص</span>')+
+    '<span class="chip">تفاعلات: '+ar(p.reactions==null?0:p.reactions)+'</span>'+
+    '<span class="chip">تعليقات: '+ar(p.comments==null?0:p.comments)+'</span>'+
+    '<span class="chip">مشاركات: '+ar(p.shares==null?0:p.shares)+'</span>'+
+    (p.clicks==null?'':'<span class="chip">كليكات: '+ar(p.clicks)+'</span>')+
+    '<span class="chip">آخر فحص: '+fmt(p.checked_at)+'</span></div>'+
+    miniSpark(p.series)+
+    (p.reason?'<div class="sub" style="color:var(--warn);margin-top:4px">'+esc(p.reason)+'</div>':'')+
+    '<div class="btns">'+(p.url?'<a class="ghost" style="display:inline-block;text-decoration:none;padding:10px 13px;border:1px solid var(--ln);border-radius:10px" href="'+esc(p.url)+'" target="_blank" rel="noreferrer">افتح المنشور</a>':'')+
+    '<button class="ghost" data-act="track-item" data-id="'+esc(p.item_id)+'">الخط الزمني</button></div></div>';
+  });
+
+  s+='<div class="sec">صفحاتي — أرقام اليوم</div>';
+  if(!d.pages.length)s+='<div class="card empty">مفيش فحص صفحات لسه.</div>';
+  d.pages.forEach(function(p){
+   s+='<div class="card"><div style="font-weight:600">'+esc(p.page||'صفحة')+'</div>'+
+    '<div class="m" style="margin:6px 0">'+
+    (p.ok?'<span class="chip ok">القراءة شغالة</span>':'<span class="chip bad">فشل</span>')+
+    '<span class="chip">تفاعل الصفحة: '+ar(p.engagements==null?0:p.engagements)+'</span>'+
+    '<span class="chip">زيارات: '+ar(p.views==null?0:p.views)+'</span>'+
+    '<span class="chip">متابعين: '+ar(p.followers==null?0:p.followers)+'</span>'+
+    '<span class="chip">'+fmt(p.checked_at)+'</span></div>'+
+    miniSpark(p.series)+
+    (p.reason?'<div class="sub" style="color:var(--warn);margin-top:4px">'+esc(p.reason)+'</div>':'')+'</div>';
+  });
+
+  s+='<div class="sec">مواد الرصد — الحالة وآخر فحص</div>';
+  d.intake.forEach(function(x){
+   s+='<div class="card"><div style="font-weight:600">'+esc(String(x.publisher||'ناشر غير متاح'))+' · '+esc(x.platform||'')+'</div>'+
+    '<div class="m" style="margin:6px 0">'+trackStateChip(x.track_state)+
+    '<span class="chip">اتجلب: '+(x.fetched_at?fmt(x.fetched_at):'غير متاح')+'</span>'+
+    '<span class="chip">نُشر: '+(x.published_at?fmt(x.published_at):'غير متاح')+'</span></div>'+
+    (x.track_reason?'<div class="sub" style="color:var(--bad)">'+esc(x.track_reason)+'</div>':'')+
+    '<div class="btns"><button class="ghost" data-act="open-radar" data-id="'+x.id+'">افتح المادة</button>'+
+    (x.url?'<a class="ghost" style="display:inline-block;text-decoration:none;padding:10px 13px;border:1px solid var(--ln);border-radius:10px" href="'+esc(x.url)+'" target="_blank" rel="noreferrer">المصدر</a>':'')+'</div></div>';
+  });
+
+  if(d.failures&&d.failures.length){
+   s+='<div class="sec">آخر الفحوص اللي فشلت</div><div class="card">';
+   d.failures.forEach(function(f){
+    s+='<div class="sub" style="border-bottom:1px solid var(--ln);padding:6px 0"><b>'+esc(f.scope)+'</b> · '+esc(f.page||f.ref)+' · '+esc(f.reason||'')+' · '+fmt(f.checked_at)+'</div>';
+   });
+   s+='</div>';
+  }
+  if(d.prices&&d.prices.length){
+   s+='<div class="sec">آخر نقاط الأسعار المحفوظة</div><div class="card">';
+   d.prices.slice(0,12).forEach(function(p){
+    s+='<div class="kv"><b>'+esc(p.kind)+' · '+esc(p.day)+'</b><span>'+ar(p.value)+(p.unit?' '+esc(p.unit):'')+'</span></div>';
+   });
+   s+='</div>';
+  }
+  q('#app').innerHTML=s;
+ }).catch(function(e){fail('التتبع',e)});
+}
+
+function forecastView(){
+ setTab('forecast');loading();
+ api('/api/forecast').then(function(d){
+  var st=d.stats;
+  var s='<div class="card"><h3>التنبؤ — من الأخبار اللي بتتجمع</h3>'+
+   '<div class="sub">التوقع بيتكتب من خيط فيه ٣ مواد على الأقل من مصدرين مختلفين، وبيتحسم عند ميعاده بالأدلة اللي ظهرت بعده.</div>'+
+   '<div class="m" style="margin-top:8px">'+
+   (d.ai.bound?'<span class="chip ok">Workers AI مربوط</span>':'<span class="chip bad">Workers AI مش مربوط</span>')+
+   '<span class="chip">'+esc(d.ai.model)+'</span>'+
+   '<span class="chip">'+ar(d.ready_threads)+' خيط جاهز للتوقع</span></div>'+
+   '<div class="btns"><button class="act" data-act="fc-run">ولّد توقعات</button><button class="ghost" data-act="fc-score">راجع المستحقة</button></div></div>';
+
+  s+='<div class="card"><div style="font-weight:600;margin-bottom:6px">الدقة</div>';
+  if(!st.scored){
+   s+='<div class="sub">لسه مفيش أي توقع اتصحح، فمفيش نسبة دقة تُعرض.</div>';
+  }else{
+   s+='<div class="kv"><b>توقعات محسومة</b><span>'+ar(st.right+st.wrong+st.partial)+'</span>'+
+    '<b>صح</b><span>'+ar(st.right)+'</span><b>غلط</b><span>'+ar(st.wrong)+'</span>'+
+    '<b>جزئي</b><span>'+ar(st.partial)+'</span>'+
+    '<b>مش محسوم</b><span>'+ar(st.unresolved)+'</span></div>';
+   s+='<div class="sub">'+(st.hit_rate==null?'مفيش نسبة: مفيش توقع محسوم لسه.':'نسبة الصح: '+ar(String(st.hit_rate).replace('.','٫'))+'٪ من '+ar(st.right+st.wrong+st.partial)+' توقع محسوم.')+'</div>';
+  }
+  s+='</div>';
+
+  var open=d.forecasts.filter(function(f){return f.status==='open'});
+  var scored=d.forecasts.filter(function(f){return f.status!=='open'});
+  s+='<div class="sec">توقعات مفتوحة ('+ar(open.length)+')</div>';
+  if(!open.length)s+='<div class="card empty">مفيش توقعات مفتوحة دلوقتي. اضغط «ولّد توقعات» لو فيه خيوط جاهزة.</div>';
+  open.forEach(function(f){s+=forecastCard(f,false)});
+  s+='<div class="sec">توقعات اتصححت ('+ar(scored.length)+')</div>';
+  if(!scored.length)s+='<div class="card empty">لسه مفيش توقع وصل ميعاده.</div>';
+  scored.forEach(function(f){s+=forecastCard(f,true)});
+
+  if(d.threads&&d.threads.length){
+   s+='<div class="sec">الخيوط اللي بتتغذى عليها التوقعات</div>';
+   d.threads.slice(0,10).forEach(function(t){
+    s+='<details class="card"><summary>'+esc(String(t.title||'').slice(0,80))+'</summary>'+
+     '<div class="m" style="margin:6px 0"><span class="chip">'+ar(t.item_count)+' مادة</span><span class="chip">'+ar(t.source_count)+' مصدر</span>'+
+     '<span class="chip">أهمية: '+ar(t.importance)+'</span></div>'+
+     '<div class="sub" style="margin-bottom:6px">ليه مهم: '+esc(t.importance_reason||'')+'</div>';
+    (t.items||[]).forEach(function(x){
+     s+='<div class="sub" style="border-top:1px solid var(--ln);padding:5px 0"><a href="'+esc(x.source_url||'#')+'" target="_blank" rel="noreferrer">'+esc(String(x.title||'').slice(0,120))+'</a><br>'+esc(x.source_name||'')+' · '+fmt(x.published_at)+'</div>';
+    });
+    s+='</details>';
+   });
+  }
+  q('#app').innerHTML=s;
+ }).catch(function(e){fail('التنبؤ',e)});
+}
+
+function forecastCard(f,scored){
+ var ev=[];
+ try{ev=JSON.parse(f.evidence||'[]')}catch(e){ev=[]}
+ var s='<div class="card"><div style="font-weight:600">'+esc(f.scenario_ar)+'</div>'+
+  '<div class="m" style="margin:6px 0"><span class="chip '+(scored?'':'warn')+'">'+(scored?'اتحسم':'مفتوح')+'</span>'+
+  '<span class="chip">يتحسم في: '+fmt(f.horizon_at)+'</span><span class="chip">'+ar(f.horizon_days)+' يوم</span>'+
+  (scored?fcVerdict(f.verdict):'')+'</div>'+
+  '<div class="kv"><b>علامات المتابعة</b><span>'+esc(f.indicators_ar||'')+'</span>'+
+  '<b>اللي يبطله</b><span>'+esc(f.refute_ar||'')+'</span></div>'+
+  '<div class="sec" style="margin:10px 0 4px">الأدلة ('+ar(ev.length)+')</div>';
+ ev.forEach(function(x){
+  s+='<div class="sub" style="border-top:1px solid var(--ln);padding:5px 0"><a href="'+esc(x.url||'#')+'" target="_blank" rel="noreferrer">'+esc(String(x.title||'').slice(0,120))+'</a><br>'+esc(x.source||'')+' · '+fmt(x.at)+'</div>';
+ });
+ if(scored&&f.score_note)s+='<div class="sub" style="margin-top:8px;border-top:1px solid var(--ln);padding-top:6px">الحكم: '+esc(f.score_note)+' <span class="chip">مراجعة آلية</span></div>';
+ s+='</div>';
+ return s;
+}
+
+function newsView(){
+ setTab('news');loading();
+ api('/api/news').then(function(d){
+  var c=d.counts;
+  var s='<div class="card"><h3>أخبار من برّه</h3>'+
+   '<div class="sub">خلاصات RSS من قائمة مصادره، بتتسحب من العامل نفسه. كل صف فيه المصدر واللينك ووقت النشر ووقت السحب.</div>'+
+   '<div class="m" style="margin-top:8px"><span class="chip">'+ar(c.items)+' مادة محفوظة</span><span class="chip">'+ar(c.today)+' النهاردة</span>'+
+   '<span class="chip">'+ar(c.threads)+' خيط</span><span class="chip ok">'+ar(c.sources_ok)+' مصدر شغال</span>'+
+   (c.sources_bad?'<span class="chip bad">'+ar(c.sources_bad)+' مصدر بيفشل</span>':'')+'</div>'+
+   '<div class="btns"><button class="act" data-act="news-run">اسحب الأخبار الآن</button></div></div>';
+
+  s+='<div class="sec">الخيوط المهمة</div>';
+  if(!d.threads.length)s+='<div class="card empty">لسه مفيش خيوط اتجمّعت. اسحب الأخبار الأول.</div>';
+  d.threads.forEach(function(t){
+   s+='<details class="card"'+(t.importance>=6?' open':'')+'><summary>'+esc(String(t.title||'').slice(0,80))+'</summary>'+
+    '<div class="m" style="margin:6px 0"><span class="chip">'+ar(t.item_count)+' مادة</span><span class="chip">'+ar(t.source_count)+' مصدر</span>'+
+    '<span class="chip">أهمية: '+ar(t.importance)+'</span></div>'+
+    '<div class="sub" style="margin-bottom:6px">ليه مهم: '+esc(t.importance_reason||'')+'</div>';
+   (t.items||[]).forEach(function(x){
+    s+='<div class="sub" style="border-top:1px solid var(--ln);padding:6px 0"><a href="'+esc(x.source_url||'#')+'" target="_blank" rel="noreferrer">'+esc(String(x.title||'').slice(0,130))+'</a><br>'+
+     esc(x.source_name||'')+' · نُشر: '+fmt(x.published_at)+'</div>';
+   });
+   s+='</details>';
+  });
+
+  s+='<div class="sec">حالة كل مصدر</div><div class="card">';
+  d.sources.forEach(function(x){
+   s+='<div class="sub" style="border-bottom:1px solid var(--ln);padding:6px 0;display:flex;justify-content:space-between;gap:8px">'+
+    '<span>'+esc(x.name)+'</span><span>'+(x.last_error?'<span class="chip bad">'+esc(String(x.last_error).slice(0,60))+'</span>':'<span class="chip ok">'+ar(x.last_count||0)+' مادة</span>')+
+    ' <span class="chip">'+(x.last_fetch_at?fmt(x.last_fetch_at):'لسه')+'</span></span></div>';
+  });
+  s+='</div>';
+
+  s+='<div class="sec">أحدث المواد</div>';
+  d.items.forEach(function(x){
+   s+='<div class="card"><div style="font-weight:600"><a href="'+esc(x.link||'#')+'" target="_blank" rel="noreferrer">'+esc(String(x.title||'').slice(0,120))+'</a></div>'+
+    '<div class="m" style="margin-top:6px"><span class="chip g">'+esc(x.source_name||'')+'</span><span class="chip">نُشر: '+fmt(x.published_at)+'</span>'+
+    '<span class="chip">اتسحب: '+fmt(x.fetched_at)+'</span></div></div>';
+  });
+  q('#app').innerHTML=s;
+ }).catch(function(e){fail('أخبار من برّه',e)});
+}
+
+function trackItemTimeline(id){
+ loading();
+ api('/api/track/item/'+id).then(function(d){
+  var s='<button class="back" data-act="tab" data-id="track">→ التتبع</button>';
+  s+='<div class="card"><h3>'+esc(String((d.item&&d.item.title)||('عنصر #'+id)).slice(0,120))+'</h3>';
+  if(d.intake)s+='<div class="m" style="margin:6px 0">'+trackStateChip(d.intake.track_state)+'<span class="chip">اتجلب: '+(d.intake.fetched_at?fmt(d.intake.fetched_at):'غير متاح')+'</span>'+
+   '<span class="chip">نُشر: '+(d.intake.published_at?fmt(d.intake.published_at):'غير متاح')+'</span></div>'+
+   (d.intake.track_reason?'<div class="sub" style="color:var(--bad)">'+esc(d.intake.track_reason)+'</div>':'');
+  if(d.intake&&d.intake.url)s+='<div class="sub" style="word-break:break-all" dir="ltr"><a href="'+esc(d.intake.url)+'" target="_blank" rel="noreferrer">'+esc(d.intake.url)+'</a></div>';
+  s+='</div>';
+  s+='<div class="sec">الخط الزمني ('+ar(d.checks.length)+' فحص)</div>';
+  if(!d.checks.length)s+='<div class="card empty">مفيش فحوص محفوظة للعنصر ده.</div>';
+  d.checks.forEach(function(c){
+   var vals=[];
+   if(c.reactions!=null)vals.push('تفاعلات '+ar(c.reactions));
+   if(c.comments!=null)vals.push('تعليقات '+ar(c.comments));
+   if(c.shares!=null)vals.push('مشاركات '+ar(c.shares));
+   if(c.clicks!=null)vals.push('كليكات '+ar(c.clicks));
+   if(c.engagements!=null)vals.push('تفاعل الصفحة '+ar(c.engagements));
+   if(c.views!=null)vals.push('زيارات '+ar(c.views));
+   if(c.followers!=null)vals.push('متابعين '+ar(c.followers));
+   if(c.price!=null)vals.push('سعر '+ar(c.price)+(c.price_unit?' '+esc(c.price_unit):''));
+   s+='<div class="card"><div class="m"><span class="chip">'+esc(c.scope)+'</span><span class="chip">'+fmt(c.checked_at)+'</span>'+
+    (c.ok?'<span class="chip ok">نجح</span>':'<span class="chip bad">فشل</span>')+'</div>'+
+    '<div class="sub" style="margin-top:6px">'+(vals.length?vals.join(' · '):'مفيش أرقام في الفحص ده')+'</div>'+
+    (c.reason?'<div class="sub" style="color:var(--warn)">'+esc(c.reason)+'</div>':'')+'</div>';
+  });
+  q('#app').innerHTML=s;
+ }).catch(function(e){fail('الخط الزمني',e)});
+}
+
 function route(){
  var h=(location.hash||'#/home').replace(/^#\/?/,'');var p=h.split('/');
  try{window.scrollTo(0,0)}catch(e){}
@@ -1313,6 +1590,10 @@ function route(){
  if(t==='content')return p[1]?editorItem(p[1]):content();
  if(t==='radar')return p[1]?radarItem(p[1]):radar();
  if(t==='claims')return p[1]?claimsItem(p[1]):claims();
+ if(t==='watch')return watchHub();
+ if(t==='track')return p[1]==='item'?trackItemTimeline(Number(p[2])):trackView();
+ if(t==='forecast')return forecastView();
+ if(t==='news')return newsView();
  if(t==='intel')return intel();
  if(t==='ai')return intel();
  if(t==='numbers')return numbers();
@@ -1514,6 +1795,15 @@ document.addEventListener('click',function(ev){
   api('/api/destinations/'+id,{method:'POST',body:body})
    .then(function(){toast('تم تحديث الوجهة');settings()})
    .catch(function(e){b.disabled=false;toast('تعذّر التحديث: '+e.message,1)});return}
+ if(act==='track-run'){b.disabled=true;toast('بيجري الفحص…');
+  api('/api/track/run',{method:'POST',body:{}}).then(function(r){b.disabled=false;var t2=r.result&&r.result.track;toast('خلص: '+(t2?ar(t2.checked):'0')+' فحص، '+(t2?ar(t2.failed):'0')+' فشل');trackView()}).catch(function(e){b.disabled=false;toast(e.message,1)});return}
+ if(act==='track-item'){location.hash='#/track/item/'+id;return}
+ if(act==='news-run'){b.disabled=true;toast('بيسحب الخلاصات…');
+  api('/api/news/run',{method:'POST',body:{}}).then(function(r){b.disabled=false;toast('اتضاف '+ar((r.news&&r.news.added)||0)+' مادة من '+ar((r.news&&r.news.sources)||0)+' مصدر');newsView()}).catch(function(e){b.disabled=false;toast(e.message,1)});return}
+ if(act==='fc-run'){b.disabled=true;toast('بيولّد توقعات…');
+  api('/api/forecast/run',{method:'POST',body:{}}).then(function(r){b.disabled=false;toast(r.ok?('اتولد '+ar(r.created||0)+' توقع'):('ماحصلش: '+(r.reason||'سبب غير معروف')));forecastView()}).catch(function(e){b.disabled=false;toast(e.message,1)});return}
+ if(act==='fc-score'){b.disabled=true;toast('بيراجع المستحق…');
+  api('/api/forecast/score',{method:'POST',body:{}}).then(function(r){b.disabled=false;toast('اتصصح '+ar(r.scored||0)+' توقع من '+ar(r.due||0)+' مستحق');forecastView()}).catch(function(e){b.disabled=false;toast(e.message,1)});return}
  if(act==='logout'){
   api('/api/sessions',{method:'DELETE',body:{}}).then(function(){localStorage.removeItem(K);boot()})
    .catch(function(){localStorage.removeItem(K);boot()});return}
