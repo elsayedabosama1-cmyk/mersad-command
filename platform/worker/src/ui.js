@@ -22,6 +22,11 @@ nav{position:sticky;top:var(--hh,48px);z-index:19;background:rgba(10,20,40,.97);
 .navrow.b{margin-top:3px;padding-top:5px;border-top:1px solid #1b2b4c}
 nav button{flex:0 0 auto;background:var(--card2);color:var(--mut);border:1px solid var(--ln);border-radius:99px;
 padding:7px 11px;font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;min-height:34px}
+@media (max-width:560px){
+.navrow{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.navrow.b{margin-top:2px}
+nav button{padding:6px 9px;font-size:11.5px;min-height:32px}
+}
 nav button.on{background:var(--gold);color:#0b1426;border-color:var(--gold);font-weight:700}
 main{padding:12px 12px 90px;max-width:980px;margin:0 auto}
 .card{background:var(--card);border:1px solid var(--ln);border-radius:14px;padding:13px;margin:0 0 10px}
@@ -1021,8 +1026,13 @@ function studioRender(){
  if(src&&src.videoWidth){var k=Math.min(1,720/Math.max(src.videoWidth,src.videoHeight));W=Math.round(src.videoWidth*k/2)*2;H=Math.round(src.videoHeight*k/2)*2}
  var cv=document.createElement('canvas');cv.width=W;cv.height=H;
  var ctx=cv.getContext('2d');
- var stream=cv.captureStream(30);
- if(src&&src.captureStream){try{src.captureStream().getAudioTracks().forEach(function(t){stream.addTrack(t)})}catch(e){}}
+ // captureStream(0) + requestFrame: كل إطار بيتبعت بنفسه، فالفيديو ما يقفش لو المشهد ثابت.
+ var stream=null,vtrack=null;
+ try{stream=cv.captureStream(0);vtrack=stream.getVideoTracks()[0];
+  if(!vtrack||typeof vtrack.requestFrame!=='function'){stream=cv.captureStream(30);vtrack=null}
+ }catch(e){stream=cv.captureStream(30);vtrack=null}
+ var withAudio=false;
+ if(src&&src.captureStream&&!src.muted){try{src.captureStream().getAudioTracks().forEach(function(t){stream.addTrack(t);withAudio=true})}catch(e){}}
  var rec;try{rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:4500000})}catch(e){vst.textContent='تعذّر بدء التسجيل: '+e.message;return}
  var chunks=[],t0=Date.now(),done=false;
  rec.ondataavailable=function(e){if(e.data&&e.data.size)chunks.push(e.data)};
@@ -1031,7 +1041,7 @@ function studioRender(){
   var ext=/mp4/.test(mime)?'mp4':'webm';
   var url=URL.createObjectURL(bl);
   var secs=Math.round((Date.now()-t0)/1000);
-  vst.innerHTML='خلص في '+ar(secs)+' ثانية · '+ar((bl.size/1048576).toFixed(2))+' ميجا · الصيغة: '+(ext==='mp4'?'MP4':'WebM')+
+  vst.innerHTML='خلص في '+ar(secs)+' ثانية · '+ar((bl.size/1048576).toFixed(2))+' ميجا · الصيغة: '+(ext==='mp4'?'MP4':'WebM')+(withAudio?' مع الصوت':' من غير صوت')+
    ' · <a href="'+url+'" download="mersad-video-'+(ST.proj?ST.proj.id:'new')+'.'+ext+'">نزّل الملف</a>'+
    (ext==='mp4'?'':' — المتصفح ده ما بيسجّلش MP4، وWebM مش مقبول على فيسبوك.');
   btn.disabled=false;
@@ -1042,7 +1052,19 @@ function studioRender(){
  btn.disabled=true;
  vst.textContent='جاري الرندر… ('+Math.round(dur)+' ثانية) — سيب الصفحة مفتوحة.';
  rec.start(500);
- if(src&&srcDur){try{src.currentTime=0;var pp=src.play();if(pp&&pp.catch)pp.catch(function(){})}catch(e){}}
+ if(src&&srcDur){
+  src.currentTime=0;
+  var started=false;
+  try{var pp=src.play();if(pp&&pp.then)pp.then(function(){started=true}).catch(function(){tryPlayMuted()});else started=true}catch(e){tryPlayMuted()}
+  function tryPlayMuted(){
+   try{
+    src.muted=true;
+    var p2=src.play();
+    if(p2&&p2.catch)p2.catch(function(){});
+    vst.textContent='المتصفح منع تشغيل الصوت تلقائيًا، فالتسجيل شغال من غير صوت.';
+   }catch(e){}
+  }
+ }
  t0=Date.now();
  function frame(){
   var el=(Date.now()-t0)/1000,p=Math.min(1,el/dur);
@@ -1067,6 +1089,7 @@ function studioRender(){
    ctx.fillStyle='#d9a93a';
    ctx.fillText(String(sc.title||('مشهد '+(idx+1))),W/2,H-Math.round(H*0.03));
   }
+  if(vtrack&&vtrack.requestFrame){try{vtrack.requestFrame()}catch(e){}}
   if(el>=dur||done){
    done=true;
    try{if(src&&src.pause)src.pause()}catch(e){}
