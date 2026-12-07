@@ -108,6 +108,23 @@ export function createServer({ db }) {
       svc.audit(db, c.user.email, 'auth.logout', 'users', c.user.id, null);
       return { status: 200, body: { ok: true } };
     }],
+    // التهيئة الأولى: تُقبل مرة واحدة فقط، وبرمز تهيئة، وعندما لا يكون للمالك كلمة سر بعد.
+    ['POST', /^\/api\/setup$/, { open: true }, (c) => {
+      const expected = process.env.MIRSAD_SETUP_TOKEN || '';
+      if (!expected) throw new Error('setup is disabled: MIRSAD_SETUP_TOKEN is not set');
+      const given = String(c.body.token || '');
+      const same = given.length === expected.length &&
+        crypto.timingSafeEqual(Buffer.from(given), Buffer.from(expected));
+      if (!same) throw new Error('invalid setup token');
+      const ownerEmail = String(c.body.email || '').trim().toLowerCase();
+      const owner = db.prepare("SELECT * FROM users WHERE lower(email) = ? AND role = 'owner'").get(ownerEmail);
+      if (!owner) throw new Error('owner not found');
+      if (owner.password_hash) throw new Error('owner already has a password');
+      const hash = hashPassword(String(c.body.password || ''));
+      db.prepare('UPDATE users SET password_hash = ? WHERE id = ?').run(hash, owner.id);
+      svc.audit(db, owner.email, 'auth.setup', 'users', owner.id, null);
+      return { status: 200, body: { ok: true } };
+    }],
     ['GET', /^\/api\/me$/, {}, (c) => ({ status: 200, body: { user: publicUser(c.user) } })],
 
     // المستخدمون (المالك فقط)
