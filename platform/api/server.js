@@ -18,6 +18,7 @@ import * as kg from '../lib/graph.js';
 import * as fo from '../lib/forensics.js';
 import * as gp from '../lib/gaps.js';
 import * as fu from '../lib/followups.js';
+import * as iv from '../lib/investigations.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -319,6 +320,15 @@ export function createServer({ db }) {
     ['POST', /^\/api\/items\/(\d+)\/followups$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: fu.generate(db, c.user.id, { itemId: Number(c.params[0]), gapId: c.body.gap_id ? Number(c.body.gap_id) : null }) })],
     ['POST', /^\/api\/followups\/(\d+)\/assign$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: fu.assignTask(db, c.user.id, Number(c.params[0]), { assignee: Number(c.body.assignee), dueOn: c.body.due_on || null }) })],
     ['POST', /^\/api\/followups\/(\d+)\/advance$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: fu.advance(db, c.user.id, Number(c.params[0]), { to: c.body.to, response: c.body.response || null }) })],
+    ['GET', /^\/api\/cases$/, {}, (c) => ({ status: 200, body: { cases: iv.listCases(db, c.user.id) } })],
+    ['POST', /^\/api\/cases$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: iv.createCase(db, c.user.id, c.body) })],
+    ['GET', /^\/api\/cases\/(\d+)$/, {}, (c) => ({ status: 200, body: iv.caseDetail(db, c.user.id, Number(c.params[0])) })],
+    ['POST', /^\/api\/cases\/(\d+)\/members$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: iv.addMember(db, c.user.id, Number(c.params[0]), Number(c.body.user_id), c.body.role || 'collaborator') })],
+    ['POST', /^\/api\/cases\/(\d+)\/evidence$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: iv.addEvidence(db, c.user.id, Number(c.params[0]), c.body) })],
+    ['POST', /^\/api\/cases\/(\d+)\/questions$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: iv.addQuestion(db, c.user.id, Number(c.params[0]), c.body) })],
+    ['POST', /^\/api\/cases\/(\d+)\/questions\/(\d+)\/answer$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: iv.answerQuestion(db, c.user.id, Number(c.params[0]), Number(c.params[1]), c.body) })],
+    ['POST', /^\/api\/cases\/(\d+)\/timeline$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: iv.addTimeline(db, c.user.id, Number(c.params[0]), c.body) })],
+    ['GET', /^\/api\/cases\/(\d+)\/access-log$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: { log: iv.accessLog(db, c.user.id, Number(c.params[0])) } })],
 
 
     // Best time predictor (real comment engagement by hour)
