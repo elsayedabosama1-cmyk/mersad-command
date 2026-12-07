@@ -1,0 +1,22 @@
+name: deploy mersadplatform
+on:
+  push:
+    branches: [platform-dev]
+    paths:
+      - 'platform/worker/**'
+      - '.github/workflows/deploy-platform.yml'
+  workflow_dispatch:
+concurrency:
+  group: deploy-platform
+  cancel-in-progress: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: wrangler deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          workingDirectory: platform/worker
+          command: deploy

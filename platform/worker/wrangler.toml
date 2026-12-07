@@ -1,0 +1,13 @@
+# نشر عامل منصة مرصد من المستودع نفسه، بلا أي لصق يدوي في المتصفح.
+name = "mersadplatform"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mirsad_db"
+database_id = "ffb2ca2a-a4cb-4de9-a9ef-2758fcfc34d7"
+
+[observability]
+enabled = true
