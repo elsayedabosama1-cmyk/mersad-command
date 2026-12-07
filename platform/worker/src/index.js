@@ -191,6 +191,87 @@ async function fbAccounts(env, force) {
   }
 }
 
+// ---------- اقتراحات مجانية من النص نفسه: بلا مفتاح وبلا تكلفة ----------
+const AR_STOP = new Set(['من','في','على','عن','إلى','الي','ان','أن','إن','كان','كانت','يكون','هذا','هذه','ذلك','تلك','التي','الذي','اللي','اللى','مع','بعد','قبل','بين','حتى','كل','بعض','ما','لا','لم','لن','قد','هو','هي','هم','هن','انا','أنا','انت','أنت','نحن','كما','لكن','او','أو','ثم','عند','منذ','خلال','حول','ضد','دون','فوق','تحت','امام','أمام','خلف','ايضا','أيضا','فقط','جدا','غير','سوف','تم','يتم','وقد','وكان','وقال','قال','وأضاف','أضاف','دي','ده','دى','عشان','بس','كمان','بردو','النهاردة','النهارده','امبارح','إمبارح','دلوقتي','انه','إنه','عليه','عليها','فيه','فيها','منه','منها','بيه','بيها','لحد','لما','واحد','اتنين','اول','أول','اخر','آخر','جديد','جديدة']);
+const AR_CATS = [
+  { key: 'اقتصاد', words: ['سعر','أسعار','اسعار','دولار','جنيه','ذهب','فضة','بورصة','تضخم','بنك','البنوك','استيراد','تصدير','طن','سلعة','السوق','تجار','الجملة','القطاعي','كيلو','شيكارة','العملة','الدولار','الذهب'] },
+  { key: 'رياضة', words: ['مباراة','فريق','هدف','أهداف','الدوري','لاعب','الأهلي','الزمالك','بيراميدز','الاتحاد','كأس','منتخب','مدرب','تدريب','ملعب','بطولة'] },
+  { key: 'سياسة', words: ['الحكومة','البرلمان','النواب','قرار','وزير','الوزراء','رئيس','محافظ','انتخابات','حزب','أمن','شرطة','مجلس'] },
+  { key: 'محليات', words: ['المحلة','الغربية','طنطا','الحي','مجلس المدينة','كوبري','شارع','مياه','صرف','كهرباء','المحافظة'] },
+  { key: 'صحة', words: ['مستشفى','صحة','مرض','دواء','لقاح','إصابة','وفاة','علاج','أطباء','وباء'] },
+  { key: 'تعليم', words: ['مدرسة','جامعة','طلاب','امتحان','تعليم','الثانوية','نتيجة','الترم'] },
+  { key: 'تكنولوجيا', words: ['تطبيق','إنترنت','هاتف','ذكاء','تقنية','منصة','موقع'] },
+];
+function arNorm(x) {
+  return String(x || '')
+    .replace(/[\u064B-\u0652\u0670\u0640]/g, '')
+    .replace(/[إأآا]/g, 'ا').replace(/ى/g, 'ي').replace(/ؤ/g, 'و').replace(/ئ/g, 'ي').replace(/ة/g, 'ه');
+}
+function freeSuggest(rawText, pageName) {
+  const text = String(rawText || '').replace(/\r/g, '').trim();
+  const clean = text.replace(/https?:\/\/\S+/g, ' ').replace(/[#@]\S+/g, ' ');
+  const norm = arNorm(clean);
+  const sentences = clean.split(/[.!؟?\n]+/).map((x) => x.trim()).filter((x) => x.length > 1);
+  const freq = new Map();
+  const display = new Map();
+  (clean.match(/[\u0600-\u06FF]{3,}/g) || []).forEach((w) => {
+    const n = arNorm(w);
+    if (AR_STOP.has(w) || AR_STOP.has(n)) return;
+    freq.set(n, (freq.get(n) || 0) + 1);
+    if (!display.has(n)) display.set(n, w);
+  });
+  const keywords = [...freq.entries()]
+    .sort((a, b) => b[1] - a[1] || b[0].length - a[0].length)
+    .slice(0, 10)
+    .map(([n]) => display.get(n));
+  let cat = null;
+  let catHits = 0;
+  AR_CATS.forEach((c) => {
+    const hits = c.words.filter((w) => norm.includes(arNorm(w))).length;
+    if (hits > catHits) { catHits = hits; cat = c.key; }
+  });
+  const cut = (str, n) => {
+    const t = String(str || '').trim();
+    if (t.length <= n) return t;
+    const head = t.slice(0, n);
+    const i = head.lastIndexOf(' ');
+    return (i > 20 ? head.slice(0, i) : head).trim() + '…';
+  };
+  const score = (str) => keywords.reduce((n, k) => n + (arNorm(str).includes(arNorm(k)) ? 1 : 0), 0);
+  const best = sentences.slice().sort((a, b) => score(b) - score(a))[0] || '';
+  const numSentence = sentences.find((x) => /[0-9٠-٩]/.test(x)) || '';
+  const titles = [];
+  const pushTitle = (t) => { const v = String(t || '').trim(); if (v.length > 12 && !titles.includes(v)) titles.push(v); };
+  pushTitle(cut(sentences[0] || '', 60));
+  pushTitle(cut(best, 65));
+  if (numSentence) pushTitle(cut(numSentence, 65));
+  if (cat && keywords.length) pushTitle(cut(cat + ': ' + keywords.slice(0, 3).join(' و '), 60));
+  if (keywords.length >= 2) pushTitle(cut(keywords[0] + ' و' + keywords[1] + ' — ' + (cat || 'خبر'), 60));
+  const tags = [];
+  const addTag = (t) => {
+    const v = '#' + String(t).replace(/[\s#]+/g, '_').replace(/[^\u0600-\u06FF0-9A-Za-z_]/g, '');
+    if (v.length > 2 && !tags.includes(v)) tags.push(v);
+  };
+  if (cat) addTag(cat);
+  keywords.slice(0, 8).forEach(addTag);
+  if (pageName) addTag(String(pageName).trim().split(/\s+/).slice(0, 2).join('_'));
+  ['المحلة', 'الغربية', 'طنطا', 'القاهرة', 'الجيزة', 'مصر'].forEach((pl) => { if (clean.includes(pl)) addTag(pl); });
+  const warnings = [];
+  if (text.length > 500) warnings.push('النص ' + text.length + ' حرف: فيسبوك هيخفي الباقي ورا «شوف المزيد».');
+  if (!/https?:\/\//.test(text)) warnings.push('مفيش رابط مصدر في النص.');
+  if ((text.match(/#/g) || []).length > 5) warnings.push('أكتر من ٥ هاشتاجات بيقلل الوصول.');
+  if (!/[0-9٠-٩]/.test(text) && /سعر|أسعار|اسعار|جنيه/.test(text)) warnings.push('الكلام عن أسعار من غير أرقام.');
+  if (/!{2,}/.test(text)) warnings.push('علامات تعجب مكررة بتخلي النص شكله إعلاني.');
+  return {
+    titles: titles.slice(0, 6),
+    hashtags: tags.slice(0, 12),
+    summary: cut(sentences.slice(0, 2).join('. '), 220),
+    category: cat,
+    keywords: keywords.slice(0, 8),
+    warnings,
+  };
+}
+
 // ---------- إنشاء منشور مباشر من الصفحة: نص / صور / فيديو ----------
 async function fbTarget(env, dest) {
   const a = await safeFirst(env, 'SELECT url FROM assets WHERE key = ?', ASSET_LINK[dest.key] || '');
@@ -1246,21 +1327,34 @@ export default {
         const mode = String(body.mode || '');
         const text = String(body.text || '').trim().slice(0, 4000);
         const pageName = String(body.page || '').slice(0, 80);
+        const key = env.ANTHROPIC_API_KEY || '';
+        if (mode === 'titles' || mode === 'hashtags') {
+          if (!key) {
+            const f = freeSuggest(text, pageName);
+            if (!text) return json({ ok: false, error: 'اكتب النص الأول وبعدين اطلب المساعدة.' }, 400);
+            return json({
+              ok: true, configured: false, source: 'rules',
+              items: mode === 'titles' ? f.titles : f.hashtags,
+              summary: f.summary, category: f.category, keywords: f.keywords, warnings: f.warnings,
+              note: 'اقتراحات مبنية على النص نفسه: الكلمات المتكررة وترتيب الجمل. مش ذكاء اصطناعي ومفيش مفتاح مستخدم.',
+            });
+          }
+        } else if (mode === 'rewrite') {
+          if (!key) {
+            return json({
+              ok: false, configured: false,
+              reason: 'إعادة الصياغة محتاجة مفتاح ذكاء اصطناعي على الخادم (ANTHROPIC_API_KEY) ولسه مش مضبوط. اقتراح العناوين والهاشتاجات شغال من غير مفتاح.',
+            });
+          }
+        } else {
+          return json({ ok: false, error: 'نوع الطلب غير معروف' }, 400);
+        }
         const PROMPTS = {
           titles: 'اقترح ٥ عناوين قصيرة (أقل من ٦٠ حرف) بالعربية المصرية لمنشور فيسبوك عن النص ده. اكتب كل عنوان في سطر لوحده من غير ترقيم ولا شرح.',
           hashtags: 'اقترح ١٢ هاشتاج مناسب لمنشور فيسبوك عن النص ده، بالعربي والإنجليزي، كل هاشتاج في سطر لوحده من غير شرح.',
           rewrite: 'أعد صياغة النص ده بالعربية المصرية الواضحة، بنفس المعنى والأرقام من غير أي إضافة أو اختراع، وارجع بالنص الجديد بس.',
         };
-        if (!PROMPTS[mode]) return json({ ok: false, error: 'نوع الطلب غير معروف' }, 400);
         if (!text) return json({ ok: false, error: 'اكتب النص الأول وبعدين اطلب المساعدة.' }, 400);
-        const key = env.ANTHROPIC_API_KEY || '';
-        if (!key) {
-          return json({
-            ok: false,
-            configured: false,
-            reason: 'مفيش مفتاح ذكاء اصطناعي مضبوط على الخادم (ANTHROPIC_API_KEY)، فالزرار ده مش هيشتغل لحد ما المفتاح يتضاف كسر على Cloudflare. المحرر والنشر شغالين عادي من غيره.',
-          });
-        }
         try {
           const r = await fetch('https://api.anthropic.com/v1/messages', {
             method: 'POST',
@@ -1275,9 +1369,9 @@ export default {
           if (!r.ok) return json({ ok: false, configured: true, reason: 'خدمة الذكاء الاصطناعي رفضت الطلب: ' + String((j.error && j.error.message) || r.status) });
           const out = (j.content || []).map((x) => x.text || '').join('').trim();
           await audit(env, me.email, 'ai.assist', 'platform', null, mode + ' chars ' + out.length);
-          if (mode === 'rewrite') return json({ ok: true, configured: true, text: out });
+          if (mode === 'rewrite') return json({ ok: true, configured: true, source: 'ai', text: out });
           const items = out.split('\n').map((x) => x.replace(/^[-*\d.)\s]+/, '').trim()).filter(Boolean).slice(0, 12);
-          return json({ ok: true, configured: true, items });
+          return json({ ok: true, configured: true, source: 'ai', items, note: 'اقتراحات من المساعد الذكي.' });
         } catch (e) {
           return json({ ok: false, configured: true, reason: 'تعذّر الوصول لخدمة الذكاء الاصطناعي: ' + String((e && e.message) || e) });
         }

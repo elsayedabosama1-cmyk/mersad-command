@@ -238,6 +238,7 @@ function composeView(key){
    '<div class="btns"><button class="act" data-act="compose-publish" data-id="'+esc(key)+'">انشر على الصفحة</button></div>'+
    '<div class="status" id="cpMsg"></div></div>';
   s+='<div class="card"><h3>معاينة</h3><div id="cpPrev"></div></div>';
+  ST.acc=acc;
   q('#app').innerHTML=s;
   var t=q('#cpText'),im=q('#cpImg'),vi=q('#cpVid');
   function drawPrev(){
@@ -1076,7 +1077,11 @@ document.addEventListener('click',function(ev){
    .then(function(r){b.disabled=false;
     if(!r.ok){box.textContent=r.reason||r.error||'مفيش مساعدة متاحة';return}
     if(md==='rewrite'){q('#cpText').value=r.text||tx;box.textContent='اتكتبت صياغة جديدة في مربع النص.';return}
-    box.innerHTML=(r.items||[]).map(function(x){return '<button class="chip" data-act="ai-use" data-v="'+esc(x)+'">'+esc(x)+'</button>'}).join(' ');})
+    var note=r.note||'';
+    var warn=(r.warnings&&r.warnings.length)?('<div class="sub" style="margin-top:6px">ملاحظات: '+r.warnings.map(function(w){return esc(w)}).join(' · ')+'</div>'):'';
+    var cat=r.category?(' · التصنيف: '+esc(r.category)):'';
+    box.innerHTML='<div class="sub" style="margin-bottom:6px">'+esc(note)+cat+'</div>'+
+     '<div>'+(r.items||[]).map(function(x){return '<button class="chip" data-act="ai-use" data-v="'+esc(x)+'">'+esc(x)+'</button>'}).join(' ')+'</div>'+warn;})
    .catch(function(e){b.disabled=false;box.textContent='تعذّرت المساعدة: '+e.message});return}
  if(act==='ai-use'){var v=b.getAttribute('data-v'),ta=q('#cpText');if(ta){ta.value=(ta.value?ta.value+'\n':'')+v;ta.oninput&&ta.oninput()}return}
  if(act==='compose-publish'){var k2=b.getAttribute('data-id'),msg=q('#cpMsg'),tx2=q('#cpText').value||'';
