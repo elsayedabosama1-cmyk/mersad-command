@@ -546,7 +546,7 @@ export default {
         const cols = 'id, kind, title, status, current_version, source_name, source_url, observed_at, updated_at';
         const where = qq ? 'WHERE title LIKE ? OR body LIKE ? OR source_name LIKE ?' : '';
         const args = qq ? [`%${qq}%`, `%${qq}%`, `%${qq}%`] : [];
-        const { results } = await env.DB.prepare(`SELECT ${cols} FROM content_items ${where} ORDER BY id DESC LIMIT ? OFFSET ?`)
+        const { results } = await env.DB.prepare(`SELECT ${cols} FROM content_items ${where} ORDER BY COALESCE(updated_at, created_at) DESC, id DESC LIMIT ? OFFSET ?`)
           .bind(...args, limit, offset)
           .all();
         const total = (await env.DB.prepare(`SELECT count(*) AS n FROM content_items ${where}`).bind(...args).first()).n;
@@ -660,7 +660,15 @@ export default {
         const title = String(body.title || '').trim();
         const text = String(body.body || '');
         if (!title) return json({ error: 'العنوان مطلوب' }, 400);
-        const next = Number(item.current_version) + 1;
+        // إن لم يكن للعنصر إصدار محفوظ بعد، نحفظ نصه الحالي كإصدار أول حتى لا يضيع
+        // سياق المراجعة، ثم نسجّل الإصدار الجديد فوقه.
+        const vmax = await env.DB.prepare('SELECT coalesce(max(version),0) AS v FROM content_versions WHERE item_id = ?').bind(id).first();
+        if (!vmax || !Number(vmax.v)) {
+          await env.DB.prepare('INSERT INTO content_versions (item_id, version, title, body, hash, created_by) VALUES (?,?,?,?,?,?)')
+            .bind(id, Number(item.current_version) || 1, item.title, item.body || '', await sha256hex(item.title + '\u0000' + (item.body || '')), me.id)
+            .run();
+        }
+        const next = Math.max(Number(item.current_version) || 1, Number(vmax && vmax.v) || 0) + 1;
         const hash = await sha256hex(title + '\u0000' + text);
         await env.DB.batch([
           env.DB.prepare('INSERT INTO content_versions (item_id, version, title, body, hash, created_by) VALUES (?,?,?,?,?,?)').bind(id, next, title, text, hash, me.id),
