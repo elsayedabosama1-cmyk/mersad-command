@@ -544,6 +544,537 @@ async function ensureInit(env) {
   }
 }
 
+/* =========================================================================
+   التتبع ورصد الأخبار والتنبؤ: الشغل كله من العامل نفسه ويتحفظ في D1.
+   كل رقم في الجداول دي جاي من استدعاء حقيقي؛ اللي مابقاش متاح بيتسجل سببه.
+   ========================================================================= */
+const AI_MODEL = '@cf/meta/llama-3.1-8b-instruct';
+const NEWS_PER_RUN = 12;
+const POSTS_PER_RUN = 15;
+
+let TRACK_READY = false;
+async function ensureTrack(env) {
+  if (TRACK_READY) return;
+  const ddl = [
+    `CREATE TABLE IF NOT EXISTS item_checks (
+       id INTEGER PRIMARY KEY AUTOINCREMENT, scope TEXT NOT NULL, ref TEXT NOT NULL, item_id INTEGER,
+       page TEXT, platform TEXT, reactions INTEGER, likes INTEGER, comments INTEGER, shares INTEGER,
+       clicks INTEGER, views INTEGER, engagements INTEGER, followers INTEGER, price REAL, price_unit TEXT,
+       ok INTEGER NOT NULL DEFAULT 1, reason TEXT, source TEXT NOT NULL, checked_at TEXT NOT NULL)`,
+    `CREATE INDEX IF NOT EXISTS item_checks_ref ON item_checks (ref, checked_at)`,
+    `CREATE INDEX IF NOT EXISTS item_checks_item ON item_checks (item_id, checked_at)`,
+    `CREATE TABLE IF NOT EXISTS track_runs (
+       id INTEGER PRIMARY KEY AUTOINCREMENT, reason TEXT NOT NULL, started_at TEXT NOT NULL,
+       finished_at TEXT, ok INTEGER, checked INTEGER, failed INTEGER, detail TEXT)`,
+    `CREATE TABLE IF NOT EXISTS news_sources (
+       feed_url TEXT PRIMARY KEY, source_id INTEGER, name TEXT, last_fetch_at TEXT, last_ok_at TEXT,
+       last_count INTEGER, last_error TEXT)`,
+    `CREATE TABLE IF NOT EXISTS news_items (
+       id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT NOT NULL UNIQUE, source_id INTEGER, source_name TEXT,
+       title TEXT NOT NULL, link TEXT, published_at TEXT, fetched_at TEXT NOT NULL, thread_id INTEGER)`,
+    `CREATE TABLE IF NOT EXISTS threads (
+       id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, tokens TEXT, title TEXT, kind TEXT,
+       first_seen TEXT, last_seen TEXT, item_count INTEGER DEFAULT 0, source_count INTEGER DEFAULT 0,
+       importance INTEGER DEFAULT 0, importance_reason TEXT, created_at TEXT)`,
+    `CREATE TABLE IF NOT EXISTS thread_items (
+       id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id INTEGER NOT NULL, ref TEXT NOT NULL,
+       source_name TEXT, source_url TEXT, title TEXT, published_at TEXT, added_at TEXT,
+       UNIQUE (thread_id, ref))`,
+    `CREATE TABLE IF NOT EXISTS forecasts (
+       id INTEGER PRIMARY KEY AUTOINCREMENT, thread_id INTEGER, scenario_ar TEXT NOT NULL,
+       horizon_days INTEGER NOT NULL, horizon_at TEXT NOT NULL, evidence TEXT, indicators_ar TEXT,
+       refute_ar TEXT, model TEXT, created_at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open',
+       verdict TEXT, scored_at TEXT, score_note TEXT)`,
+  ];
+  for (const s of ddl) { try { await env.DB.prepare(s).run(); } catch (_) { /* موجود بالفعل */ } }
+  for (const c of [['track_state', 'TEXT'], ['track_reason', 'TEXT'], ['track_updated_at', 'TEXT']]) {
+    try { await env.DB.prepare('ALTER TABLE intake ADD COLUMN ' + c[0] + ' ' + c[1]).run(); } catch (_) { /* العمود موجود */ }
+  }
+  TRACK_READY = true;
+}
+
+function decodeXml(s) {
+  return String(s == null ? '' : s)
+    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#0?39;/g, "'").replace(/&apos;/g, "'").replace(/&nbsp;/g, ' ')
+    .replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
+}
+
+function parseFeed(xml) {
+  const out = [];
+  const blocks = xml.match(/<item[\s>][\s\S]*?<\/item>/gi) || xml.match(/<entry[\s>][\s\S]*?<\/entry>/gi) || [];
+  for (const raw of blocks.slice(0, 25)) {
+    const tag = (name) => {
+      const m = raw.match(new RegExp('<' + name + '[^>]*>([\\s\\S]*?)</' + name + '>', 'i'));
+      return m ? decodeXml(m[1]) : '';
+    };
+    let link = tag('link');
+    if (!link) { const lm = raw.match(/<link[^>]*href=["']([^"']+)["']/i); if (lm) link = lm[1]; }
+    const title = tag('title');
+    const when = tag('pubDate') || tag('published') || tag('updated') || tag('dc:date');
+    let iso = null;
+    if (when) { const d = new Date(when); if (!isNaN(d.getTime())) iso = d.toISOString(); }
+    if (title) out.push({ title: title.slice(0, 300), link: link || null, published_at: iso });
+  }
+  return out;
+}
+
+const NEWS_STOP = new Set(['من','في','على','عن','إلى','الي','أن','ان','إن','التي','الذي','مع','بعد','قبل','بين','حتى','كل','ما','لا','هو','هي','هذا','هذه','ذلك','قال','وقال','أعلن','اعلن','كشف','أنه','انه','كما','لكن','أو','او','ثم','عند','خلال','حول','ضد','دون','فوق','تحت','قد','تم','يتم','وقد','كان','كانت','فى','دى','ده','بس','كمان','عشان','اللي','اللى','ولا','يوم','اليوم','أمس','امبارح','غدا','الآن','الان','جديد','جديدة','أخبار','اخبار','تفاصيل','صور','فيديو']);
+
+function tokensOf(title) {
+  return String(title || '')
+    .replace(/[^\u0621-\u064A0-9\s]/g, ' ')
+    .split(/\s+/)
+    .map((w) => w.replace(/^(وال|بال|فال|كال|ال)/, ''))
+    .filter((w) => w.length > 2 && !NEWS_STOP.has(w));
+}
+
+function jaccard(a, b) {
+  if (!a || !b || !a.length || !b.length) return 0;
+  const set = new Set(b);
+  let hit = 0;
+  for (const x of a) if (set.has(x)) hit++;
+  return hit / (a.length + b.length - hit);
+}
+
+const IMPORTANCE_RULES = [
+  { re: /(ذهب|دولار|أسعار|اسعار|سعر|تضخم|جنيه|بورصة|الجملة|كيلو|طن|الدولار|الذهب)/, w: 3, why: 'اقتصاد وأسعار' },
+  { re: /(المحلة|الغربية|طنطا|المنصورة|الدقهلية|كفر الزيات|زفتى|بسيون|سمنود|المحلة الكبرى)/, w: 3, why: 'محافظات بتغطيها' },
+  { re: /(البرلمان|النواب|البرلسي|لجنة|مجلس النواب)/, w: 3, why: 'البرلمان والنائب' },
+  { re: /(قرار|وزير|الحكومة|محافظ|وزارة|رسمي)/, w: 2, why: 'قرار رسمي' },
+  { re: /(وفاة|مصرع|حادث|انفجار|حريق|إصابة|اصابة|أزمة|ازمة|إضراب|اضراب)/, w: 2, why: 'حدث جسيم' },
+  { re: /(تموين|بطاقة|دعم|معاش|مرتب|راتب|وظيفة|تعيين)/, w: 2, why: 'معيشة الناس' },
+];
+
+function importanceOf(text, sourceCount) {
+  const s = String(text || '');
+  let score = 0;
+  const why = [];
+  for (const r of IMPORTANCE_RULES) { if (r.re.test(s)) { score += r.w; why.push(r.why); } }
+  score += Math.min(Number(sourceCount) || 0, 5);
+  if ((Number(sourceCount) || 0) >= 2) why.push('ظهر في ' + sourceCount + ' مصدر');
+  return { score, reason: why.length ? why.join(' · ') : 'مفيش تطابق مع اهتماماته — الترتيب بعدد المصادر بس' };
+}
+
+// ---------- فيسبوك: قراءة أرقام الصفحات والمنشورات ----------
+async function fbPageDaily(env, page) {
+  const t = page.access_token;
+  if (!t) return { ok: false, reason: 'مفيش توكن للصفحة دي' };
+  try {
+    const u = FB_API + '/' + page.id + '/insights?metric=page_post_engagements,page_views_total,page_follows&period=day&date_preset=last_2d&access_token=' + encodeURIComponent(t);
+    const r = await fetch(u);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) return { ok: false, reason: String((j.error && j.error.message) || ('HTTP ' + r.status)) };
+    const pick = (name) => {
+      const row = (j.data || []).find((d) => d.name === name);
+      const vals = (row && row.values) || [];
+      const last = vals.length ? vals[vals.length - 1].value : null;
+      return last == null ? null : Number(last);
+    };
+    return { ok: true, engagements: pick('page_post_engagements'), views: pick('page_views_total'), followers: pick('page_follows') };
+  } catch (e) {
+    return { ok: false, reason: String((e && e.message) || e) };
+  }
+}
+
+async function fbPostCounts(env, page, postId) {
+  const t = page.access_token;
+  if (!t) return { ok: false, reason: 'مفيش توكن للصفحة دي' };
+  try {
+    const u = FB_API + '/' + encodeURIComponent(postId) +
+      '?fields=reactions.summary(total_count).limit(0),comments.summary(true).limit(0),shares,insights.metric(post_clicks)&access_token=' + encodeURIComponent(t);
+    const r = await fetch(u);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) return { ok: false, reason: String((j.error && j.error.message) || ('HTTP ' + r.status)) };
+    const ins = (j.insights && j.insights.data) || [];
+    const clicksRow = ins.find((x) => x.name === 'post_clicks');
+    const clicks = clicksRow && clicksRow.values && clicksRow.values[0] ? Number(clicksRow.values[0].value || 0) : null;
+    return {
+      ok: true,
+      reactions: Number((j.reactions && j.reactions.summary && j.reactions.summary.total_count) || 0),
+      comments: Number((j.comments && j.comments.summary && j.comments.summary.total_count) || 0),
+      shares: Number((j.shares && j.shares.count) || 0),
+      clicks,
+    };
+  } catch (e) {
+    return { ok: false, reason: String((e && e.message) || e) };
+  }
+}
+
+// ---------- الأسعار: نفس تحليل العناوين اللي في /api/home ----------
+const PRICE_FAMS = [
+  { key: 'gold21', name: 'ذهب عيار ٢١', unit: 'جنيه/جرام', like: '%عيار 21%', karat: 21, min: 100, max: 100000 },
+  { key: 'gold24', name: 'ذهب عيار ٢٤', unit: 'جنيه/جرام', like: '%عيار 24%', karat: 24, min: 100, max: 100000 },
+  { key: 'usd', name: 'الدولار الأمريكي', unit: 'جنيه', like: '%الدولار%', karat: null, min: 1, max: 1000 },
+  { key: 'egx', name: 'بورصة مصر', unit: 'نقطة', like: '%بورصة%', karat: null, min: 500, max: 500000 },
+];
+
+function priceFrom(text, f) {
+  const s = String(text || '')
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/\u066B/g, '.')
+    .replace(/[\u066C,]/g, '');
+  if (f.karat) {
+    const i = s.indexOf('عيار ' + f.karat);
+    if (i >= 0) {
+      const seg = s.slice(i, i + 80);
+      const m = seg.match(/(\d{3,6}(?:\.\d{1,2})?)/);
+      if (m) return Number(m[1]);
+    }
+  }
+  const cands = [];
+  const re = /(\d{1,7}(?:\.\d{1,2})?)\s*(?:جنيه|جنية|جنيها|نقطة|نقطه)/g;
+  let mm;
+  while ((mm = re.exec(s))) cands.push(Number(mm[1]));
+  const ok = cands.filter((v) => v >= f.min && v <= f.max);
+  if (ok.length) return ok[0];
+  return cands.length ? cands[0] : null;
+}
+
+async function storePrices(env) {
+  let stored = 0;
+  const today = new Date(Date.now() + 2 * 3600000).toISOString().slice(0, 10);
+  for (const f of PRICE_FAMS) {
+    const row = await env.DB.prepare(
+      'SELECT id, title, source_name, source_url, COALESCE(observed_at, updated_at, created_at) AS at FROM content_items WHERE title LIKE ? ORDER BY at DESC LIMIT 1'
+    ).bind(f.like).first();
+    if (!row) continue;
+    const v = priceFrom(row.title, f);
+    if (v == null) continue;
+    try {
+      await env.DB.prepare(
+        'INSERT INTO price_points (kind, day, value, unit, source, url, at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(kind, day) DO UPDATE SET value=excluded.value, unit=excluded.unit, source=excluded.source, url=excluded.url, at=excluded.at'
+      ).bind(f.key, today, v, f.unit, row.source_name || null, row.source_url || null, now()).run();
+      await env.DB.prepare(
+        'INSERT INTO item_checks (scope, ref, item_id, platform, price, price_unit, ok, reason, source, checked_at) VALUES (?,?,?,?,?,?,1,?,?,?)'
+      ).bind('price', f.key, row.id, 'news', v, f.unit, null, 'price_points', now()).run();
+      stored++;
+    } catch (_) { /* سطر سعر مكرر في نفس اللحظة */ }
+  }
+  return { stored };
+}
+
+// ---------- الحالة: جديد ← قيد التفريغ ← قيد الفحص ← مكتمل، والفشل ظاهر ----------
+async function refreshTrackStates(env) {
+  const rows = await safeAll(env, 'SELECT id, item_id, detail, track_state, fetched_at FROM intake');
+  for (const r of rows) {
+    let det = {};
+    try { det = r.detail ? JSON.parse(r.detail) : {}; } catch (_) { det = {}; }
+    const hasTranscript = !!(det && det.transcript_ar);
+    const cl = await env.DB.prepare("SELECT count(*) AS n, sum(CASE WHEN status = 'unverified' THEN 1 ELSE 0 END) AS open FROM claims WHERE item_id = ?").bind(r.item_id == null ? -1 : r.item_id).first();
+    const n = Number((cl && cl.n) || 0);
+    const open = Number((cl && cl.open) || 0);
+    let st = 'new';
+    let why = null;
+    if (hasTranscript) {
+      st = n > 0 && open > 0 ? 'checking' : 'complete';
+    } else {
+      st = 'transcribing';
+      const at = r.fetched_at ? Date.parse(String(r.fetched_at).replace(' ', 'T') + 'Z') : 0;
+      if (at && Date.now() - at > 24 * 3600 * 1000) {
+        st = 'failed';
+        why = 'النص ماجاش من المُجمِّع الخارجي خلال ٢٤ ساعة';
+      }
+    }
+    if (st !== r.track_state || (why && why !== null)) {
+      await env.DB.prepare('UPDATE intake SET track_state = ?, track_reason = ?, track_updated_at = ? WHERE id = ?').bind(st, why, now(), r.id).run();
+    }
+  }
+}
+
+// ---------- الفحص الدوري: فيسبوك + الأسعار ----------
+async function runTrack(env, reason) {
+  await ensureTrack(env);
+  const started = now();
+  let runId = null;
+  try {
+    const ins = await env.DB.prepare('INSERT INTO track_runs (reason, started_at) VALUES (?,?)').bind(String(reason || 'manual'), started).run();
+    runId = (ins.meta && ins.meta.last_row_id) || null;
+  } catch (_) { /* لو الجدول لسه بيتبني */ }
+  let checked = 0;
+  let failed = 0;
+  const notes = [];
+  try {
+    const acct = await fbAccounts(env, true);
+    if (!acct.ok) {
+      failed++;
+      notes.push('فيسبوك: ' + acct.reason);
+    } else {
+      const lastPage = await safeAll(env, "SELECT ref, max(checked_at) AS at FROM item_checks WHERE scope = 'page' GROUP BY ref");
+      const seen = {};
+      for (const r of lastPage) seen[r.ref] = r.at;
+      for (const p of acct.pages) {
+        const at = seen[p.id] ? Date.parse(String(seen[p.id]).replace(' ', 'T') + 'Z') : 0;
+        if (at && Date.now() - at < 50 * 60000) continue;
+        const d = await fbPageDaily(env, p);
+        await env.DB.prepare('INSERT INTO item_checks (scope, ref, page, platform, engagements, views, followers, ok, reason, source, checked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+          .bind('page', p.id, p.name, 'facebook', d.engagements == null ? null : d.engagements, d.views == null ? null : d.views, d.followers == null ? null : d.followers, d.ok ? 1 : 0, d.reason || null, 'facebook_insights', now()).run();
+        if (d.ok) checked++; else { failed++; notes.push(p.name + ': ' + d.reason); }
+      }
+
+      const posts = await safeAll(env,
+        "SELECT p.id, p.external_id, p.item_id, p.published_at, d.name AS page_name FROM posts p LEFT JOIN destinations d ON d.id = p.destination_id WHERE p.external_id IS NOT NULL AND p.deleted_at IS NULL AND p.published_at >= datetime('now','-14 days') ORDER BY p.published_at DESC LIMIT ?", POSTS_PER_RUN);
+      for (const po of posts) {
+        const pid = String(po.external_id || '');
+        const page = acct.pages.find((x) => pid.indexOf(x.id + '_') === 0);
+        if (!page) {
+          await env.DB.prepare('INSERT INTO item_checks (scope, ref, item_id, page, platform, ok, reason, source, checked_at) VALUES (?,?,?,?,?,0,?,?,?)')
+            .bind('post', pid, po.item_id == null ? null : Number(po.item_id), po.page_name || null, 'facebook', 'المنشور مش على صفحة من صفحات الحساب، مفيش توكن يقرأ أرقامه', 'facebook_insights', now()).run();
+          failed++;
+          continue;
+        }
+        const d = await fbPostCounts(env, page, pid);
+        await env.DB.prepare('INSERT INTO item_checks (scope, ref, item_id, page, platform, reactions, comments, shares, clicks, ok, reason, source, checked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          .bind('post', pid, po.item_id == null ? null : Number(po.item_id), page.name, 'facebook', d.reactions == null ? null : d.reactions, d.comments == null ? null : d.comments, d.shares == null ? null : d.shares, d.clicks == null ? null : d.clicks, d.ok ? 1 : 0, d.reason || null, 'facebook_insights', now()).run();
+        if (d.ok) checked++; else { failed++; notes.push('منشور ' + pid + ': ' + d.reason); }
+      }
+    }
+
+    const pr = await storePrices(env);
+    checked += pr.stored || 0;
+    await refreshTrackStates(env);
+  } catch (e) {
+    failed++;
+    notes.push(String((e && e.message) || e));
+  }
+  if (runId) {
+    await env.DB.prepare('UPDATE track_runs SET finished_at = ?, ok = ?, checked = ?, failed = ?, detail = ? WHERE id = ?')
+      .bind(now(), failed ? 0 : 1, checked, failed, notes.slice(0, 8).join(' | '), runId).run();
+  }
+  return { ok: failed === 0, checked, failed, notes };
+}
+
+// ---------- رصد الأخبار من برّه: خلاصات حقيقية من قائمة المصادر ----------
+async function runNews(env, maxSources) {
+  await ensureTrack(env);
+  const lim = Number(maxSources) || NEWS_PER_RUN;
+  const sources = await safeAll(env,
+    `SELECT s.id, s.name, s.url FROM sources s LEFT JOIN news_sources n ON n.feed_url = s.url
+      WHERE s.active = 1 ORDER BY COALESCE(n.last_fetch_at, '') ASC, s.id LIMIT ?`, lim);
+  let added = 0;
+  let okCount = 0;
+  let failCount = 0;
+  const failures = [];
+  for (const s of sources) {
+    const feed = String(s.url || '');
+    let xml = '';
+    let err = null;
+    if (!/^https?:\/\//.test(feed)) {
+      err = 'المصدر مالوش رابط خلاصة';
+    } else {
+      try {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 9000);
+        const r = await fetch(feed, {
+          signal: ctl.signal,
+          headers: { 'user-agent': 'MersadBot/1.0', accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
+        });
+        clearTimeout(timer);
+        if (!r.ok) err = 'HTTP ' + r.status;
+        else xml = await r.text();
+      } catch (e) {
+        err = String((e && e.message) || e);
+      }
+    }
+    const items = xml ? parseFeed(xml) : [];
+    if (!err && !items.length) err = 'الخلاصة رجعت من غير أي مادة';
+    const stmts = [];
+    for (const it of items) {
+      const ref = s.id + ':' + String(it.link || it.title).slice(0, 180);
+      stmts.push(env.DB.prepare('INSERT INTO news_items (ref, source_id, source_name, title, link, published_at, fetched_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ref) DO NOTHING')
+        .bind(ref, s.id, s.name, it.title, it.link, it.published_at, now()));
+    }
+    let ins = 0;
+    for (let i = 0; i < stmts.length; i += 25) {
+      const res = await env.DB.batch(stmts.slice(i, i + 25));
+      for (const r of res) ins += (r.meta && r.meta.changes) || 0;
+    }
+    added += ins;
+    if (err) { failCount++; failures.push(s.name + ': ' + err); } else okCount++;
+    await env.DB.prepare(
+      `INSERT INTO news_sources (feed_url, source_id, name, last_fetch_at, last_ok_at, last_count, last_error)
+       VALUES (?,?,?,?,?,?,?)
+       ON CONFLICT(feed_url) DO UPDATE SET source_id=excluded.source_id, name=excluded.name,
+         last_fetch_at=excluded.last_fetch_at, last_ok_at=excluded.last_ok_at,
+         last_count=excluded.last_count, last_error=excluded.last_error`
+    ).bind(feed, s.id, s.name, now(), err ? null : now(), items.length, err).run();
+  }
+  return { sources: sources.length, ok: okCount, failed: failCount, added, failures: failures.slice(0, 10) };
+}
+
+// ---------- تجميع المواد المتشابهة في خيوط ----------
+async function runClusters(env) {
+  await ensureTrack(env);
+  const items = await safeAll(env,
+    "SELECT id, source_name, title, link, published_at, fetched_at, thread_id FROM news_items WHERE fetched_at >= datetime('now','-4 days') ORDER BY id DESC LIMIT 400");
+  const threads = await safeAll(env,
+    "SELECT id, tokens, title, item_count, source_count FROM threads WHERE last_seen >= datetime('now','-7 days') ORDER BY id DESC LIMIT 300");
+  const tok = {};
+  for (const t of threads) {
+    try { tok[t.id] = JSON.parse(t.tokens || '[]'); } catch (_) { tok[t.id] = []; }
+  }
+  let created = 0;
+  for (const it of items) {
+    const tk = tokensOf(it.title);
+    if (tk.length < 2) continue;
+    let best = null;
+    let bestScore = 0;
+    for (const t of threads) {
+      const sc = jaccard(tk, tok[t.id]);
+      if (sc > bestScore) { bestScore = sc; best = t; }
+    }
+    let tid = it.thread_id || null;
+    if (!tid) {
+      if (best && bestScore >= 0.5) {
+        tid = best.id;
+      } else {
+        const key = 'th:' + Date.now().toString(36) + ':' + it.id;
+        const r = await env.DB.prepare('INSERT INTO threads (key, tokens, title, kind, first_seen, last_seen, item_count, source_count, importance, importance_reason, created_at) VALUES (?,?,?,?,?,?,0,0,0,?,?)')
+          .bind(key, JSON.stringify(tk.slice(0, 14)), it.title, 'news', it.published_at || it.fetched_at, it.fetched_at, null, now()).run();
+        tid = (r.meta && r.meta.last_row_id) || null;
+        if (tid) {
+          created++;
+          const row = { id: tid, tokens: JSON.stringify(tk.slice(0, 14)) };
+          threads.push(row);
+          tok[tid] = tk.slice(0, 14);
+        }
+      }
+      if (tid) await env.DB.prepare('UPDATE news_items SET thread_id = ? WHERE id = ?').bind(tid, it.id).run();
+    }
+    if (tid) {
+      await env.DB.prepare('INSERT OR IGNORE INTO thread_items (thread_id, ref, source_name, source_url, title, published_at, added_at) VALUES (?,?,?,?,?,?,?)')
+        .bind(tid, 'news:' + it.id, it.source_name, it.link, it.title, it.published_at, now()).run();
+    }
+  }
+  const fresh = await safeAll(env, "SELECT id, title FROM threads WHERE last_seen >= datetime('now','-3 days') ORDER BY id DESC LIMIT 120");
+  for (const t of fresh) {
+    const agg = await env.DB.prepare('SELECT count(*) AS n, count(DISTINCT source_name) AS src, max(added_at) AS last, min(COALESCE(published_at, added_at)) AS first FROM thread_items WHERE thread_id = ?').bind(t.id).first();
+    const imp = importanceOf(t.title, (agg && agg.src) || 0);
+    await env.DB.prepare('UPDATE threads SET item_count = ?, source_count = ?, last_seen = ?, first_seen = ?, importance = ?, importance_reason = ? WHERE id = ?')
+      .bind(Number((agg && agg.n) || 0), Number((agg && agg.src) || 0), (agg && agg.last) || null, (agg && agg.first) || null, imp.score, imp.reason, t.id).run();
+  }
+  return { items: items.length, threads: threads.length, created };
+}
+
+// ---------- Workers AI ----------
+async function aiJson(env, prompt, maxTokens) {
+  if (!env.AI || typeof env.AI.run !== 'function') {
+    return { ok: false, reason: 'مفيش Workers AI binding على العامل ([ai] في wrangler.toml)' };
+  }
+  try {
+    const r = await env.AI.run(AI_MODEL, {
+      messages: [
+        { role: 'system', content: 'انت محلل أخبار مصري. بترد بـ JSON صحيح بس، من غير أي كلام حواليه ومن غير تنسيق ماركداون.' },
+        { role: 'user', content: prompt },
+      ],
+      max_tokens: maxTokens || 700,
+    });
+    let txt = (r && (r.response || r.text)) || '';
+    txt = String(txt).replace(/```json/gi, '').replace(/```/g, '').trim();
+    const i = txt.indexOf('{');
+    const j = txt.lastIndexOf('}');
+    if (i < 0 || j <= i) return { ok: false, reason: 'رد الموديل مش JSON', raw: txt.slice(0, 300) };
+    return { ok: true, json: JSON.parse(txt.slice(i, j + 1)), model: AI_MODEL };
+  } catch (e) {
+    return { ok: false, reason: String((e && e.message) || e) };
+  }
+}
+
+// ---------- توليد التوقعات من الخيوط ----------
+async function runForecasts(env, limit) {
+  await ensureTrack(env);
+  if (!env.AI) return { ok: false, reason: 'مفيش Workers AI binding على العامل', created: 0 };
+  const lim = Number(limit) || 3;
+  const cands = await safeAll(env,
+    `SELECT t.id, t.title, t.item_count, t.source_count, t.importance FROM threads t
+      WHERE t.item_count >= 3 AND t.source_count >= 2
+        AND NOT EXISTS (SELECT 1 FROM forecasts f WHERE f.thread_id = t.id AND f.status = 'open')
+      ORDER BY t.importance DESC, t.last_seen DESC LIMIT ?`, lim);
+  const made = [];
+  for (const t of cands) {
+    const items = await safeAll(env, 'SELECT title, source_name, source_url, published_at FROM thread_items WHERE thread_id = ? ORDER BY added_at DESC LIMIT 8', t.id);
+    if (items.length < 3) continue;
+    const lines = items.map((x, i) => (i + 1) + ') «' + String(x.title).slice(0, 160) + '» — ' + (x.source_name || 'مصدر') + ' — ' + String(x.published_at || '').slice(0, 10)).join('\n');
+    const prompt = 'المواد دي كلها من مصادر مختلفة وبتتكلم عن نفس الموضوع:\n' + lines +
+      '\n\nاكتب توقع واحد قابل للفحص عن اللي ممكن يحصل في الموضوع ده، بحيث يتحسم من الأخبار نفسها بعد مدة.\n' +
+      'رد بـ JSON بالشكل ده بالظبط:\n' +
+      '{"scenario_ar":"جملة أو جملتين بالعامية المصرية","horizon_days":7,"indicators_ar":"العلامات اللي تتراقب","refute_ar":"اللي لو حصل يبقى التوقع غلط"}\n' +
+      'شروط: horizon_days رقم صحيح من 3 لـ 14. ممنوع أي نسبة ثقة. ممنوع أي رقم مش موجود في المواد. متكتبش أي كلام بره الـJSON.';
+    const ai = await aiJson(env, prompt, 600);
+    if (!ai.ok) return { ok: false, reason: ai.reason, created: made.length, raw: ai.raw || null };
+    const j = ai.json || {};
+    const scenario = String(j.scenario_ar || '').trim();
+    const indicators = String(j.indicators_ar || '').trim();
+    const refute = String(j.refute_ar || '').trim();
+    let horizon = Number(j.horizon_days);
+    if (!isFinite(horizon)) horizon = 7;
+    horizon = Math.max(3, Math.min(14, Math.round(horizon)));
+    if (!scenario || !indicators || !refute) return { ok: false, reason: 'الموديل رجّع توقع ناقص (سيناريو أو علامات أو شرط إبطال فاضي)', created: made.length };
+    const horizonAt = new Date(Date.now() + horizon * 86400000).toISOString();
+    const evidence = items.map((x) => ({ title: String(x.title).slice(0, 160), source: x.source_name || null, url: x.source_url || null, at: x.published_at || null }));
+    const ins = await env.DB.prepare('INSERT INTO forecasts (thread_id, scenario_ar, horizon_days, horizon_at, evidence, indicators_ar, refute_ar, model, created_at, status) VALUES (?,?,?,?,?,?,?,?,?,?)')
+      .bind(t.id, scenario, horizon, horizonAt, JSON.stringify(evidence), indicators, refute, ai.model, now(), 'open').run();
+    made.push({ id: (ins.meta && ins.meta.last_row_id) || null, thread: t.title, scenario, horizon });
+  }
+  return { ok: true, created: made.length, forecasts: made, candidates: cands.length };
+}
+
+// ---------- تصحيح التوقعات عند ميعادها ----------
+async function runForecastScore(env, limit) {
+  await ensureTrack(env);
+  const due = await safeAll(env,
+    "SELECT * FROM forecasts WHERE status = 'open' AND horizon_at <= ? ORDER BY horizon_at LIMIT ?", now(), Number(limit) || 5);
+  const out = [];
+  for (const f of due) {
+    const newItems = await safeAll(env,
+      "SELECT title, source_name, source_url, published_at, added_at FROM thread_items WHERE thread_id = ? AND added_at > ? ORDER BY added_at DESC LIMIT 10",
+      f.thread_id, f.created_at);
+    if (!newItems.length) {
+      await env.DB.prepare("UPDATE forecasts SET status = 'scored', verdict = 'unresolved', scored_at = ?, score_note = ? WHERE id = ?")
+        .bind(now(), 'مفيش أي مادة جديدة في الخيط خلال المهلة، فمفيش دليل يحسم التوقع', f.id).run();
+      out.push({ id: f.id, verdict: 'unresolved' });
+      continue;
+    }
+    if (!env.AI) {
+      out.push({ id: f.id, verdict: null, reason: 'مفيش Workers AI binding' });
+      continue;
+    }
+    const lines = newItems.map((x, i) => (i + 1) + ') «' + String(x.title).slice(0, 160) + '» — ' + (x.source_name || 'مصدر') + ' — ' + String(x.published_at || '').slice(0, 10)).join('\n');
+    const prompt = 'التوقع اللي اتكتب:\n«' + f.scenario_ar + '»\n\nعلامات المتابعة: ' + f.indicators_ar +
+      '\nاللي يبطله: ' + f.refute_ar + '\n\nالأدلة الجديدة اللي ظهرت بعده:\n' + lines +
+      '\n\nقرارك في التوقع ده بناءً على الأدلة الجديدة بس. رد بـ JSON:\n' +
+      '{"verdict":"right|wrong|partial|unresolved","note_ar":"سبب القرار في جملة أو اتنين، مع ذكر رقم المادة اللي استندت عليها"}\n' +
+      'استخدم unresolved لو الأدلة الجديدة مالهاش علاقة بموضوع التوقع. متكتبش أي كلام بره الـJSON.';
+    const ai = await aiJson(env, prompt, 400);
+    if (!ai.ok) { out.push({ id: f.id, verdict: null, reason: ai.reason }); continue; }
+    const v = String((ai.json && ai.json.verdict) || '').toLowerCase();
+    const verdict = ['right', 'wrong', 'partial', 'unresolved'].includes(v) ? v : 'unresolved';
+    const note = String((ai.json && ai.json.note_ar) || '').slice(0, 600);
+    await env.DB.prepare("UPDATE forecasts SET status = 'scored', verdict = ?, scored_at = ?, score_note = ? WHERE id = ?")
+      .bind(verdict, now(), note, f.id).run();
+    out.push({ id: f.id, verdict, note });
+  }
+  return { due: due.length, scored: out.length, results: out };
+}
+
+// ---------- المشغّل الواحد اللي الكرون بينداه ----------
+async function runAllJobs(env, reason) {
+  await ensureTrack(env);
+  const last = await env.DB.prepare('SELECT started_at FROM track_runs ORDER BY id DESC LIMIT 1').first();
+  if (last && last.started_at) {
+    const at = Date.parse(String(last.started_at).replace(' ', 'T') + 'Z');
+    if (at && Date.now() - at < 20 * 60000) return { skipped: 'لسه فيه فحص شغال أو خلص قبل أقل من ٢٠ دقيقة' };
+  }
+  const track = await runTrack(env, reason);
+  const news = await runNews(env);
+  const clusters = await runClusters(env);
+  const forecasts = await runForecasts(env, 2);
+  const scoring = await runForecastScore(env, 5);
+  return { track, news, clusters, forecasts, scoring };
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
@@ -785,16 +1316,20 @@ export default {
       if (path === '/api/sync/modules' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
         await ensureModules(env);
+        await ensureTrack(env);
         const stmts = [];
         const s0 = (v) => (v == null ? null : String(v));
         for (const x of body.intake || []) {
           stmts.push({
-            sql: `INSERT INTO intake (id,item_id,url,platform,state,title,caption,publisher,published_at,thumbnail_url,media_path,media_bytes,duration_seconds,fetched_at,detail)
-                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            sql: `INSERT INTO intake (id,item_id,url,platform,state,title,caption,publisher,published_at,thumbnail_url,media_path,media_bytes,duration_seconds,fetched_at,detail,track_state,track_updated_at)
+                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                   ON CONFLICT(id) DO UPDATE SET item_id=excluded.item_id,url=excluded.url,platform=excluded.platform,state=excluded.state,
                     title=excluded.title,caption=excluded.caption,publisher=excluded.publisher,published_at=excluded.published_at,
-                    media_path=excluded.media_path,media_bytes=excluded.media_bytes,duration_seconds=excluded.duration_seconds,detail=excluded.detail`,
-            args: [Number(x.id), x.item_id == null ? null : Number(x.item_id), String(x.url), String(x.platform), String(x.state), s0(x.title), s0(x.caption), s0(x.publisher), s0(x.published_at), s0(x.thumbnail_url), s0(x.media_path), x.media_bytes == null ? null : Number(x.media_bytes), x.duration_seconds == null ? null : Number(x.duration_seconds), s0(x.fetched_at), s0(x.detail)],
+                    thumbnail_url=COALESCE(excluded.thumbnail_url, intake.thumbnail_url),
+                    media_path=excluded.media_path,media_bytes=excluded.media_bytes,duration_seconds=excluded.duration_seconds,
+                    fetched_at=COALESCE(excluded.fetched_at, intake.fetched_at),detail=excluded.detail,
+                    track_state=excluded.track_state,track_updated_at=excluded.track_updated_at`,
+            args: [Number(x.id), x.item_id == null ? null : Number(x.item_id), String(x.url), String(x.platform), String(x.state), s0(x.title), s0(x.caption), s0(x.publisher), s0(x.published_at), s0(x.thumbnail_url), s0(x.media_path), x.media_bytes == null ? null : Number(x.media_bytes), x.duration_seconds == null ? null : Number(x.duration_seconds), s0(x.fetched_at), s0(x.detail), (/transcript_ar/.test(String(x.detail || '')) ? 'checking' : 'transcribing'), now()],
           });
         }
         for (const x of body.claims || []) {
@@ -1088,19 +1623,23 @@ export default {
 
       // ===== الرصد =====
       if (path === '/api/radar' && method === 'GET') {
+        await ensureTrack(env);
         const counts = await env.DB.prepare(
           'SELECT (SELECT count(*) FROM intake) AS intake, (SELECT count(*) FROM claims) AS claims'
         ).first();
         const { results } = await env.DB.prepare(
           `SELECT i.id, i.item_id, i.platform, i.state, i.publisher, i.title, i.published_at, i.url,
+                  i.fetched_at, i.track_state, i.track_reason,
                   (SELECT count(*) FROM claims c WHERE c.item_id = i.item_id) AS claims,
-                  (SELECT count(*) FROM claim_evidence e JOIN claims c2 ON c2.id = e.claim_id WHERE c2.item_id = i.item_id) AS evidence
+                  (SELECT count(*) FROM claim_evidence e JOIN claims c2 ON c2.id = e.claim_id WHERE c2.item_id = i.item_id) AS evidence,
+                  (SELECT max(checked_at) FROM item_checks k WHERE k.item_id = i.item_id) AS last_check
              FROM intake i ORDER BY i.id DESC LIMIT 100`
         ).all();
         return json({ counts, items: results });
       }
 
       if ((m = path.match(/^\/api\/radar\/(\d+)$/)) && method === 'GET') {
+        await ensureTrack(env);
         const id = Number(m[1]);
         const intake = await env.DB.prepare('SELECT * FROM intake WHERE id = ?').bind(id).first();
         if (!intake) return json({ error: 'المادة غير موجودة' }, 404);
@@ -1110,7 +1649,8 @@ export default {
         for (const c of claims) {
           c.evidence = (await env.DB.prepare('SELECT id, source_url, excerpt, stance, added_at FROM claim_evidence WHERE claim_id = ? ORDER BY id').bind(c.id).all()).results;
         }
-        return json({ intake, detail, claims });
+        const checks = await safeAll(env, 'SELECT scope, ref, page, reactions, comments, shares, clicks, views, engagements, followers, price, price_unit, ok, reason, source, checked_at FROM item_checks WHERE item_id = ? ORDER BY checked_at DESC LIMIT 30', intake.item_id == null ? -1 : intake.item_id);
+        return json({ intake, detail, claims, checks });
       }
 
       // ===== فحص الادعاءات =====
@@ -2249,12 +2789,128 @@ export default {
         return json({ entries: results });
       }
 
+      // ===== التتبع: آخر الفحوص وسلاسل الأرقام والحالات =====
+      if (path === '/api/track' && method === 'GET') {
+        await ensureTrack(env);
+        const runs = await safeAll(env, 'SELECT * FROM track_runs ORDER BY id DESC LIMIT 10');
+        const postLatest = await safeAll(env,
+          "SELECT c.ref, c.item_id, c.page, c.reactions, c.comments, c.shares, c.clicks, c.ok, c.reason, c.checked_at, (SELECT title FROM content_items ci WHERE ci.id = c.item_id) AS title, (SELECT url FROM posts p WHERE p.external_id = c.ref) AS url FROM item_checks c JOIN (SELECT ref, max(checked_at) AS m FROM item_checks WHERE scope = 'post' GROUP BY ref) x ON x.ref = c.ref AND x.m = c.checked_at WHERE c.scope = 'post' ORDER BY c.checked_at DESC LIMIT 60");
+        const postHist = await safeAll(env, "SELECT ref, reactions, comments, shares, checked_at FROM item_checks WHERE scope = 'post' AND checked_at >= datetime('now','-3 days') ORDER BY checked_at");
+        const pageLatest = await safeAll(env,
+          "SELECT c.ref, c.page, c.engagements, c.views, c.followers, c.ok, c.reason, c.checked_at FROM item_checks c JOIN (SELECT ref, max(checked_at) AS m FROM item_checks WHERE scope = 'page' GROUP BY ref) x ON x.ref = c.ref AND x.m = c.checked_at WHERE c.scope = 'page' ORDER BY c.page");
+        const pageHist = await safeAll(env, "SELECT ref, engagements, views, followers, checked_at FROM item_checks WHERE scope = 'page' AND checked_at >= datetime('now','-3 days') ORDER BY checked_at");
+        const intake = await safeAll(env, 'SELECT id, item_id, url, platform, publisher, published_at, fetched_at, state, track_state, track_reason FROM intake ORDER BY id DESC LIMIT 50');
+        const fails = await safeAll(env, 'SELECT scope, ref, page, reason, checked_at FROM item_checks WHERE ok = 0 ORDER BY id DESC LIMIT 12');
+        const prices = await safeAll(env, 'SELECT kind, day, value, unit, source, url FROM price_points ORDER BY day DESC, kind LIMIT 40');
+        const byRef = (rows, key) => {
+          const m = {};
+          for (const r of rows) { if (!m[r.ref]) m[r.ref] = []; m[r.ref].push({ at: r.checked_at, v: r[key] }); }
+          return m;
+        };
+        const ph = byRef(postHist, 'reactions');
+        const gh = byRef(pageHist, 'engagements');
+        const states = { new: 0, transcribing: 0, checking: 0, complete: 0, failed: 0 };
+        for (const r of intake) { const k = r.track_state || 'new'; if (states[k] == null) states[k] = 0; states[k]++; }
+        return json({
+          generated_at: now(),
+          runs,
+          last_run: runs[0] || null,
+          posts: postLatest.map((p) => Object.assign({}, p, { series: (ph[p.ref] || []).slice(-12) })),
+          pages: pageLatest.map((p) => Object.assign({}, p, { series: (gh[p.ref] || []).slice(-12) })),
+          intake,
+          states,
+          failures: fails,
+          prices,
+        });
+      }
+
+      if (path === '/api/track/run' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const out = await runAllJobs(env, 'manual:' + me.email);
+        await audit(env, me.email, 'track.run', 'platform', null, 'checked ' + (out.track ? out.track.checked : 0));
+        return json({ ok: true, result: out });
+      }
+
+      if ((m = path.match(/^\/api\/track\/item\/(\d+)$/)) && method === 'GET') {
+        await ensureTrack(env);
+        const id = Number(m[1]);
+        const checks = await safeAll(env, 'SELECT scope, ref, page, reactions, comments, shares, clicks, views, engagements, followers, price, price_unit, ok, reason, source, checked_at FROM item_checks WHERE item_id = ? ORDER BY checked_at DESC LIMIT 40', id);
+        const item = await env.DB.prepare('SELECT id, title, source_name, source_url, status FROM content_items WHERE id = ?').bind(id).first();
+        const intake = await env.DB.prepare('SELECT id, item_id, url, platform, publisher, published_at, fetched_at, track_state, track_reason FROM intake WHERE item_id = ? ORDER BY id DESC LIMIT 1').bind(id).first();
+        return json({ item_id: id, item: item || null, intake: intake || null, checks });
+      }
+
+      // ===== رصد الأخبار من برّه =====
+      if (path === '/api/news' && method === 'GET') {
+        await ensureTrack(env);
+        const sources = await safeAll(env,
+          "SELECT s.id, s.name, s.url, n.last_fetch_at, n.last_ok_at, n.last_count, n.last_error FROM sources s LEFT JOIN news_sources n ON n.feed_url = s.url WHERE s.active = 1 ORDER BY s.name");
+        const items = await safeAll(env, "SELECT id, source_name, title, link, published_at, fetched_at, thread_id FROM news_items ORDER BY COALESCE(published_at, fetched_at) DESC LIMIT 60");
+        const threads = await safeAll(env, "SELECT id, title, item_count, source_count, importance, importance_reason, first_seen, last_seen FROM threads WHERE item_count >= 2 ORDER BY importance DESC, last_seen DESC LIMIT 25");
+        for (const t of threads) {
+          t.items = await safeAll(env, 'SELECT source_name, source_url, title, published_at FROM thread_items WHERE thread_id = ? ORDER BY added_at DESC LIMIT 8', t.id);
+        }
+        const counts = await env.DB.prepare("SELECT (SELECT count(*) FROM news_items) AS items, (SELECT count(*) FROM news_items WHERE fetched_at >= datetime('now','-1 day')) AS today, (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM news_sources WHERE last_error IS NULL) AS sources_ok, (SELECT count(*) FROM news_sources WHERE last_error IS NOT NULL) AS sources_bad").first();
+        return json({ generated_at: now(), counts, sources, items, threads });
+      }
+
+      if (path === '/api/news/run' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const n = await runNews(env, Number(body.sources) || NEWS_PER_RUN);
+        const c = await runClusters(env);
+        await audit(env, me.email, 'news.run', 'platform', null, 'added ' + n.added);
+        return json({ ok: true, news: n, clusters: c });
+      }
+
+      // ===== التنبؤ =====
+      if (path === '/api/forecast' && method === 'GET') {
+        await ensureTrack(env);
+        const rows = await safeAll(env, 'SELECT * FROM forecasts ORDER BY id DESC LIMIT 100');
+        const stats = { total: rows.length, open: 0, scored: 0, right: 0, wrong: 0, partial: 0, unresolved: 0 };
+        for (const f of rows) {
+          if (f.status === 'open') stats.open++;
+          else {
+            stats.scored++;
+            if (f.verdict === 'right') stats.right++;
+            else if (f.verdict === 'wrong') stats.wrong++;
+            else if (f.verdict === 'partial') stats.partial++;
+            else stats.unresolved++;
+          }
+        }
+        const decided = stats.right + stats.wrong + stats.partial;
+        stats.hit_rate = decided ? Math.round((stats.right / decided) * 1000) / 10 : null;
+        const ready = await env.DB.prepare("SELECT count(*) AS n FROM threads t WHERE t.item_count >= 3 AND t.source_count >= 2 AND NOT EXISTS (SELECT 1 FROM forecasts f WHERE f.thread_id = t.id AND f.status = 'open')").first();
+        const threads = await safeAll(env, 'SELECT id, title, item_count, source_count, importance, importance_reason FROM threads WHERE item_count >= 2 ORDER BY importance DESC, last_seen DESC LIMIT 20');
+        for (const t of threads) {
+          t.items = await safeAll(env, 'SELECT source_name, source_url, title, published_at FROM thread_items WHERE thread_id = ? ORDER BY added_at DESC LIMIT 8', t.id);
+        }
+        return json({ generated_at: now(), ai: { bound: !!env.AI, model: AI_MODEL }, stats, ready_threads: (ready && ready.n) || 0, forecasts: rows, threads });
+      }
+
+      if (path === '/api/forecast/run' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const r = await runForecasts(env, Number(body.limit) || 3);
+        await audit(env, me.email, 'forecast.run', 'platform', null, 'created ' + (r.created || 0));
+        return json(r);
+      }
+
+      if (path === '/api/forecast/score' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const r = await runForecastScore(env, Number(body.limit) || 5);
+        await audit(env, me.email, 'forecast.score', 'platform', null, 'scored ' + (r.scored || 0));
+        return json(r);
+      }
+
       return json({ error: 'not found' }, 404);
     } catch (err) {
       const msg = String(err.message || err);
       const status = /invalid credentials/.test(msg) ? 401 : /not found/.test(msg) ? 404 : /already has a password|invalid setup key|disabled/.test(msg) ? 409 : 400;
       return json({ error: msg }, status);
     }
+  },
+  async scheduled(event, env, ctx) {
+    // الكرون: الفحص الدوري من العامل نفسه، من غير أي caller خارجي.
+    ctx.waitUntil(runAllJobs(env, 'cron:' + String((event && event.cron) || '')).catch(() => {}));
   },
 };
 

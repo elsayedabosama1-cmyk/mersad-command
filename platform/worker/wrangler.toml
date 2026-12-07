@@ -10,6 +10,14 @@ binding = "DB"
 database_name = "mirsad_db"
 database_id = "ffb2ca2a-a4cb-4de9-a9ef-2758fcfc34d7"
 
+# Workers AI: بيستخدمه التنبؤ، من غير أي مفتاح خارجي.
+[ai]
+binding = "AI"
+
+# الكرون اللي بيشغّل الفحص الدوري من العامل نفسه (كل ٣٠ دقيقة).
+[triggers]
+crons = ["*/30 * * * *"]
+
 [observability]
 enabled = true
 
