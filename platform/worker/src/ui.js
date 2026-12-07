@@ -58,6 +58,10 @@ border:1px solid var(--ln);background:var(--card2);color:var(--tx);cursor:pointe
 @keyframes radarsweep{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
 @media (prefers-reduced-motion: reduce){.radarico .sweep{animation:none}}
 nav button.hasico{display:inline-flex;align-items:center}
+.nico{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;margin-inline-end:5px;color:currentColor;opacity:.8;flex:0 0 auto}
+.nico svg{display:block}
+nav button.on .nico{opacity:1}
+nav button.on .radarico{color:inherit}
 .wkh{color:var(--gold);font-size:12.5px;font-weight:700;margin:12px 0 6px}
 #wkpanel:not(:empty){border-top:1px solid var(--ln);margin-top:10px}
 #wkpanel .row{margin:0 0 6px}
@@ -188,10 +192,26 @@ function loginView(msg){
   .then(function(r){localStorage.setItem(K,r.token);boot()})
   .catch(function(e){q('#err').textContent='تعذّر الدخول: '+e.message})};
 }
+var NIC={
+ home:'<path d="M4 11.2 12 4l8 7.2"/><path d="M6.5 10.4V19.5h11V10.4"/><path d="M10 19.5v-4.2h4v4.2"/>',
+ studio:'<rect x="3.2" y="6" width="17.6" height="12.6" rx="2"/><path d="M3.2 10.2h17.6"/><path d="M7.2 6v4.2M12 6v4.2M16.8 6v4.2"/>',
+ week:'<rect x="3.4" y="5.2" width="17.2" height="14.6" rx="2"/><path d="M3.4 9.6h17.2M8 3.4v3.4M16 3.4v3.4"/><path d="M7.4 13h3.2M13.4 13h3.2M7.4 16.4h3.2"/>',
+ assets:'<rect x="3.4" y="4.6" width="17.2" height="4.2" rx="1.2"/><path d="M5.2 8.8V19.4h13.6V8.8"/><path d="M10 12.4h4"/>',
+ agenda:'<path d="M20.8 4.2 3.6 10.6l6.4 2.6 2.6 6.4 8.2-15.4Z"/><path d="M10 13.2 20.8 4.2"/>',
+ content:'<path d="M6.2 3.6h7.6l4 4v12.8H6.2z"/><path d="M13.8 3.6v4h4"/><path d="M9.2 12.4h5.6M9.2 15.8h5.6"/>',
+ claims:'<path d="M4.4 5.4h15.2v9.4h-6.9l-3.9 4v-4H4.4z"/><path d="M9.2 10l1.9 1.9 3.7-3.7"/>',
+ intel:'<circle cx="10.6" cy="10.6" r="5.9"/><path d="M14.9 14.9 20.6 20.6"/>',
+ numbers:'<path d="M4.4 19.6V13M9.2 19.6V7.6M14 19.6v-4.6M18.8 19.6V4.6"/>',
+ prices:'<path d="M12.6 3.4H20.6v8l-9.2 9.2-8-8 9.2-9.2Z"/><circle cx="16.7" cy="7.3" r="1.5"/>',
+ videos:'<rect x="3.4" y="6.2" width="12.6" height="11.6" rx="2"/><path d="M16 12l4.6-3.1v6.2L16 12Z"/>',
+ rights:'<path d="M12 4.2v15.6M7.4 19.8h9.2M4.2 7.6h15.6"/><path d="M4.2 7.6 2.2 12.6h4L4.2 7.6Z"/><path d="M19.8 7.6l-2 5h4l-2-5Z"/>',
+ tasks:'<rect x="5.4" y="4.4" width="13.2" height="15.8" rx="1.6"/><path d="M9.4 4.4V3.2h5.2v1.2"/><path d="M9 9h6M9 12.6h6M9 16.2h3.6"/>',
+ settings:'<circle cx="12" cy="12" r="3.1"/><path d="M12 2.9v2.3M12 18.8v2.3M5.2 5.2l1.6 1.6M17.2 17.2l1.6 1.6M2.9 12h2.3M18.8 12h2.3M5.2 18.8l1.6-1.6M17.2 6.8l1.6-1.6"/>'
+};
 function navHTML(){
  function row(list,cls){return '<div class="navrow '+cls+'">'+list.map(function(t){
-   var ico=t[0]==='watch'?'<span class="radarico" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".5"/><circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".35"/><g class="sweep"><path d="M12 12 L12 3.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12 12 L18.6 6.6" stroke="currentColor" stroke-width="1.1" opacity=".45"/></g><circle cx="12" cy="12" r="1.7" fill="currentColor"/></svg></span>':'';
-   return '<button data-act="tab" data-id="'+t[0]+'" class="'+(ST.tab===t[0]?'on':'')+(t[0]==='watch'?' hasico':'')+'">'+ico+t[1]+'</button>'}).join('')+'</div>'}
+   var ico=t[0]==='watch'?'<span class="nico radarico" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="1.5" opacity=".5"/><circle cx="12" cy="12" r="5" fill="none" stroke="currentColor" stroke-width="1.1" opacity=".35"/><g class="sweep"><path d="M12 12 L12 3.2" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M12 12 L18.6 6.6" stroke="currentColor" stroke-width="1.1" opacity=".45"/></g><circle cx="12" cy="12" r="1.7" fill="currentColor"/></svg></span>':(NIC[t[0]]?'<span class="nico" aria-hidden="true"><svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">'+NIC[t[0]]+'</svg></span>':'');
+   return '<button data-act="tab" data-id="'+t[0]+'" class="'+(ST.tab===t[0]?'on':'')+' hasico">'+ico+t[1]+'</button>'}).join('')+'</div>'}
  return row(TA,'a')+row(TB,'b');
 }
 function boot(){
