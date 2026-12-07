@@ -172,7 +172,7 @@ async function fbAccounts(env, force) {
   if (!token) return { ok: false, reason: 'مفيش رمز فيسبوك مضبوط على الخادم (FB_USER_TOKEN)', pages: [] };
   if (!force && FB_CACHE.data && Date.now() - FB_CACHE.at < FB_TTL_MS) return FB_CACHE.data;
   try {
-    const r = await fetch(FB_API + '/me/accounts?fields=id,name,tasks,access_token&limit=100&access_token=' + encodeURIComponent(token));
+    const r = await fetch(FB_API + '/me/accounts?fields=id,name,tasks,verification_status,picture.type(large){url},cover{source}&limit=100&access_token=' + encodeURIComponent(token));
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.error) {
       const res = { ok: false, reason: 'فيسبوك رفض الطلب: ' + String((j.error && j.error.message) || r.status), pages: [] };
@@ -182,6 +182,10 @@ async function fbAccounts(env, force) {
     const pages = (j.data || []).map((p) => ({
       id: String(p.id), name: String(p.name || ''), tasks: p.tasks || [],
       can_post: (p.tasks || []).includes('CREATE_CONTENT'), access_token: p.access_token || null,
+      picture: (p.picture && p.picture.data && p.picture.data.url) || null,
+      cover: (p.cover && p.cover.source) || null,
+      verified: String(p.verification_status || '') === 'blue_verified',
+      verification_status: p.verification_status || null,
     }));
     const res = { ok: true, reason: null, pages };
     FB_CACHE = { at: Date.now(), data: res };
@@ -2419,6 +2423,76 @@ export default {
 
       // ===== الرئيسية: حالة التشغيل من نظرة، وكل رقم بتاريخه ومصدره =====
       // ===== شاشة الرئيسية: حسابات حقيقية من D1 =====
+      // ===== لوحة القيادة: أرقام حقيقية من قاعدة البيانات ومن Graph، وبلا نسب مخترعة =====
+      if (path === '/api/dashboard' && method === 'GET') {
+        await ensureTrack(env);
+        const acct = await fbAccounts(env, false);
+        const pages = (acct.pages || []).map((p) => ({ id: p.id, name: p.name, picture: p.picture, cover: p.cover, verified: p.verified, can_post: p.can_post }));
+        const win = (n) => `datetime('now','-${n} days')`;
+        const days = Number(url.searchParams.get('days')) || 7;
+        const winSql = win([7, 30, 90].indexOf(days) >= 0 ? days : 7);
+
+        // آخر فحص لكل صفحة، واللي قبله: الدلتا بتتحسب بس لو الفحص اللي قبله موجود
+        const pageNow = await safeAll(env,
+          `WITH r AS (SELECT page, ref, followers, checked_at, ROW_NUMBER() OVER (PARTITION BY page, ref ORDER BY checked_at DESC) rn
+             FROM item_checks WHERE scope = 'page' AND followers IS NOT NULL)
+           SELECT page, SUM(followers) AS followers, MAX(checked_at) AS at FROM r WHERE rn = 1 GROUP BY page`);
+        const pagePrev = await safeAll(env,
+          `WITH r AS (SELECT page, ref, followers, checked_at, ROW_NUMBER() OVER (PARTITION BY page, ref ORDER BY checked_at DESC) rn
+             FROM item_checks WHERE scope = 'page' AND followers IS NOT NULL)
+           SELECT page, SUM(followers) AS followers, MAX(checked_at) AS at FROM r WHERE rn = 2 GROUP BY page`);
+        const postNow = await safeAll(env,
+          `WITH r AS (SELECT ref, reactions, comments, shares, checked_at, ROW_NUMBER() OVER (PARTITION BY ref ORDER BY checked_at DESC) rn
+             FROM item_checks WHERE scope = 'post')
+           SELECT COALESCE(SUM(reactions),0) AS reactions, COALESCE(SUM(comments),0) AS comments, COALESCE(SUM(shares),0) AS shares, MAX(checked_at) AS at FROM r WHERE rn = 1`);
+        const postPrev = await safeAll(env,
+          `WITH r AS (SELECT ref, reactions, comments, shares, checked_at, ROW_NUMBER() OVER (PARTITION BY ref ORDER BY checked_at DESC) rn
+             FROM item_checks WHERE scope = 'post')
+           SELECT COALESCE(SUM(reactions),0) AS reactions, COALESCE(SUM(comments),0) AS comments, COALESCE(SUM(shares),0) AS shares FROM r WHERE rn = 2`);
+        const sumF = (rows) => rows.reduce((a, x) => a + (Number(x.followers) || 0), 0);
+        const inter = (row) => row ? (Number(row.reactions) || 0) + (Number(row.comments) || 0) + (Number(row.shares) || 0) : 0;
+        const followers = sumF(pageNow);
+        const followersPrev = sumF(pagePrev);
+        const interactions = inter(postNow[0]);
+        const interactionsPrev = inter(postPrev[0]);
+        const published = await safeFirst(env, 'SELECT count(*) AS n FROM posts');
+        const newsToday = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE fetched_at >= datetime('now','-1 day')");
+        const newsPrev = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE fetched_at >= datetime('now','-2 days') AND fetched_at < datetime('now','-1 day')");
+        const delta = (now, prev) => (prev == null || !isFinite(prev) || prev <= 0 || now == null) ? null : Math.round(((now - prev) / prev) * 100);
+
+        // سلسلة يومية حقيقية: المنشورات المنشورة في اليوم ده
+        const series = await safeAll(env,
+          `SELECT date(COALESCE(published_at, created_at)) AS d, count(*) AS n FROM posts
+            WHERE COALESCE(published_at, created_at) >= ${winSql} GROUP BY d ORDER BY d`);
+        const seriesMap = {};
+        series.forEach((r) => { seriesMap[r.d] = Number(r.n) || 0; });
+        const out = [];
+        for (let i = days - 1; i >= 0; i--) {
+          const d = new Date(Date.now() - i * 86400000).toISOString().slice(0, 10);
+          out.push({ day: d, n: seriesMap[d] || 0 });
+        }
+
+        const waiting = await safeAll(env,
+          "SELECT id, title, source_name, source_url, published_at FROM thread_items ORDER BY added_at DESC LIMIT 6");
+        const acts = await safeAll(env,
+          "SELECT id, reason, started_at, finished_at, ok, checked, failed FROM track_runs ORDER BY id DESC LIMIT 6");
+        const lastRun = acts[0] || null;
+
+        return json({
+          generated_at: now(),
+          pages, pages_ok: !!acct.ok, pages_reason: acct.reason || null,
+          kpi: {
+            followers: { value: followers, delta: delta(followers, pagePrev.length ? followersPrev : null), label: 'متابعين (page_follows)' },
+            interactions: { value: interactions, delta: delta(interactions, postPrev.length ? interactionsPrev : null), label: 'تفاعلات = reactions + comments + shares' },
+            published: { value: Number(published && published.n) || 0, delta: null, label: 'منشور منشور فعلاً' },
+            news: { value: Number(newsToday && newsToday.n) || 0, delta: delta(Number(newsToday && newsToday.n) || 0, Number(newsPrev && newsPrev.n) || null), label: 'مادة إخبارية في آخر ٢٤ ساعة' },
+          },
+          chart: { days, series: out, metric: 'منشورات منشورة في اليوم' },
+          pages_followers: pageNow,
+          waiting, activity: acts, last_run: lastRun,
+        });
+      }
+
       if (path === '/api/accounts' && method === 'GET') {
         await ensureModules(env);
         await ensureStudio(env);
