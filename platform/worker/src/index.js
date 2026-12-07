@@ -2444,7 +2444,8 @@ export default {
         const postNow = await safeAll(env,
           `WITH r AS (SELECT ref, reactions, comments, shares, checked_at, ROW_NUMBER() OVER (PARTITION BY ref ORDER BY checked_at DESC) rn
              FROM item_checks WHERE scope = 'post')
-           SELECT COALESCE(SUM(reactions),0) AS reactions, COALESCE(SUM(comments),0) AS comments, COALESCE(SUM(shares),0) AS shares, MAX(checked_at) AS at FROM r WHERE rn = 1`);
+           SELECT COALESCE(SUM(reactions),0) AS reactions, COALESCE(SUM(comments),0) AS comments, COALESCE(SUM(shares),0) AS shares,
+                  COUNT(reactions) + COUNT(comments) + COUNT(shares) AS known_n, MAX(checked_at) AS at FROM r WHERE rn = 1`);
         const postPrev = await safeAll(env,
           `WITH r AS (SELECT ref, reactions, comments, shares, checked_at, ROW_NUMBER() OVER (PARTITION BY ref ORDER BY checked_at DESC) rn
              FROM item_checks WHERE scope = 'post')
@@ -2453,7 +2454,8 @@ export default {
         const inter = (row) => row ? (Number(row.reactions) || 0) + (Number(row.comments) || 0) + (Number(row.shares) || 0) : 0;
         const followers = sumF(pageNow);
         const followersPrev = sumF(pagePrev);
-        const interactions = inter(postNow[0]);
+        const interactionsKnown = Number(postNow[0] && postNow[0].known_n) > 0;
+        const interactions = interactionsKnown ? inter(postNow[0]) : null;
         const interactionsPrev = inter(postPrev[0]);
         const published = await safeFirst(env, 'SELECT count(*) AS n FROM posts');
         const newsToday = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE fetched_at >= datetime('now','-1 day')");
@@ -2483,7 +2485,7 @@ export default {
           pages, pages_ok: !!acct.ok, pages_reason: acct.reason || null,
           kpi: {
             followers: { value: followers, delta: delta(followers, pagePrev.length ? followersPrev : null), label: 'متابعين (page_follows)' },
-            interactions: { value: interactions, delta: delta(interactions, postPrev.length ? interactionsPrev : null), label: 'تفاعلات = reactions + comments + shares' },
+            interactions: { value: interactions, delta: (interactions == null || !postPrev.length) ? null : delta(interactions, interactionsPrev), label: 'تفاعلات = reactions + comments + shares', known: interactionsKnown, reason: interactionsKnown ? null : 'الفحص ما رجّعش أرقام تفاعل لسه' },
             published: { value: Number(published && published.n) || 0, delta: null, label: 'منشور منشور فعلاً' },
             news: { value: Number(newsToday && newsToday.n) || 0, delta: delta(Number(newsToday && newsToday.n) || 0, Number(newsPrev && newsPrev.n) || null), label: 'مادة إخبارية في آخر ٢٤ ساعة' },
           },
