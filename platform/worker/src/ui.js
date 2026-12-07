@@ -432,6 +432,7 @@ function tasks(){
 }
 function taskAr(s){return {open:'مفتوحة',sent:'مرسلة',answered:'تم الرد',closed:'مغلقة'}[s]||s}
 function taskKind(k){return {question:'سؤال',missing_info:'معلومة ناقصة',comment_request:'طلب تعليق',assignment:'تكليف'}[k]||k}
+function stateAr(s){return {draft:'مسودة',pending_approval:'ينتظر الموافقة',approved:'معتمد',scheduled:'مجدول',published:'منشور',rejected:'مرفوض',frozen:'مجمّد'}[s]||s}
 function reasonAr(r){
  if(!r)return 'غير متاح';
  var i=String(r).indexOf(':'),k=(i<0?String(r):String(r).slice(0,i)).trim(),v=i<0?'':String(r).slice(i+1);
