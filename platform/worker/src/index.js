@@ -309,10 +309,15 @@ export default {
       }
 
       if (path === '/api/items' && method === 'GET') {
-        const { results } = await env.DB.prepare(
-          'SELECT id, kind, title, status, current_version, source_name, source_url, observed_at FROM content_items ORDER BY id DESC LIMIT 100'
-        ).all();
-        return json({ items: results });
+        const q = (url.searchParams.get('q') || '').trim();
+        const limit = Math.min(Number(url.searchParams.get('limit') || 100) || 100, 500);
+        const cols = 'id, kind, title, status, current_version, source_name, source_url, observed_at';
+        const stmt = q
+          ? env.DB.prepare(`SELECT ${cols} FROM content_items WHERE title LIKE ? OR body LIKE ? OR source_name LIKE ? ORDER BY id DESC LIMIT ?`)
+              .bind(`%${q}%`, `%${q}%`, `%${q}%`, limit)
+          : env.DB.prepare(`SELECT ${cols} FROM content_items ORDER BY id DESC LIMIT ?`).bind(limit);
+        const { results } = await stmt.all();
+        return json({ items: results, query: q || null, limit });
       }
 
       if (path === '/api/items' && method === 'POST') {

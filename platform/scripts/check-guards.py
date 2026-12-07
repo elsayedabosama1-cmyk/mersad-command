@@ -14,6 +14,7 @@ import argparse
 import json
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -69,7 +70,7 @@ def main():
         return ok
 
     # 0) دليل على أن المحتوى الحقيقي وصل: أحد منشورات اليوم من اللقطة
-    st, items = call(a.worker, '/api/items', token=token)
+    st, items = call(a.worker, '/api/items?q=' + urllib.parse.quote('الذهب النهاردة'), token=token)
     found = [i for i in items.get('items', []) if 'الذهب النهاردة' in (i.get('title') or '')]
     steps.append({'step': 'real content readable through the API', 'status': st,
                   'found': found[:2], 'items_returned': len(items.get('items', []))})
