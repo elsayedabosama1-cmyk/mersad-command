@@ -17,6 +17,7 @@ import * as wn from '../lib/warnings.js';
 import * as kg from '../lib/graph.js';
 import * as fo from '../lib/forensics.js';
 import * as gp from '../lib/gaps.js';
+import * as fu from '../lib/followups.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -314,6 +315,10 @@ export function createServer({ db }) {
     ['GET', /^\/api\/gaps$/, {}, (c) => ({ status: 200, body: { gaps: gp.listGaps(db, { status: c.url.searchParams.get('status') || 'open' }) } })],
     ['POST', /^\/api\/gaps\/detect$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: gp.detect(db, c.user.id, { windowHours: Number(c.body.window_hours || 24) }) })],
     ['POST', /^\/api\/gaps\/(\d+)\/convert$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: gp.convert(db, c.user.id, Number(c.params[0]), { status: c.body.status || 'converted' }) })],
+    ['GET', /^\/api\/followups$/, {}, (c) => ({ status: 200, body: { tasks: fu.listTasks(db, { status: c.url.searchParams.get('status') || 'open', itemId: c.url.searchParams.get('item_id') ? Number(c.url.searchParams.get('item_id')) : null }) } })],
+    ['POST', /^\/api\/items\/(\d+)\/followups$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: fu.generate(db, c.user.id, { itemId: Number(c.params[0]), gapId: c.body.gap_id ? Number(c.body.gap_id) : null }) })],
+    ['POST', /^\/api\/followups\/(\d+)\/assign$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: fu.assignTask(db, c.user.id, Number(c.params[0]), { assignee: Number(c.body.assignee), dueOn: c.body.due_on || null }) })],
+    ['POST', /^\/api\/followups\/(\d+)\/advance$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: fu.advance(db, c.user.id, Number(c.params[0]), { to: c.body.to, response: c.body.response || null }) })],
 
 
     // Best time predictor (real comment engagement by hour)
