@@ -144,6 +144,10 @@ async function ensureStudio(env) {
        text TEXT,
        created_at TEXT NOT NULL)`
   ).run();
+  // مقطع المشهد من الفيديو المحمّل: بداية ونهاية بالثواني (اختياري).
+  for (const col of ['clip_start REAL', 'clip_end REAL']) {
+    try { await env.DB.prepare('ALTER TABLE studio_scenes ADD COLUMN ' + col).run(); } catch (e) { /* موجود بالفعل */ }
+  }
   STUDIO_READY = true;
 }
 async function createStudioProject(env, me, name) {
@@ -2675,7 +2679,7 @@ export default {
         await ensureStudio(env);
         const p = await env.DB.prepare('SELECT * FROM studio_projects WHERE id = ?').bind(Number(m[1])).first();
         if (!p) return json({ error: 'المشروع غير موجود' }, 404);
-        const scenes = await safeAll(env, 'SELECT id, position, title, text FROM studio_scenes WHERE project_id = ? ORDER BY position, id', p.id);
+        const scenes = await safeAll(env, 'SELECT id, position, title, text, clip_start, clip_end FROM studio_scenes WHERE project_id = ? ORDER BY position, id', p.id);
         return json({ project: p, scenes });
       }
       if ((m = path.match(/^\/api\/studio\/projects\/(\d+)$/)) && method === 'POST') {
@@ -2691,8 +2695,12 @@ export default {
         await env.DB.prepare('DELETE FROM studio_scenes WHERE project_id = ?').bind(id).run();
         for (let i = 0; i < scenes.length; i++) {
           const sc = scenes[i] || {};
-          await env.DB.prepare('INSERT INTO studio_scenes (project_id, position, title, text, created_at) VALUES (?,?,?,?,?)')
-            .bind(id, i, String(sc.title || 'مشهد ' + (i + 1)).slice(0, 120), String(sc.text || '').slice(0, 4000), t).run();
+          const cs = Number(sc.clip_start);
+          const ce = Number(sc.clip_end);
+          const csV = Number.isFinite(cs) && cs >= 0 ? cs : null;
+          const ceV = Number.isFinite(ce) && ce > 0 ? ce : null;
+          await env.DB.prepare('INSERT INTO studio_scenes (project_id, position, title, text, clip_start, clip_end, created_at) VALUES (?,?,?,?,?,?,?)')
+            .bind(id, i, String(sc.title || 'مشهد ' + (i + 1)).slice(0, 120), String(sc.text || '').slice(0, 4000), csV, ceV, t).run();
         }
         await audit(env, me.email, 'studio.save', 'studio_projects', id, 'scenes ' + scenes.length);
         return json({ ok: true, id, name: nm, scenes: scenes.length, saved_at: t });
