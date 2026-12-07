@@ -239,7 +239,7 @@ export default {
           .bind(await sha256hex(token), user.id, expires)
           .run();
         await audit(env, user.email, 'auth.login', 'users', user.id);
-        return json({ token, user: { id: user.id, email: user.email, name: user.name, role: user.role } });
+        return json({ token, expires_at: expires, session_days: SESSION_DAYS, user: { id: user.id, email: user.email, name: user.name, role: user.role } });
       }
 
       // كل ما يلي يتطلب جلسة
@@ -247,7 +247,7 @@ export default {
       if (!auth) return json({ error: 'authentication required' }, 401);
       const me = auth.user;
 
-      if (path === '/api/me' && method === 'GET') return json({ user: me });
+      if (path === '/api/me' && method === 'GET') return json({ user: me, session_expires_at: me.expires_at, session_days: SESSION_DAYS });
 
       if (path === '/api/me/password' && method === 'POST') {
         const current = String(body.current || '');
