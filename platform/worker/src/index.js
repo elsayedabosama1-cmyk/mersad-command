@@ -2469,13 +2469,19 @@ export default {
           `WITH r AS (SELECT ref, reactions, comments, shares, checked_at, ROW_NUMBER() OVER (PARTITION BY ref ORDER BY checked_at DESC) rn
              FROM item_checks WHERE scope = 'post')
            SELECT COALESCE(SUM(reactions),0) AS reactions, COALESCE(SUM(comments),0) AS comments, COALESCE(SUM(shares),0) AS shares FROM r WHERE rn = 2`);
-        const sumF = (rows) => rows.reduce((a, x) => a + (Number(x.followers) || 0), 0);
-        const inter = (row) => row ? (Number(row.reactions) || 0) + (Number(row.comments) || 0) + (Number(row.shares) || 0) : 0;
+        const sumF = (rows) => rows.reduce((a, x) => a + (Number(x.followers) || 0), 0);        const inter = (row) => row ? (Number(row.reactions) || 0) + (Number(row.comments) || 0) + (Number(row.shares) || 0) : 0;
+        const viewsNow = await safeAll(env,
+          `WITH r AS (SELECT page, ref, views, checked_at, ROW_NUMBER() OVER (PARTITION BY page, ref ORDER BY checked_at DESC) rn
+             FROM item_checks WHERE scope = 'page' AND views IS NOT NULL)
+           SELECT page, SUM(views) AS views, MAX(checked_at) AS at FROM r WHERE rn = 1 GROUP BY page`);
+        const views = viewsNow.reduce((a, x) => a + (Number(x.views) || 0), 0);
+        const postsChecked = await safeFirst(env, "SELECT count(DISTINCT ref) AS n FROM item_checks WHERE scope = 'post'");
+        const nPosts = Number(postsChecked && postsChecked.n) || 0;
         const followers = sumF(pageNow);
-        const followersPrev = sumF(pagePrev);
         const interactionsKnown = Number(postNow[0] && postNow[0].known_n) > 0;
         const interactions = interactionsKnown ? inter(postNow[0]) : null;
         const interactionsPrev = inter(postPrev[0]);
+        const followersPrev = sumF(pagePrev);
         const published = await safeFirst(env, 'SELECT count(*) AS n FROM posts');
         const newsToday = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE fetched_at >= datetime('now','-1 day')");
         const newsPrev = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE fetched_at >= datetime('now','-2 days') AND fetched_at < datetime('now','-1 day')");
@@ -2504,7 +2510,8 @@ export default {
           pages, pages_ok: !!acct.ok, pages_reason: acct.reason || null,
           kpi: {
             followers: { value: followers, delta: delta(followers, pagePrev.length ? followersPrev : null), label: 'متابعين (page_follows)' },
-            interactions: { value: interactions, delta: (interactions == null || !postPrev.length) ? null : delta(interactions, interactionsPrev), label: 'تفاعلات = reactions + comments + shares', known: interactionsKnown, reason: interactionsKnown ? null : 'الفحص ما رجّعش أرقام تفاعل لسه' },
+            views: { value: views, delta: null, label: 'مشاهدات الصفحة (page_views_total)', pages_with_views: viewsNow.length },
+            interactions: { value: interactions, delta: (interactions == null || !postPrev.length) ? null : delta(interactions, interactionsPrev), label: 'تفاعلات على ' + nPosts + ' منشور مفحوص', known: interactionsKnown, posts_checked: nPosts, reason: interactionsKnown ? null : 'الفحص ما رجّعش أرقام تفاعل لسه' },
             published: { value: Number(published && published.n) || 0, delta: null, label: 'منشور منشور فعلاً' },
             news: { value: Number(newsToday && newsToday.n) || 0, delta: delta(Number(newsToday && newsToday.n) || 0, Number(newsPrev && newsPrev.n) || null), label: 'مادة إخبارية في آخر ٢٤ ساعة' },
           },
