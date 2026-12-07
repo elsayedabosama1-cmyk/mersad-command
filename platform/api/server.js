@@ -12,6 +12,7 @@ import * as se from '../lib/sentiment.js';
 import * as pr from '../lib/production.js';
 import * as ti from '../lib/timing.js';
 import * as ri from '../lib/rights.js';
+import * as cb from '../lib/collab.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -286,6 +287,12 @@ export function createServer({ db }) {
     ['GET', /^\/api\/items\/(\d+)\/assets$/, {}, (c) => ({ status: 200, body: { assets: ri.assetsFor(db, Number(c.params[0])), gate: ri.publishGate(db, Number(c.params[0])) } })],
     ['POST', /^\/api\/items\/(\d+)\/assets$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: ri.addAsset(db, c.user.id, Number(c.params[0]), c.body) })],
     ['GET', /^\/api\/rights\/expiring$/, {}, (c) => ({ status: 200, body: { days: Number(c.url.searchParams.get('days') || 30), assets: ri.expiringSoon(db, Number(c.url.searchParams.get('days') || 30)) } })],
+    ['GET', /^\/api\/items\/(\d+)\/collab$/, {}, (c) => ({ status: 200, body: { assignments: cb.assignmentsFor(db, Number(c.params[0])), comments: cb.commentsFor(db, Number(c.params[0])), activity: cb.activityFor(db, Number(c.params[0])) } })],
+    ['POST', /^\/api\/items\/(\d+)\/assignments$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: cb.assign(db, c.user.id, Number(c.params[0]), { assignee: Number(c.body.assignee), note: c.body.note || null, dueOn: c.body.due_on || null }) })],
+    ['POST', /^\/api\/assignments\/(\d+)\/close$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: cb.closeAssignment(db, c.user.id, Number(c.params[0]), c.body.status || 'done') })],
+    ['POST', /^\/api\/items\/(\d+)\/comments$/, {}, (c) => ({ status: 201, body: cb.comment(db, c.user.id, Number(c.params[0]), { body: c.body.body, kind: c.body.kind || 'note' }) })],
+    ['POST', /^\/api\/comments\/(\d+)\/resolve$/, {}, (c) => ({ status: 200, body: cb.resolveComment(db, c.user.id, Number(c.params[0])) })],
+    ['GET', /^\/api\/work\/mine$/, {}, (c) => ({ status: 200, body: cb.myWork(db, c.user.id) })],
 
 
     // Best time predictor (real comment engagement by hour)
