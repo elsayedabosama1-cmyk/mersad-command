@@ -1,12 +1,27 @@
 // مولد المتابعات: سؤال من رقم ورد في النص، أو مصدر ناقص، أو تعليق لم يُطلب.
 // كل مهمة تحمل سببها (reason) حتى يعرف المحرر من أين جاءت، ولا تُنشر اتهامات من تلقاء نفسها.
 const NUM = /[0-9\u0660-\u0669][0-9\u0660-\u0669.,%]*/g;
+// لا نسأل عن رقم ليس كمية: تاريخ (6 ديسمبر)، أو رقم عيار/ترتيب بلا وحدة.
+const MONTHS = /(يناير|فبراير|مارس|أبريل|ابريل|مايو|يونيو|يوليو|أغسطس|اغسطس|سبتمبر|أكتوبر|اكتوبر|نوفمبر|ديسمبر)/;
+const UNITS = /(%|٪|جنيه|جنية|جنيها|دولار|يورو|ريال|مليون|مليار|ألف|الف|طن|كيلو|متر|كم|ساعة|ساعات|يوم|أيام|شهر|أشهر|نسمة|فدان|مليار)/;
+function meaningful(sentence, num) {
+  // نستثني الرقم الملاصق لاسم شهر فقط، لا الجملة كلها: «6 ديسمبر» تاريخ، و«5930 جنيها» كمية.
+  const at = sentence.indexOf(num);
+  const near = sentence.slice(Math.max(0, at - 12), at + num.length + 12);
+  if (MONTHS.test(near)) return false;
+  if (UNITS.test(sentence)) return true;
+  const digits = num.replace(/[^0-9\u0660-\u0669]/g, '');
+  return digits.length >= 3;
+}
 
 function sentencesWithNumbers(text, limit = 3) {
   const out = [];
   for (const s of String(text || '').split(/[.!؟?\n]+/)) {
-    const m = s.match(NUM);
-    if (m && s.trim().length > 8) out.push({ sentence: s.trim(), number: m[0] });
+    const digitsOf = (n) => n.replace(/[^0-9\u0660-\u0669]/g, '').length;
+    const m = (s.match(NUM) || [])
+      .filter((n) => meaningful(s, n))
+      .sort((a, b) => digitsOf(b) - digitsOf(a))[0];
+    if (m && s.trim().length > 8) out.push({ sentence: s.trim(), number: m });
     if (out.length >= limit) break;
   }
   return out;

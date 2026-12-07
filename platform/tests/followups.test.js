@@ -51,3 +51,12 @@ test('a task needs a response before it can be closed, and moves in order', () =
   assert.equal(closed.length, 1);
   assert.equal(closed[0].response, 'الرقم من بيان رسمي');
 });
+
+test('a date is not treated as a quantity to verify', () => {
+  const { db, u } = fresh();
+  const id = co.createItem(db, u, { title: 'سعر الذهب اليوم الأحد 6 ديسمبر 2026', body: 'عيار 21 يغلق عند 5930 جنيها.' });
+  const out = fu.generate(db, u, { itemId: id });
+  const bodies = out.created.map((t) => t.body).join(' | ');
+  assert.ok(!bodies.includes('تحقق من الرقم 6'));
+  assert.ok(bodies.includes('5930'));
+});
