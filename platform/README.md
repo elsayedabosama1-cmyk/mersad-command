@@ -9,6 +9,8 @@
 cd platform
 npm test                      # كل الاختبارات
 node db/seed.js               # ينشئ data/mersad.db ويبذر الوجهات والمصادر الحقيقية
+node db/import-news.js        # يستورد أخبار mirsad الحقيقية (العنوان، النص، المصدر، الرابط، وقت الرصد)
+node db/export.js             # يصدّر ما في القاعدة إلى /downloads/mersad/src/platform.json لصفحة «المنصة»
 MIRSAD_OWNER_PASSWORD='…' node db/seed.js                      # ينشئ حساب المالك بكلمة سر
 curl -s -X POST localhost:8787/api/sessions -H 'content-type: application/json' \
   -d '{"email":"owner@mersad.local","password":"…"}'            # يرجع رمز الجلسة
@@ -66,4 +68,5 @@ curl -s localhost:8787/api/health
 
 - المرحلة B: قاعدة البيانات + قواعد الموافقات + طبقة الخدمة + الـAPI + الاختبارات. تم.
 - المرحلة C: كلمات السر (scrypt)، تسجيل الدخول والخروج، الأدوار، وإبطال الجلسات عند تغيير كلمة السر. تم.
+- شريحة رأسية كاملة: قاعدة البيانات + استيراد ١١٣١ خبرًا حقيقيًا + تسجيل دخول فعلي + صفحة «المنصة» في لوحة القيادة تقرأ من القاعدة. تم.
 - النشر على استضافة (Cloudflare) مؤجل حتى يتوفر الحساب؛ المخطط متوافق مع D1.

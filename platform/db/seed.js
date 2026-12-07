@@ -68,7 +68,7 @@ if (process.argv[1] && process.argv[1].endsWith('seed.js')) {
   const file = process.env.MIRSAD_DB || path.join(import.meta.dirname, '..', 'data', 'mersad.db');
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const db = openDb(file);
-  const ownerEmail = process.env.MIRSAD_OWNER_EMAIL || null;
+  const ownerEmail = process.env.MIRSAD_OWNER_EMAIL || 'elsayedabosama4@gmail.com';
   if (ownerEmail && !db.prepare('SELECT 1 FROM users WHERE email = ?').get(ownerEmail)) {
     const password = process.env.MIRSAD_OWNER_PASSWORD;
     createUser(db, {
