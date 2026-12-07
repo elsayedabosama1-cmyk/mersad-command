@@ -8,6 +8,7 @@ import * as ed from '../lib/editorial.js';
 import * as lo from '../lib/local.js';
 import * as au from '../lib/audience.js';
 import * as li from '../lib/listening.js';
+import * as se from '../lib/sentiment.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -268,6 +269,12 @@ export function createServer({ db }) {
     // Social listening on the local corpus
     ['GET', /^\/api\/listening\/emerging$/, {}, (c) => { const q = c.url.searchParams; return { status: 200, body: li.emergingTopics(db, { page: q.get('page'), days: Number(q.get('days') || 7), minCount: Number(q.get('min') || 3), limit: Number(q.get('limit') || 20) }) }; }],
     ['GET', /^\/api\/listening\/questions$/, {}, (c) => { const q = c.url.searchParams; return { status: 200, body: li.audienceQuestions(db, { page: q.get('page'), days: Number(q.get('days') || 30), limit: Number(q.get('limit') || 20) }) }; }],
+
+
+    // Trend sentiment (rule signal + human review)
+    ['POST', /^\/api\/sentiment\/run$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: se.runSentiment(db, c.user.id, { page: c.body.page || null, limit: Number(c.body.limit || 500) }) })],
+    ['GET', /^\/api\/sentiment\/summary$/, {}, (c) => { const q = c.url.searchParams; return { status: 200, body: se.sentimentSummary(db, { page: q.get('page'), minConfidence: Number(q.get('minConfidence') || 0) }) }; }],
+    ['POST', /^\/api\/comments\/(\d+)\/sentiment$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: se.reviewSentiment(db, c.user.id, Number(c.params[0]), c.body) })],
 
     ['GET', /^\/api\/alerts$/, {}, () => ({ status: 200, body: { alerts: svc.recentAlerts(db, 50) } })],
     ['GET', /^\/api\/audit\/([a-z_]+)\/([^/]+)$/, {}, (c) => ({
