@@ -43,7 +43,20 @@ export function tower(db, now = new Date()) {
     const n = count(db, "SELECT count(*) AS n FROM content_items WHERE status = 'scheduled'");
     return { status: n ? 'ok' : 'empty', value: n, detail: 'مجدول ولم يُنشر بعد' };
   });
-  add('publishing_failures', 'إخفاقات النشر', () => NO_SOURCE('محرك التوزيع (#10) لم يُبنَ بعد؛ لا سجل إخفاق حتى يوجد'));
+  add('publishing_failures', 'إخفاقات النشر', () => {
+    const total = count(db, 'SELECT count(*) AS n FROM distribution_jobs');
+    if (!total) return { status: 'empty', value: 0, detail: 'لا مهام توزيع بعد' };
+    const blocked = count(db, "SELECT count(*) AS n FROM distribution_jobs WHERE status = 'blocked'");
+    const failed = count(db, "SELECT count(*) AS n FROM distribution_jobs WHERE status = 'failed'");
+    const top = db
+      .prepare("SELECT block_reason, count(*) AS n FROM distribution_jobs WHERE block_reason IS NOT NULL GROUP BY block_reason ORDER BY n DESC LIMIT 1")
+      .get();
+    return {
+      status: failed ? 'error' : blocked ? 'warn' : 'ok',
+      value: failed,
+      detail: `${blocked} مهام موقوفة${top ? ` — أكثر سبب: ${top.block_reason}` : ''}`,
+    };
+  });
   add('connected_accounts', 'الحسابات الموصولة', () => {
     const n = count(db, "SELECT count(*) AS n FROM destinations WHERE active = 1");
     const approval = count(db, "SELECT count(*) AS n FROM destinations WHERE approval_required = 1");

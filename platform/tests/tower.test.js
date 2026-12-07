@@ -23,7 +23,7 @@ test('the tower always has all eighteen sections', () => {
 test('sections without a real source say so instead of showing a fake zero', () => {
   const { db } = fresh();
   const out = tw.tower(db);
-  assert.deepEqual(out.noSource.sort(), ['advertising_campaigns', 'backup_status', 'financial_summary', 'publishing_failures']);
+  assert.deepEqual(out.noSource.sort(), ['advertising_campaigns', 'backup_status', 'financial_summary']);
   for (const s of out.sections.filter((x) => x.status === 'no_source')) {
     assert.equal(s.value, null);
     assert.ok(s.needs && s.needs.length > 5);

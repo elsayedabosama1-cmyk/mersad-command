@@ -21,6 +21,9 @@ import * as fu from '../lib/followups.js';
 import * as iv from '../lib/investigations.js';
 import * as tw from '../lib/tower.js';
 import * as lc from '../lib/licensing.js';
+import * as dx from '../lib/distribution.js';
+import * as ax from '../lib/accessibility.js';
+import * as sy from '../lib/syndication.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -339,6 +342,28 @@ export function createServer({ db }) {
     ['POST', /^\/api\/licenses$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: lc.createRequest(db, c.user.id, c.body) })],
     ['POST', /^\/api\/licenses\/(\d+)\/decide$/, { role: ['owner'] }, (c) => ({ status: 200, body: lc.decide(db, c.user.id, Number(c.params[0]), c.body) })],
     ['POST', /^\/api\/licenses\/(\d+)\/use$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: lc.recordUsage(db, c.user.id, Number(c.params[0]), c.body) })],
+
+    // محرك التوزيع: يجهّز ويوقف، ولا ينشر.
+    ['GET', /^\/api\/distribution$/, {}, () => ({ status: 200, body: dx.summary(db) })],
+    ['GET', /^\/api\/distribution\/report$/, {}, (c) => ({ status: 200, body: dx.report(db, { from: c.url.searchParams.get('from'), to: c.url.searchParams.get('to') }) })],
+    ['POST', /^\/api\/distribution\/enqueue$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: dx.enqueue(db, c.user.id, Number(c.body.item_id), Number(c.body.destination_id), { scheduledFor: c.body.scheduled_for || null }) })],
+    ['POST', /^\/api\/distribution\/run$/, { role: ['owner'] }, (c) => ({ status: 200, body: dx.runDue(db, c.user.id) })],
+
+    // الإتاحة: تقرير لكل خبر، ومسودات تحتاج مراجعة.
+    ['GET', /^\/api\/accessibility\/(\d+)$/, {}, (c) => ({ status: 200, body: ax.itemReport(db, Number(c.params[0])) })],
+    ['POST', /^\/api\/accessibility\/(\d+)\/analyze$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: ax.analyzeItem(db, c.user.id, Number(c.params[0]), c.body || {}) })],
+    ['POST', /^\/api\/accessibility\/(\d+)\/alt-text$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: ax.draftAltText(db, c.user.id, Number(c.params[0]), c.body) })],
+    ['POST', /^\/api\/accessibility\/(\d+)\/subtitle$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: ax.draftSubtitle(db, c.user.id, Number(c.params[0]), c.body) })],
+
+    // التوزيع المشترك: تغذية لكل شريك، وتسليم مطفأ.
+    ['GET', /^\/api\/syndication$/, {}, () => ({ status: 200, body: sy.summary(db) })],
+    ['POST', /^\/api\/syndication\/partners$/, { role: ['owner'] }, (c) => ({ status: 201, body: sy.addPartner(db, c.user.id, c.body) })],
+    ['GET', /^\/api\/syndication\/feed$/, { open: true }, (c) => {
+      const auth = sy.authenticate(db, c.req.headers['x-api-key'] || c.url.searchParams.get('key') || '');
+      if (!auth.ok) return { status: 401, body: { error: auth.reason } };
+      const out = sy.feed(db, { partnerId: auth.partner.id, limit: Number(c.url.searchParams.get('limit') || 20) });
+      return { status: 200, body: out };
+    }],
 
 
     // Best time predictor (real comment engagement by hour)
