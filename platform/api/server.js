@@ -10,6 +10,7 @@ import * as au from '../lib/audience.js';
 import * as li from '../lib/listening.js';
 import * as se from '../lib/sentiment.js';
 import * as pr from '../lib/production.js';
+import * as ti from '../lib/timing.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -281,6 +282,10 @@ export function createServer({ db }) {
     // One story, multi content
     ['POST', /^\/api\/items\/(\d+)\/repurpose$/, { role: ['owner', 'editor'] }, (c) => ({ status: 201, body: pr.repurposeItem(db, c.user.id, Number(c.params[0]), { kinds: c.body.kinds || null, brand: c.body.brand || null }) })],
     ['GET', /^\/api\/items\/(\d+)\/package$/, {}, (c) => ({ status: 200, body: pr.packageFor(db, Number(c.params[0])) })],
+
+
+    // Best time predictor (real comment engagement by hour)
+    ['GET', /^\/api\/timing\/best$/, {}, (c) => { const q = c.url.searchParams; return { status: 200, body: ti.engagementByHour(db, { page: q.get('page'), days: Number(q.get('days') || 28) }) }; }],
 
     ['GET', /^\/api\/alerts$/, {}, () => ({ status: 200, body: { alerts: svc.recentAlerts(db, 50) } })],
     ['GET', /^\/api\/audit\/([a-z_]+)\/([^/]+)$/, {}, (c) => ({
