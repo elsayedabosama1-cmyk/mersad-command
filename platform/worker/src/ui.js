@@ -8,7 +8,7 @@ export const PAGE = String.raw`<!doctype html><html lang="ar" dir="rtl"><head><m
 :root{--gold:#d9a93a;--navy:#0a1428;--card:#12203d;--card2:#0f1c36;--ln:#243a66;--tx:#eef1fa;--mut:#9aa8c6;--ok:#4cc38a;--bad:#ff8a8a;--warn:#e8c26a}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;padding:0}
-html{scroll-padding-top:120px}
+html{scroll-padding-top:var(--hhn,120px)}
 body{background:radial-gradient(120% 60% at 50% 0,#14305f 0,#0a1428 60%);color:var(--tx);
 font-family:"IBM Plex Sans Arabic","Noto Sans Arabic",system-ui,-apple-system,sans-serif;min-height:100vh;font-size:15px;line-height:1.6}
 header{position:sticky;top:0;z-index:20;background:rgba(10,20,40,.97);backdrop-filter:blur(8px);
@@ -16,7 +16,7 @@ border-bottom:1px solid var(--ln);padding:9px 14px 7px;display:flex;align-items:
 .brand{font-weight:700;font-size:16px}.brand span{color:var(--gold)}
 .who{margin-inline-start:auto;font-size:12px;color:var(--mut)}
 .who b{color:var(--gold);font-weight:600}
-nav{position:sticky;top:48px;z-index:19;background:rgba(10,20,40,.97);border-bottom:1px solid var(--ln);padding:6px 10px 7px}
+nav{position:sticky;top:var(--hh,48px);z-index:19;background:rgba(10,20,40,.97);border-bottom:1px solid var(--ln);padding:6px 10px 7px}
 .navrow{display:flex;flex-wrap:wrap;gap:6px;padding-bottom:4px}
 .navrow::-webkit-scrollbar{display:none}
 .navrow.b{margin-top:3px;padding-top:5px;border-top:1px solid #1b2b4c}
@@ -77,8 +77,9 @@ border-radius:12px;padding:11px 14px;font-size:13.5px;opacity:0;transform:transl
 .tabbar{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 10px}
 .tabbar button{background:var(--card2);color:var(--mut);border:1px solid var(--ln);border-radius:99px;padding:7px 11px;font:inherit;font-size:12px;cursor:pointer;min-height:34px}
 .tabbar button.on{background:var(--gold);color:#0b1426;border-color:var(--gold);font-weight:700}
-.preview{aspect-ratio:16/9;background:#050b14;border:1px solid var(--ln);border-radius:12px;display:grid;place-items:center;overflow:hidden;margin:6px 0}
-.preview video{width:100%;height:100%;object-fit:contain}
+.preview{aspect-ratio:16/9;max-height:62vh;background:#050b14;border:1px solid var(--ln);border-radius:12px;display:flex;align-items:center;justify-content:center;overflow:hidden;margin:6px 0}
+.preview video{display:block;width:100%;height:100%;max-height:62vh;object-fit:contain;background:#000}
+.preview .sub{padding:12px;text-align:center}
 .scene{display:flex;align-items:center;gap:7px;padding:8px;background:var(--card2);border:1px solid var(--ln);border-radius:10px;margin:5px 0;font-size:13px}
 .scene.on{border-color:var(--gold)}
 .scene span{flex:1}
@@ -898,7 +899,7 @@ function accTab(i){
 }
 
 /* ---------- استوديو المونتاج: مشاريع في D1، ومفيش ادعاء رندر ---------- */
-var VIDEO_REASON='إخراج فيديو MP4 غير متاح: الاستوديو بيجمّع المشاهد ويصدّر ملف المشروع، ومفيش محرك مونتاج على الخادم يرندر الفيديو.';
+
 function studioView(id){
  setTab('studio');loading();
  api('/api/studio').then(function(d){
@@ -938,9 +939,10 @@ function studioOpen(id){
    '<div class="btns"><button class="ghost" data-act="studio-del">حذف المشهد المحدد</button>'+
    '<button class="ghost" data-act="studio-delproj">حذف المشروع</button></div>'+
    '<div class="status" id="sts"></div></div>'+
-   '<div class="card" style="border-color:#7a3b3b"><h3 style="color:var(--bad)">إخراج فيديو MP4</h3>'+
-   '<div class="sub">'+esc(VIDEO_REASON)+'</div>'+
-   '<div class="btns"><button class="ghost" data-act="studio-video">إخراج فيديو MP4 — غير متاح</button></div></div>';
+   '<div class="card"><h3>إخراج فيديو</h3>'+
+   '<div class="sub">الرندر بيحصل جوه المتصفح على جهازك، مش على الخادم: المشاهد والنص بيترسموا على كانفس والتسجيل بـ MediaRecorder.</div>'+
+   '<div class="btns"><button class="act" data-act="studio-video">إخراج الفيديو</button></div>'+
+   '<div class="status" id="vst"></div></div>';
   q('#sted').innerHTML=s;renderScenes();
  }).catch(function(e){toast('تعذّر فتح المشروع: '+e.message,1)});
 }
@@ -958,7 +960,18 @@ function studioPick(inp){
  var f=inp.files&&inp.files[0];if(!f)return;
  if(ST.vurl)URL.revokeObjectURL(ST.vurl);
  ST.vurl=URL.createObjectURL(f);
- q('#prev').innerHTML='<video controls playsinline src="'+ST.vurl+'"></video>';
+ var pv=q('#prev');
+ pv.style.aspectRatio='';pv.style.height='';
+ pv.innerHTML='<video controls playsinline preload="metadata" src="'+ST.vurl+'"></video>';
+ var vv=pv.querySelector('video');
+ if(vv)vv.addEventListener('loadedmetadata',function(){
+  var ar=(vv.videoWidth&&vv.videoHeight)?(vv.videoWidth/vv.videoHeight):0;
+  var capH=Math.max(220,Math.round((window.innerHeight||700)*0.62));
+  var needH=ar?(pv.clientWidth||0)/ar:0;
+  if(ar&&needH>capH){pv.style.aspectRatio='auto';pv.style.height=capH+'px';pv.style.width='100%'}
+  else if(ar){pv.style.aspectRatio=String(ar);pv.style.height=''}
+  syncHeaderOffset();
+ });
  q('#sts').textContent='اتحمّل «'+f.name+'» للمعاينة في المتصفح بس. الملف ما اترفعش على أي خادم.';
 }
 function studioPlay(){var v=q('#prev video');if(!v){toast('حمّل ملف فيديو أولًا للمعاينة',1);return}
@@ -975,7 +988,116 @@ function studioExport(){
  var blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});
  var a=document.createElement('a');a.href=URL.createObjectURL(blob);
  a.download='mersad-project-'+(ST.proj?ST.proj.id:'new')+'.json';a.click();URL.revokeObjectURL(a.href);
- q('#sts').textContent='اتصدّر ملف المشروع JSON. مفيش فيديو MP4 بيتصدّر من المنصة.';
+ q('#sts').textContent='اتصدّر ملف المشروع JSON (بيانات المشاهد، مش فيديو).';
+}
+
+/* ---------- إخراج فيديو من المتصفح: كانفس + MediaRecorder ---------- */
+function pickVideoMime(){
+ var c=['video/mp4;codecs=avc1.42E01E','video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
+ if(!window.MediaRecorder||!MediaRecorder.isTypeSupported)return '';
+ for(var i=0;i<c.length;i++){try{if(MediaRecorder.isTypeSupported(c[i]))return c[i]}catch(e){}}
+ return '';
+}
+function wrapAr(ctx,text,maxW){
+ var words=String(text||'').replace(/\s+/g,' ').trim().split(' ');
+ var lines=[],cur='';
+ for(var i=0;i<words.length;i++){
+  var t=cur?cur+' '+words[i]:words[i];
+  if(ctx.measureText(t).width>maxW&&cur){lines.push(cur);cur=words[i]}else cur=t;
+ }
+ if(cur)lines.push(cur);
+ return lines;
+}
+function studioRender(){
+ var vst=q('#vst'),btn=q('[data-act="studio-video"]');
+ if(!vst)return;
+ if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream){vst.textContent='المتصفح ده مش بيدعم التسجيل من كانفس، فمش ممكن نعمل فيديو من غير خادم.';return}
+ var mime=pickVideoMime();
+ if(!mime){vst.textContent='المتصفح مش بيقول إنه يقدر يسجّل فيديو من كانفس.';return}
+ var src=q('#prev video');
+ var scenes=(ST.scenes||[]).filter(function(x){return String((x.text||'')+(x.title||'')).trim()});
+ if(!scenes.length&&!src){vst.textContent='اكتب مشهد واحد على الأقل، أو حمّل فيديو للمعاينة، الأول.';return}
+ var W=720,H=1280;
+ if(src&&src.videoWidth){var k=Math.min(1,720/Math.max(src.videoWidth,src.videoHeight));W=Math.round(src.videoWidth*k/2)*2;H=Math.round(src.videoHeight*k/2)*2}
+ var cv=document.createElement('canvas');cv.width=W;cv.height=H;
+ var ctx=cv.getContext('2d');
+ var stream=cv.captureStream(30);
+ if(src&&src.captureStream){try{src.captureStream().getAudioTracks().forEach(function(t){stream.addTrack(t)})}catch(e){}}
+ var rec;try{rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:4500000})}catch(e){vst.textContent='تعذّر بدء التسجيل: '+e.message;return}
+ var chunks=[],t0=Date.now(),done=false;
+ rec.ondataavailable=function(e){if(e.data&&e.data.size)chunks.push(e.data)};
+ rec.onstop=function(){
+  var bl=chunks[0]?new Blob(chunks,{type:chunks[0].type||mime}):new Blob([],{type:mime});
+  var ext=/mp4/.test(mime)?'mp4':'webm';
+  var url=URL.createObjectURL(bl);
+  var secs=Math.round((Date.now()-t0)/1000);
+  vst.innerHTML='خلص في '+ar(secs)+' ثانية · '+ar((bl.size/1048576).toFixed(2))+' ميجا · الصيغة: '+(ext==='mp4'?'MP4':'WebM')+
+   ' · <a href="'+url+'" download="mersad-video-'+(ST.proj?ST.proj.id:'new')+'.'+ext+'">نزّل الملف</a>'+
+   (ext==='mp4'?'':' — المتصفح ده ما بيسجّلش MP4، وWebM مش مقبول على فيسبوك.');
+  btn.disabled=false;
+ };
+ var perScene=3500;
+ var srcDur=(src&&isFinite(src.duration)&&src.duration>0)?Math.min(src.duration,60):0;
+ var dur=srcDur||Math.max(1,scenes.length)*perScene;
+ btn.disabled=true;
+ vst.textContent='جاري الرندر… ('+Math.round(dur)+' ثانية) — سيب الصفحة مفتوحة.';
+ rec.start(500);
+ if(src&&srcDur){try{src.currentTime=0;var pp=src.play();if(pp&&pp.catch)pp.catch(function(){})}catch(e){}}
+ t0=Date.now();
+ function frame(){
+  var el=(Date.now()-t0)/1000,p=Math.min(1,el/dur);
+  ctx.fillStyle='#0a1428';ctx.fillRect(0,0,W,H);
+  if(src&&srcDur){try{ctx.drawImage(src,0,0,W,H)}catch(e){}}
+  if(scenes.length){
+   var idx=Math.min(scenes.length-1,Math.floor(p*scenes.length));
+   var sc=scenes[idx]||{};
+   var band=Math.round(H*0.36);
+   var g=ctx.createLinearGradient(0,H-band,0,H);
+   g.addColorStop(0,'rgba(5,11,20,0)');g.addColorStop(0.35,'rgba(5,11,20,.82)');g.addColorStop(1,'rgba(5,11,20,.95)');
+   ctx.fillStyle=g;ctx.fillRect(0,H-band,W,band);
+   ctx.direction='rtl';ctx.textAlign='center';
+   var fs=Math.round(W*0.052);
+   ctx.font='700 '+fs+'px "IBM Plex Sans Arabic","Noto Sans Arabic",system-ui,sans-serif';
+   var lines=wrapAr(ctx,String(sc.text||sc.title||''),W*0.86).slice(0,4);
+   var lh=Math.round(fs*1.45);
+   var y=H-Math.round(H*0.075)-lh*(lines.length-1);
+   ctx.fillStyle='#ffffff';
+   for(var i2=0;i2<lines.length;i2++)ctx.fillText(lines[i2],W/2,y+i2*lh);
+   ctx.font='600 '+Math.round(fs*0.6)+'px "IBM Plex Sans Arabic",system-ui,sans-serif';
+   ctx.fillStyle='#d9a93a';
+   ctx.fillText(String(sc.title||('مشهد '+(idx+1))),W/2,H-Math.round(H*0.03));
+  }
+  if(el>=dur||done){
+   done=true;
+   try{if(src&&src.pause)src.pause()}catch(e){}
+   try{rec.stop()}catch(e){}
+   return;
+  }
+  requestAnimationFrame(frame);
+ }
+ requestAnimationFrame(frame);
+}
+/* ---------- قياس ارتفاع الهيدر الحقيقي: الهيدر بيلتف على الموبايل ---------- */
+function syncHeaderOffset(){
+ var h=document.querySelector('header'),n=document.querySelector('nav');
+ var hh=h?Math.round(h.getBoundingClientRect().height):0;
+ var nh=n?Math.round(n.getBoundingClientRect().height):0;
+ var root=document.documentElement;
+ root.style.setProperty('--hh',hh+'px');
+ root.style.setProperty('--hhn',(hh+nh+6)+'px');
+ if(n)n.style.top=hh+'px';
+}
+function initHeaderSync(){
+ syncHeaderOffset();
+ window.addEventListener('resize',syncHeaderOffset);
+ window.addEventListener('orientationchange',function(){setTimeout(syncHeaderOffset,250)});
+ if(window.ResizeObserver){
+  var ro=new ResizeObserver(function(){syncHeaderOffset()});
+  var h=document.querySelector('header'),n=document.querySelector('nav');
+  if(h)ro.observe(h);
+  if(n)ro.observe(n);
+ }
+ if(document.fonts&&document.fonts.ready&&document.fonts.ready.then)document.fonts.ready.then(syncHeaderOffset).catch(function(){});
 }
 
 /* ---------- خطة الأسبوع وتقريره ---------- */
@@ -1185,7 +1307,7 @@ document.addEventListener('click',function(ev){
  if(act==='studio-save'){studioSave();return}
  if(act==='studio-export'){studioExport();return}
  if(act==='studio-play'){studioPlay();return}
- if(act==='studio-video'){q('#sts').textContent=VIDEO_REASON;toast(VIDEO_REASON,1);return}
+ if(act==='studio-video'){studioRender();return}
  if(act==='studio-delproj'){if(!ST.proj)return;if(!confirm('حذف المشروع من D1؟'))return;
   api('/api/studio/projects/'+ST.proj.id,{method:'DELETE'}).then(function(){toast('اتحذف المشروع');studioView(null)})
   .catch(function(e){toast('تعذّر الحذف: '+e.message,1)});return}
@@ -1248,5 +1370,6 @@ document.addEventListener('click',function(ev){
    .catch(function(){localStorage.removeItem(K);boot()});return}
 });
 
+initHeaderSync();
 boot();
 </script></body></html>`;
