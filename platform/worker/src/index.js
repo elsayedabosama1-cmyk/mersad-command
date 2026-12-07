@@ -161,6 +161,36 @@ async function createStudioProject(env, me, name) {
   return id;
 }
 
+// ---------- فيسبوك: رمز المستخدم على الخادم فقط، وتوكنات الصفحات في الذاكرة ----------
+const FB_API = 'https://graph.facebook.com/v21.0';
+const FB_TTL_MS = 60000;
+let FB_CACHE = { at: 0, data: null };
+// يجيب صفحات المستخدم بصلاحياتها من /me/accounts. توكنات الصفحات تفضل في الذاكرة
+// لمدة دقيقة ولا تُحفظ في D1 ولا تُرجَّع للمتصفح.
+async function fbAccounts(env, force) {
+  const token = env.FB_USER_TOKEN || '';
+  if (!token) return { ok: false, reason: 'مفيش رمز فيسبوك مضبوط على الخادم (FB_USER_TOKEN)', pages: [] };
+  if (!force && FB_CACHE.data && Date.now() - FB_CACHE.at < FB_TTL_MS) return FB_CACHE.data;
+  try {
+    const r = await fetch(FB_API + '/me/accounts?fields=id,name,tasks,access_token&limit=100&access_token=' + encodeURIComponent(token));
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) {
+      const res = { ok: false, reason: 'فيسبوك رفض الطلب: ' + String((j.error && j.error.message) || r.status), pages: [] };
+      FB_CACHE = { at: Date.now(), data: res };
+      return res;
+    }
+    const pages = (j.data || []).map((p) => ({
+      id: String(p.id), name: String(p.name || ''), tasks: p.tasks || [],
+      can_post: (p.tasks || []).includes('CREATE_CONTENT'), access_token: p.access_token || null,
+    }));
+    const res = { ok: true, reason: null, pages };
+    FB_CACHE = { at: Date.now(), data: res };
+    return res;
+  } catch (e) {
+    return { ok: false, reason: 'تعذّر الوصول لفيسبوك: ' + String((e && e.message) || e), pages: [] };
+  }
+}
+
 async function userFromRequest(env, request) {
   const header = request.headers.get('authorization') || '';
   const m = header.match(/^Bearer\s+([a-f0-9]{64})$/i);
@@ -1176,26 +1206,54 @@ export default {
         if (!['owner', 'editor'].includes(me.role)) return json({ error: `role ${me.role} cannot publish` }, 403);
         const id = Number(m[1]);
         const item = await env.DB.prepare('SELECT * FROM content_items WHERE id = ?').bind(id).first();
-        if (!item) return json({ error: 'item not found' }, 404);
-        if (item.status === 'frozen') return json({ error: 'item is frozen' }, 409);
+        if (!item) return json({ error: 'العنصر غير موجود' }, 404);
+        if (item.status === 'frozen') return json({ error: 'العنصر مجمّد: لا ينشر' }, 409);
         const badRights = await env.DB.prepare("SELECT count(*) AS n FROM rights WHERE item_id = ? AND status <> 'cleared'").bind(id).first();
         if (badRights && badRights.n > 0) return json({ error: 'الحقوق غير مبرأة: لا يمكن النشر قبل تبرئة حقوق المقطع' }, 409);
         const dest = await env.DB.prepare('SELECT * FROM destinations WHERE id = ?').bind(Number(body.destinationId)).first();
-        if (!dest) return json({ error: 'destination not found' }, 404);
-        if (!dest.active) return json({ error: 'destination is not active' }, 409);
-        if (dest.publish_mode === 'draft_only') return json({ error: 'destination is draft only' }, 409);
+        if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
+        if (!dest.active) return json({ error: 'الوجهة غير مفعّلة' }, 409);
+        if (dest.publish_mode === 'draft_only') return json({ error: 'الوجهة للمسودات فقط' }, 409);
         if (dest.approval_required === 1) {
           const ok = await env.DB.prepare("SELECT 1 AS ok FROM approvals WHERE item_id = ? AND version = ? AND decision = 'approved'")
-            .bind(id, item.current_version)
-            .first();
-          if (!ok) return json({ error: 'approval required for the current version' }, 409);
+            .bind(id, item.current_version).first();
+          if (!ok) return json({ error: 'النشر مرفوض: الإصدار الحالي (' + item.current_version + ') مالوش موافقة. لازم موافقته على نفس الإصدار الأول.' }, 409);
+        }
+        if (dest.kind === 'facebook_page') {
+          const a = await safeFirst(env, 'SELECT url FROM assets WHERE key = ?', ASSET_LINK[dest.key] || '');
+          const pid = pageIdOf(a && a.url) || pageIdOf(dest.url);
+          if (!pid) return json({ error: 'الوجهة مالهاش معرّف صفحة في D1، فمش ممكن النشر عليها' }, 409);
+          const acct = await fbAccounts(env);
+          if (!acct.ok) return json({ error: acct.reason || 'تعذّر قراءة صفحات فيسبوك' }, 503);
+          const page = acct.pages.find((p) => p.id === pid) || null;
+          if (!page) return json({ error: 'الصفحة مش ظاهرة في /me/accounts بالرمز الحالي، فمش ممكن النشر عليها' }, 409);
+          if (!page.can_post || !page.access_token) return json({ error: 'الرمز مالوش صلاحية CREATE_CONTENT على الصفحة دي' }, 409);
+          const message = String(item.body || item.title || '').trim();
+          if (!message) return json({ error: 'النص فاضي: فيسبوك بيرفض منشور بلا نص' }, 409);
+          const fr = await fetch(FB_API + '/' + pid + '/feed', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ message, access_token: page.access_token }),
+          });
+          const fj = await fr.json().catch(() => ({}));
+          if (!fr.ok || fj.error || !fj.id) {
+            await env.DB.prepare('INSERT INTO posts (item_id, destination_id, version, published_by, status) VALUES (?,?,?,?,?)')
+              .bind(id, dest.id, item.current_version, me.id, 'failed').run();
+            await audit(env, me.email, 'content.publish_failed', 'content_items', id, dest.key);
+            return json({ error: 'فيسبوك رفض النشر: ' + String((fj.error && fj.error.message) || fr.status) }, 502);
+          }
+          const fbUrl = 'https://www.facebook.com/' + String(fj.id);
+          const r = await env.DB.prepare('INSERT INTO posts (item_id, destination_id, version, external_id, url, published_by) VALUES (?,?,?,?,?,?)')
+            .bind(id, dest.id, item.current_version, String(fj.id), fbUrl, me.id).run();
+          await env.DB.prepare('UPDATE content_items SET status = ?, updated_at = ? WHERE id = ?').bind('published', now(), id).run();
+          await audit(env, me.email, 'content.publish', 'content_items', id, dest.key + ' fb ' + fj.id);
+          return json({ postId: r.meta.last_row_id, external: true, platform: 'facebook', url: fbUrl }, 201);
         }
         const r = await env.DB.prepare('INSERT INTO posts (item_id, destination_id, version, published_by) VALUES (?,?,?,?)')
-          .bind(id, dest.id, item.current_version, me.id)
-          .run();
+          .bind(id, dest.id, item.current_version, me.id).run();
         await env.DB.prepare('UPDATE content_items SET status = ?, updated_at = ? WHERE id = ?').bind('published', now(), id).run();
         await audit(env, me.email, 'content.publish', 'content_items', id, dest.key);
-        return json({ postId: r.meta.last_row_id }, 201);
+        return json({ postId: r.meta.last_row_id, external: false, note: 'اتسجّل النشر جوه المنصة بس: الوجهة دي مش صفحة فيسبوك مربوطة.' }, 201);
       }
 
       if ((m = path.match(/^\/api\/items\/(\d+)$/)) && method === 'DELETE') {
@@ -1618,6 +1676,39 @@ export default {
         } catch (e) {
           return json({ ok: false, configured: true, reason: 'تعذّر الوصول لخدمة الذكاء الاصطناعي: ' + String((e && e.message) || e) });
         }
+      }
+
+      // ===== حالة الربط بفيسبوك: قراءة حقيقية من /me/accounts في كل طلب =====
+      if (path === '/api/fb/status' && method === 'GET') {
+        const acct = await fbAccounts(env, url.searchParams.get('refresh') === '1');
+        const dests = (await env.DB.prepare("SELECT id, key, name, kind FROM destinations WHERE kind = 'facebook_page' ORDER BY id").all()).results;
+        const assets = await safeAll(env, 'SELECT key, url FROM assets');
+        const assetBy = {};
+        assets.forEach((a) => { assetBy[a.key] = a; });
+        const rows = dests.map((d) => {
+          const a = assetBy[ASSET_LINK[d.key]] || null;
+          const pid = pageIdOf(a && a.url) || pageIdOf(d.url);
+          const live = pid ? acct.pages.find((p) => p.id === pid) || null : null;
+          return {
+            key: d.key, name: d.name, destination_id: d.id, page_id: pid,
+            connected: !!(live && live.can_post),
+            graph_name: live ? live.name : null,
+            tasks: live ? live.tasks : [],
+            reason: !acct.ok ? acct.reason
+              : (!pid ? 'مفيش معرّف صفحة في D1 للوجهة دي'
+                : (live ? (live.can_post ? null : 'الرمز مالوش صلاحية CREATE_CONTENT على الصفحة دي')
+                  : 'الصفحة مش ظاهرة في /me/accounts بالرمز الحالي')),
+          };
+        });
+        return json({
+          configured: !!env.FB_USER_TOKEN,
+          ok: acct.ok,
+          reason: acct.reason,
+          checked_at: now(),
+          connected_count: rows.filter((r) => r.connected).length,
+          pages: rows,
+          account_pages: acct.pages.map((p) => ({ id: p.id, name: p.name, can_post: p.can_post })),
+        });
       }
 
       if (path === '/api/home' && method === 'GET') {

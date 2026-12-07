@@ -220,7 +220,8 @@ function content(){
 }
 function editorItem(id){
  loading();
- api('/api/items/'+id).then(function(d){
+ Promise.all([api('/api/items/'+id),api('/api/fb/status').catch(function(){return {pages:[]}})]).then(function(res){
+  var d=res[0],fb=res[1]||{pages:[]};
   var i=d.item;
   var s='<button class="back" data-act="tab" data-id="content">→ المحتوى</button>';
   s+='<div class="card"><div class="m" style="margin-bottom:6px"><span class="chip g">'+statusAr(i.status)+'</span>'+
@@ -231,13 +232,19 @@ function editorItem(id){
    '<button class="ghost" data-act="submit" data-id="'+id+'">إرسال للموافقة</button>'+
    '<button class="ghost" data-act="draft" data-id="'+id+'">أنشئ مسودة منصة من هذا النص</button></div>'+
    '<div class="err" id="e1"></div></div>';
+  var fbp=(fb.pages||[]).filter(function(x){return x.page_id});
+  s+='<div class="card"><h3>النشر على صفحة</h3><div class="sub">النشر بيمشي على Graph API بعد موافقته على نفس الإصدار. الصفحات اللي مش مربوطة هترفض بسبابها.</div>'+
+   '<label>الوجهة</label><select id="pbd">'+fbp.map(function(x){
+     return '<option value="'+x.destination_id+'">'+esc(x.name)+' — '+(x.connected?'مربوط':'غير مربوط')+'</option>'}).join('')+'</select>'+
+   '<div class="btns"><button class="act" data-act="publish" data-id="'+id+'">انشر</button></div>'+
+   '<div class="status" id="pbs"></div></div>';
   s+='<div class="card"><div class="sec" style="margin-top:0">الإصدارات</div>'+
    (d.versions.length?d.versions.map(function(v){return '<div class="sub" style="border-top:1px solid #1b2b4c;padding:6px 0">إصدار '+ar(v.version)+' · '+fmt(v.created_at)+'</div>'}).join(''):'<div class="sub">لا إصدارات محفوظة.</div>')+'</div>';
   q('#app').innerHTML=s;
+  if(!fbp.length){var st=q('#pbs');if(st)st.textContent='مفيش صفحات فيسبوك معرّفة في D1 للنشر عليها.'}
  }).catch(function(e){fail('العنصر',e)});
 }
 
-/* ---------- ٤. الرصد ---------- */
 function radar(){
  setTab('radar');loading();
  api('/api/radar').then(function(d){
@@ -640,8 +647,8 @@ function metricRow(label,val,unit,reason){
 }
 function dash(){
  setTab('home');loading();
- Promise.all([api('/api/accounts'),api('/api/health')]).then(function(r){
-  var d=r[0],h=r[1],c=d.counts||{};
+ Promise.all([api('/api/accounts'),api('/api/health'),api('/api/fb/status').catch(function(){return {pages:[],configured:false,reason:'تعذّر قراءة حالة فيسبوك'}})]).then(function(r){
+  var d=r[0],h=r[1],c=d.counts||{},fb=r[2]||{};
   var s='<div class="stat">'+
    '<div><b>'+ar(c.destinations||0)+'</b><span>وجهة مسجّلة · '+ar(c.measured||0)+' ليها أصل مقيس</span></div>'+
    '<div><b>'+ar(c.projects||0)+'</b><span>'+((c.projects||0)===1?'مشروع استوديو محفوظ في D1':'مشاريع استوديو محفوظة في D1')+'</span></div>'+
@@ -661,6 +668,18 @@ function dash(){
     '</span></span><span style="color:var(--gold)">‹</span></button>';
   });
   s+='<div class="sub" style="margin-top:6px">آخر لقطة قياس: '+(d.checked_at?fmt(d.checked_at):'غير متاح')+'</div></div>';
+  var fbp=((fb&&fb.pages)||[]).filter(function(x){return x.page_id});
+  s+='<div class="card"><h3>حالة الربط بفيسبوك</h3><div class="sub">قراءة مباشرة من /me/accounts في كل فتح، مش قائمة ثابتة.</div>';
+  if(!fb||!fb.configured)s+='<div class="sub" style="color:var(--bad);margin-top:6px">'+esc((fb&&fb.reason)||'مفيش رمز على الخادم')+'</div>';
+  fbp.forEach(function(p){
+   s+='<div class="it"><div style="font-weight:600">'+esc(p.name)+' <span class="chip '+(p.connected?'ok':'bad')+'">'+(p.connected?'مربوط':'غير مربوط')+'</span></div>'+
+    '<div class="m" style="margin-top:4px"><span class="chip">ID '+esc(p.page_id)+'</span>'+
+    (p.graph_name?'<span class="chip">اسم فيسبوك: '+esc(p.graph_name)+'</span>':'')+
+    '<span class="chip '+(p.connected?'ok':'warn')+'">'+(p.connected?'CREATE_CONTENT موجود':'CREATE_CONTENT غير موجود')+'</span></div>'+
+    (p.reason?'<div class="sub" style="margin-top:4px">السبب: '+esc(p.reason)+'</div>':'')+'</div>';
+  });
+  if(!fbp.length)s+='<div class="empty">مفيش صفحات ليها معرّف في D1.</div>';
+  s+='<div class="sub" style="margin-top:6px">آخر فحص: '+((fb&&fb.checked_at)?fmt(fb.checked_at):'غير متاح')+'</div></div>';
 
   s+='<div class="card"><h3>أدوات سريعة</h3><div class="btns">'+
    '<button class="act" data-act="tab" data-id="studio">فتح استوديو المونتاج</button>'+
@@ -995,6 +1014,13 @@ document.addEventListener('click',function(ev){
   api('/api/ai/ask',{method:'POST',body:{question:aq}})
    .then(function(r){aa.textContent=r.ok?(r.answer||''):(r.reason||'غير متاح');})
    .catch(function(e){aa.textContent='غير متاح: '+e.message});return}
+ if(act==='publish'){var sel=q('#pbd');var st2=q('#pbs');
+  if(!sel||!sel.value){toast('اختار وجهة أول',1);return}
+  b.disabled=true;if(st2)st2.textContent='جاري النشر...';
+  api('/api/items/'+id+'/publish',{method:'POST',body:{destinationId:Number(sel.value)}})
+   .then(function(r){var m=r.external?('اتنشر على فيسبوك: '+r.url):(r.note||'اتسجّل النشر جوه المنصة');
+     if(st2)st2.textContent=m;toast('تم: '+m)})
+   .catch(function(e){b.disabled=false;if(st2)st2.textContent='مرفوض: '+e.message;toast('مرفوض: '+e.message,1)});return}
  if(act==='studio-new'){api('/api/studio/projects',{method:'POST',body:{name:'مشروع '+new Date().toLocaleDateString('ar-EG')}})
   .then(function(r){toast('اتعمل مشروع جديد');studioView(r.id)})
   .catch(function(e){toast('تعذّر إنشاء المشروع: '+e.message,1)});return}
