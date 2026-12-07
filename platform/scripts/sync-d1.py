@@ -16,6 +16,7 @@
 """
 import argparse
 import json
+import re
 import sqlite3
 import sys
 import urllib.error
@@ -52,8 +53,12 @@ def iso_z(value):
     if not value:
         return None
     s = str(value).strip()
+    s2 = s[:-1] + '+00:00' if s.endswith('Z') else s
+    m = re.search(r'([+-]\d{2})(\d{2})$', s2)
+    if m:
+        s2 = s2[:m.start()] + m.group(1) + ':' + m.group(2)
     try:
-        dt = datetime.fromisoformat(s.replace('Z', '+00:00'))
+        dt = datetime.fromisoformat(s2)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
