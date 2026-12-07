@@ -261,9 +261,11 @@ function freeSuggest(rawText, pageName) {
   pushTitle(sentences[0] || '');
   pushTitle(best);
   if (numSentence) pushTitle(numSentence);
-  if (cat && keywords.length >= 2) pushTitle(cat + ': ' + keywords.slice(0, 3).join(' و '));
-  if (keywords.length >= 2) pushTitle(keywords[0] + ' و' + keywords[1] + (cat ? ' — ' + cat : ''));
-  if (keywords.length) pushTitle(keywords.slice(0, 3).join(' · '));
+  const headKw = keywords.filter((k) => firstSentence.indexOf(k) >= 0);
+  const pick = headKw.length >= 2 ? headKw : keywords;
+  if (cat && pick.length >= 2) pushTitle(cat + ': ' + pick.slice(0, 3).join(' و '));
+  if (pick.length >= 2) pushTitle(pick[0] + ' و' + pick[1] + (cat ? ' — ' + cat : ''));
+  if (pick.length >= 1 && numSentence) pushTitle(pick[0] + ' النهاردة — ' + (cat || 'خبر'));
   const tags = [];
   const addTag = (t) => {
     const v = '#' + String(t).replace(/[\s#]+/g, '_').replace(/[^\u0621-\u064A0-9A-Za-z_]/g, '');
