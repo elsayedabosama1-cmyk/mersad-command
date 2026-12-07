@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""مزامنة محتوى منصة مرصد الحقيقي إلى D1 في العامل المنشور.
+
+المصدران:
+  1) قاعدة المنصة المحلية (platform/data/mersad.db): المصادر والوجهات والمحتوى.
+  2) أحدث لقطة صفحات مثبّتة (/downloads/pagedata/current): منشورات الصفحات كما هي،
+     تُضاف كعناصر draft جديدة فقط إذا لم يكن رابطها موجوداً.
+
+الاستخدام:
+  python3 platform/scripts/sync-d1.py --dry-run
+  python3 platform/scripts/sync-d1.py --worker https://mersadplatform.elsayedabosama1.workers.dev \\
+      --email elsayedabosama4@gmail.com --password-file /path/to/pw --replace
+
+--replace يستبدل كل محتوى D1 (التحميل الحقيقي الأول بدل بيانات البذرة).
+--prune  يحذف من D1 ما ليس في الحمولة (لإزالة عناصر الاختبار).
+"""
+import argparse
+import json
+import sqlite3
+import sys
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]  # platform/
+DEFAULT_DB = ROOT / 'data' / 'mersad.db'
+DEFAULT_SNAP = Path('/downloads/pagedata/current')
+WORKER = 'https://mersadplatform.elsayedabosama1.workers.dev'
+CHUNK = 150
+
+
+def http_json(url, payload=None, token=None, timeout=120):
+    data = None if payload is None else json.dumps(payload).encode('utf-8')
+    req = urllib.request.Request(url, data=data, method='POST' if data is not None else 'GET')
+    req.add_header('content-type', 'application/json')
+    if token:
+        req.add_header('authorization', 'Bearer ' + token)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.status, json.loads(r.read().decode('utf-8') or '{}')
+    except urllib.error.HTTPError as e:
+        body = e.read().decode('utf-8', 'replace')
+        try:
+            return e.code, json.loads(body)
+        except Exception:
+            return e.code, {'error': body[:400]}
+
+
+def iso_z(value):
+    """'2026-12-07 05:40:41' أو ISO → '2026-12-07T05:40:41Z'."""
+    if not value:
+        return None
+    s = str(value).strip()
+    try:
+        dt = datetime.fromisoformat(s.replace('Z', '+00:00'))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    except ValueError:
+        pass
+    s = s.replace('T', ' ')
+    for fmt in ('%Y-%m-%d %H:%M:%S', '%Y-%m-%d %H:%M', '%Y-%m-%d'):
+        try:
+            return datetime.strptime(s[:len(fmt) + 4].strip(), fmt).strftime('%Y-%m-%dT%H:%M:%SZ')
+        except ValueError:
+            continue
+    return s
+
+
+def sql_dt(value):
+    """ISO → 'YYYY-MM-DD HH:MM:SS' كما يخزّنه المخطط."""
+    z = iso_z(value)
+    return z.replace('T', ' ').replace('Z', '') if z else None
+
+
+def load_local(db_path):
+    db = sqlite3.connect(str(db_path))
+    db.row_factory = sqlite3.Row
+    sources = [dict(r) for r in db.execute(
+        'SELECT id,name,url,kind,trust_score,active,created_at FROM sources ORDER BY id')]
+    destinations = [dict(r) for r in db.execute(
+        'SELECT id,key,name,kind,url,publish_mode,approval_required,content_review,notifications,scheduling,active '
+        'FROM destinations ORDER BY id')]
+    items = [dict(r) for r in db.execute(
+        'SELECT id,story_id,destination_id,kind,title,body,status,current_version,created_by,created_at,updated_at,'
+        'source_url,source_name,observed_at,verification,story_ref FROM content_items ORDER BY id')]
+    db.close()
+    return sources, destinations, items
+
+
+def load_snapshot(snap_dir, items):
+    """منشورات اللقطة التي لم يُرصد رابطها بعد، كعناصر draft جديدة."""
+    meta_path = snap_dir / 'meta.json'
+    pages_path = snap_dir / 'pages.json'
+    if not (meta_path.exists() and pages_path.exists()):
+        return [], {'ok': False, 'reason': 'لا توجد لقطة مثبّتة'}
+    meta = json.loads(meta_path.read_text(encoding='utf-8'))
+    pages = {p['key']: p for p in json.loads(pages_path.read_text(encoding='utf-8'))['pages']}
+    known = {i['source_url'] for i in items if i.get('source_url')}
+    next_id = max((i['id'] for i in items), default=0) + 1
+    added, skipped = [], 0
+    posts_dir = snap_dir / 'posts'
+    for f in sorted(posts_dir.glob('*.json')) if posts_dir.exists() else []:
+        data = json.loads(f.read_text(encoding='utf-8'))
+        key = data.get('page') or f.stem
+        page = pages.get(key, {})
+        for post in data.get('posts', []):
+            link = post.get('permalink')
+            if not link or link in known:
+                skipped += 1
+                continue
+            message = (post.get('message') or '').strip()
+            title = message.split('\n')[0].strip()[:140] or '(بلا عنوان)'
+            created = post.get('created_utc')
+            added.append({
+                'id': next_id,
+                'story_id': None,
+                'destination_id': None,
+                'kind': 'post',
+                'title': title,
+                'body': message,
+                'status': 'draft',
+                'current_version': 1,
+                'created_by': None,
+                'created_at': sql_dt(created),
+                'updated_at': sql_dt(created),
+                'source_url': link,
+                'source_name': page.get('name') or key,
+                'observed_at': iso_z(created),
+                'verification': 'checking',
+                'story_ref': 'snapshot:' + key,
+            })
+            known.add(link)
+            next_id += 1
+    return added, {'ok': True, 'snapshot_generated_cairo': meta.get('generated_cairo'),
+                   'snapshot_mode': meta.get('mode'), 'posts_skipped_already_known': skipped}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--db', default=str(DEFAULT_DB))
+    ap.add_argument('--snapshot', default=str(DEFAULT_SNAP))
+    ap.add_argument('--worker', default=WORKER)
+    ap.add_argument('--email')
+    ap.add_argument('--password-file')
+    ap.add_argument('--token-file')
+    ap.add_argument('--token-out')
+    ap.add_argument('--replace', action='store_true')
+    ap.add_argument('--prune', action='store_true')
+    ap.add_argument('--prune-destinations', action='store_true')
+    ap.add_argument('--no-snapshot', action='store_true')
+    ap.add_argument('--dry-run', action='store_true')
+    a = ap.parse_args()
+
+    sources, destinations, items = load_local(a.db)
+    snap_items, snap_info = ([], {'ok': False, 'reason': 'مُعطّل'})
+    if not a.no_snapshot:
+        snap_items, snap_info = load_snapshot(Path(a.snapshot), items)
+    payload_items = items + snap_items
+
+    summary = {
+        'worker': a.worker,
+        'local': {'items': len(items), 'sources': len(sources), 'destinations': len(destinations)},
+        'snapshot': snap_info,
+        'snapshot_items_added': len(snap_items),
+        'payload': {'items': len(payload_items), 'sources': len(sources), 'destinations': len(destinations)},
+        'flags': {'replace': a.replace, 'prune': a.prune, 'prune_destinations': a.prune_destinations},
+    }
+    if a.dry_run:
+        summary['dry_run'] = True
+        if snap_items:
+            summary['sample_snapshot_item'] = {k: snap_items[0][k] for k in ('id', 'title', 'source_name', 'source_url', 'observed_at')}
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
+
+    token = None
+    if a.token_file:
+        token = Path(a.token_file).read_text(encoding='utf-8').strip()
+    if not token:
+        if not (a.email and a.password_file):
+            print(json.dumps({'error': 'يلزم --token-file أو --email مع --password-file'}, ensure_ascii=False))
+            return 2
+        pw = Path(a.password_file).read_text(encoding='utf-8').strip()
+        st, body = http_json(a.worker + '/api/sessions', {'email': a.email, 'password': pw})
+        if st != 200 or not body.get('token'):
+            print(json.dumps({'error': 'login failed', 'status': st, 'body': body}, ensure_ascii=False))
+            return 3
+        token = body['token']
+        if a.token_out:
+            Path(a.token_out).write_text(token, encoding='utf-8')
+            Path(a.token_out).chmod(0o600)
+
+    # أول دفعة تحمل المصادر والوجهات وأعلام الاستبدال، ثم بقية العناصر.
+    first = True
+    total_statements = 0
+    results = []
+    for start in range(0, len(payload_items), CHUNK):
+        chunk = payload_items[start:start + CHUNK]
+        body = {'items': chunk}
+        if first:
+            body['sources'] = sources
+            body['destinations'] = destinations
+            body['replace'] = bool(a.replace)
+            body['prune'] = bool(a.prune)
+            body['prune_destinations'] = bool(a.prune_destinations)
+        st, res = http_json(a.worker + '/api/sync', body, token=token)
+        results.append({'status': st, 'items': len(chunk), 'response': res if st != 200 else {k: res.get(k) for k in ('ok', 'statements', 'totals')}})
+        if st != 200:
+            print(json.dumps({'error': 'sync failed', 'chunk_start': start, 'status': st, 'body': res}, ensure_ascii=False, indent=2))
+            return 4
+        total_statements += res.get('statements', 0)
+        first = False
+
+    summary['sync'] = {'chunks': len(results), 'statements': total_statements, 'last': results[-1]['response'] if results else None}
+    st, health = http_json(a.worker + '/api/health')
+    summary['health'] = {'status': st, 'counts': health.get('counts')}
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

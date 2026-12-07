@@ -251,6 +251,62 @@ export default {
         return json({ destinations: results });
       }
 
+      // مزامنة المحتوى الحقيقي من قاعدة المنصة المحلية ولقطات الصفحات إلى D1.
+      // للمالك فقط. replace=true يستبدل كل المحتوى (التحميل الحقيقي الأول بدل بيانات البذرة)،
+      // وprune=true يحذف ما ليس في الحمولة (يُستخدم لإزالة عناصر الاختبار).
+      if (path === '/api/sync' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const items = Array.isArray(body.items) ? body.items : [];
+        const sources = Array.isArray(body.sources) ? body.sources : [];
+        const dests = Array.isArray(body.destinations) ? body.destinations : [];
+        const stmts = [];
+        if (body.replace === true) stmts.push({ sql: 'DELETE FROM content_items', args: [] });
+        else if (body.prune === true) {
+          const ids = items.map((x) => Number(x.id)).filter((n) => Number.isFinite(n));
+          stmts.push({ sql: ids.length ? `DELETE FROM content_items WHERE id NOT IN (${ids.join(',')})` : 'DELETE FROM content_items', args: [] });
+        }
+        if (body.prune_destinations === true) {
+          const dids = dests.map((x) => Number(x.id)).filter((n) => Number.isFinite(n));
+          stmts.push({ sql: dids.length ? `DELETE FROM destinations WHERE id NOT IN (${dids.join(',')})` : 'DELETE FROM destinations', args: [] });
+        }
+        for (const s of sources) {
+          stmts.push({
+            sql: 'INSERT OR REPLACE INTO sources (id,name,url,kind,trust_score,active,created_at) VALUES (?,?,?,?,?,?,?)',
+            args: [Number(s.id), String(s.name), String(s.url), String(s.kind), s.trust_score == null ? null : Number(s.trust_score), s.active == null ? 1 : Number(s.active), String(s.created_at || now())],
+          });
+        }
+        for (const d of dests) {
+          stmts.push({
+            sql: `INSERT INTO destinations (id,key,name,kind,url,publish_mode,approval_required,content_review,notifications,scheduling,active)
+                  VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET key=excluded.key,name=excluded.name,kind=excluded.kind,url=excluded.url,
+                  publish_mode=excluded.publish_mode,approval_required=excluded.approval_required,content_review=excluded.content_review,
+                  notifications=excluded.notifications,scheduling=excluded.scheduling,active=excluded.active`,
+            args: [Number(d.id), String(d.key), String(d.name), String(d.kind), d.url == null ? null : String(d.url), String(d.publish_mode), Number(d.approval_required) ? 1 : 0, Number(d.content_review) ? 1 : 0, Number(d.notifications) ? 1 : 0, Number(d.scheduling) ? 1 : 0, Number(d.active) ? 1 : 0],
+          });
+        }
+        for (const it of items) {
+          stmts.push({
+            sql: `INSERT INTO content_items (id,story_id,destination_id,kind,title,body,status,current_version,created_by,created_at,updated_at,source_url,source_name,observed_at,verification,story_ref)
+                  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET story_id=excluded.story_id,destination_id=excluded.destination_id,
+                  kind=excluded.kind,title=excluded.title,body=excluded.body,status=excluded.status,current_version=excluded.current_version,
+                  created_at=excluded.created_at,updated_at=excluded.updated_at,source_url=excluded.source_url,source_name=excluded.source_name,
+                  observed_at=excluded.observed_at,verification=excluded.verification,story_ref=excluded.story_ref`,
+            args: [Number(it.id), it.story_id == null ? null : Number(it.story_id), it.destination_id == null ? null : Number(it.destination_id), String(it.kind), String(it.title), String(it.body || ''), String(it.status || 'draft'), Number(it.current_version || 1), it.created_by == null ? null : Number(it.created_by), String(it.created_at || now()), String(it.updated_at || it.created_at || now()), it.source_url == null ? null : String(it.source_url), it.source_name == null ? null : String(it.source_name), it.observed_at == null ? null : String(it.observed_at), String(it.verification || 'checking'), it.story_ref == null ? null : String(it.story_ref)],
+          });
+        }
+        for (let i = 0; i < stmts.length; i += 40) {
+          await env.DB.batch(stmts.slice(i, i + 40).map((s) => env.DB.prepare(s.sql).bind(...s.args)));
+        }
+        await audit(env, me.email, 'content.sync', 'content_items', items.length, `sources ${sources.length} destinations ${dests.length}`);
+        const t = async (sql) => (await env.DB.prepare(sql).first()).n;
+        return json({
+          ok: true,
+          statements: stmts.length,
+          payload: { items: items.length, sources: sources.length, destinations: dests.length },
+          totals: { items: await t('SELECT count(*) AS n FROM content_items'), sources: await t('SELECT count(*) AS n FROM sources'), destinations: await t('SELECT count(*) AS n FROM destinations') },
+        });
+      }
+
       if (path === '/api/items' && method === 'GET') {
         const { results } = await env.DB.prepare(
           'SELECT id, kind, title, status, current_version, source_name, source_url, observed_at FROM content_items ORDER BY id DESC LIMIT 100'
