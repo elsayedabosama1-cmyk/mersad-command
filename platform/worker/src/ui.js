@@ -1398,6 +1398,7 @@ function studioPlayback(){
   '<div class="sub" id="outm" style="margin-top:6px">جاري فحص الملف…</div>';
  var el=q('#outv');
  if(!el)return;
+ el.muted=true;
  el.addEventListener('loadedmetadata',function(){
   q('#outm').textContent='المخرج بيشتغل: مدة '+ar(Math.round(el.duration))+' ثانية · '+ar(el.videoWidth)+'×'+ar(el.videoHeight)+' · '+ar((v.size/1048576).toFixed(2))+' ميجا';
  });
@@ -1435,46 +1436,24 @@ function studioRender(){
  if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream){vst.textContent='المتصفح ده مش بيدعم التسجيل من كانفس، فمش ممكن نعمل فيديو من غير خادم.';return}
  var mime=pickVideoMime();
  if(!mime){vst.textContent='المتصفح مش بيقول إنه يقدر يسجّل فيديو من كانفس.';return}
- var src=q('#prev video');
- var hasSrc=!!(src&&isFinite(src.duration)&&src.duration>0);
  var plan=(ST.scenes||[]).map(function(sc){
   var a=parseFloat(sc.clip_start),b=parseFloat(sc.clip_end);
   var st=isFinite(a)?Math.max(0,a):0;
   var en=(isFinite(b)&&b>st)?b:null;
-  var dur=en?Math.max(0.4,en-st):3.5;
-  return {sc:sc,st:st,en:en,dur:dur};
+  return {sc:sc,st:st,en:en,dur:en?Math.max(0.4,en-st):3.5};
  }).filter(function(x){return String((x.sc.text||'')+(x.sc.title||'')).trim()||x.en});
  if(!plan.length){vst.textContent='اكتب مشهد واحد على الأقل، أو حدّد مقطع من الفيديو، الأول.';return}
- if(!hasSrc){plan.forEach(function(x){x.dur=3.5;x.en=null})}
+ if(!ST.vurl){plan.forEach(function(x){x.en=null;x.dur=3.5})}
  var total=plan.reduce(function(a,x){return a+x.dur},0);
  var W=720,H=1280;
- if(hasSrc&&src.videoWidth){var k=Math.min(1,720/Math.max(src.videoWidth,src.videoHeight));W=Math.round(src.videoWidth*k/2)*2;H=Math.round(src.videoHeight*k/2)*2}
+ var srcEl=q('#prev video');
+ if(ST.vurl&&srcEl&&srcEl.videoWidth){var kk=Math.min(1,720/Math.max(srcEl.videoWidth,srcEl.videoHeight));W=Math.round(srcEl.videoWidth*kk/2)*2;H=Math.round(srcEl.videoHeight*kk/2)*2}
  var cv=document.createElement('canvas');cv.width=W;cv.height=H;
  var ctx=cv.getContext('2d');
- var stream=null,vtrack=null;
- try{stream=cv.captureStream(0);vtrack=stream.getVideoTracks()[0];
-  if(!vtrack||typeof vtrack.requestFrame!=='function'){stream=cv.captureStream(30);vtrack=null}
- }catch(e){stream=cv.captureStream(30);vtrack=null}
- if(src){try{src.muted=true}catch(e){}}
- var rec;try{rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:4500000})}catch(e){vst.textContent='تعذّر بدء التسجيل: '+e.message;return}
- var chunks=[],t0=Date.now();
- rec.ondataavailable=function(e){if(e.data&&e.data.size)chunks.push(e.data)};
- rec.onstop=function(){
-  var bl=chunks[0]?new Blob(chunks,{type:chunks[0].type||mime}):new Blob([],{type:mime});
-  var ext=/mp4/.test(mime)?'mp4':'webm';
-  var url=URL.createObjectURL(bl);
-  var secs=Math.round((Date.now()-t0)/1000);
-  ST.lastVideo={url:url,size:bl.size,ext:ext,secs:secs};
-  vst.innerHTML='خلص في '+ar(secs)+' ثانية · '+ar((bl.size/1048576).toFixed(2))+' ميجا · الصيغة: '+(ext==='mp4'?'MP4':'WebM')+' من غير صوت'+
-   ' · <a href="'+url+'" download="mersad-video-'+(ST.proj?ST.proj.id:'new')+'.'+ext+'">نزّل الملف</a>'+
-   ' · <button class="ghost" data-act="studio-playback">▶ اتفرج على المخرج هنا</button>'+
-   (ext==='mp4'?'':' — المتصفح ده ما بيسجّلش MP4، وWebM مش مقبول على فيسبوك.');
-  btn.disabled=false;
- };
- function draw(p2){
+ function draw(sc,img){
   ctx.fillStyle='#0a1428';ctx.fillRect(0,0,W,H);
-  if(hasSrc&&p2.en){try{ctx.drawImage(src,0,0,W,H)}catch(e){}}
-  var sc=p2.sc||{};
+  if(img){try{ctx.drawImage(img,0,0,W,H)}catch(e){}}
+  sc=sc||{};
   var band=Math.round(H*0.36);
   var g=ctx.createLinearGradient(0,H-band,0,H);
   g.addColorStop(0,'rgba(5,11,20,0)');g.addColorStop(0.35,'rgba(5,11,20,.82)');g.addColorStop(1,'rgba(5,11,20,.95)');
@@ -1490,38 +1469,83 @@ function studioRender(){
   ctx.font='600 '+Math.round(fs*0.6)+'px "IBM Plex Sans Arabic",system-ui,sans-serif';
   ctx.fillStyle='#d9a93a';
   ctx.fillText(String(sc.title||''),W/2,H-Math.round(H*0.03));
-  if(vtrack&&vtrack.requestFrame){try{vtrack.requestFrame()}catch(e){}}
  }
- function seekTo(t){return new Promise(function(res){
-  var done=false;
-  function on(){if(done)return;done=true;try{src.removeEventListener('seeked',on)}catch(e){}res()}
-  try{src.addEventListener('seeked',on);src.currentTime=t}catch(e){return res()}
-  setTimeout(on,1600);
+ var V=[];
+ function mkVideo(){
+  var v=document.createElement('video');
+  v.src=ST.vurl;v.muted=true;v.playsInline=true;v.preload='auto';v.style.display='none';
+  document.body.appendChild(v);return v;
+ }
+ function ready(v){return new Promise(function(res){
+  if(v.readyState>=2)return res();
+  var done=false;function on(){if(done)return;done=true;v.removeEventListener('loadeddata',on);res()}
+  v.addEventListener('loadeddata',on);setTimeout(on,2500);
  })}
- function hold(ms,p2){return new Promise(function(res){
-  var t0s=Date.now();
-  function loop(){draw(p2);if(Date.now()-t0s>=ms)return res();requestAnimationFrame(loop)}
-  loop();
+ function seek(v,t){return new Promise(function(res){
+  if(Math.abs((v.currentTime||0)-t)<0.08&&v.readyState>=2)return res();
+  var done=false;function on(){if(done)return;done=true;v.removeEventListener('seeked',on);res()}
+  v.addEventListener('seeked',on);try{v.currentTime=t}catch(e){return res()}
+  setTimeout(on,2000);
  })}
- btn.disabled=true;
- vst.textContent='جاري الرندر… ('+Math.round(total)+' ثانية · '+ar(plan.length)+' مشهد) — سيب الصفحة مفتوحة.';
- rec.start(500);
- t0=Date.now();
+ var stream=null,vtrack=null;
+ try{stream=cv.captureStream(0);vtrack=stream.getVideoTracks()[0];
+  if(!vtrack||typeof vtrack.requestFrame!=='function'){stream=cv.captureStream(30);vtrack=null}
+ }catch(e){stream=cv.captureStream(30);vtrack=null}
+ function push(){if(vtrack&&vtrack.requestFrame){try{vtrack.requestFrame()}catch(e){}}}
  (async function(){
-  try{
-   for(var n=0;n<plan.length;n++){
-    var p2=plan[n];
-    if(hasSrc&&p2.en){
-     try{src.pause()}catch(e){}
-     await seekTo(p2.st);
-     try{var pp=src.play();if(pp&&pp.catch)pp.catch(function(){})}catch(e){}
-     await hold(p2.dur*1000,p2);
-     try{src.pause()}catch(e){}
-    } else {
-     await hold(p2.dur*1000,p2);
-    }
+  var needVideo=plan.some(function(x){return x.en});
+  if(needVideo){
+   V=[mkVideo(),mkVideo()];
+   await Promise.all([ready(V[0]),ready(V[1])]);
+   await seek(V[0],plan[0].st);
+   draw(plan[0].sc,V[0]);push();
+  }
+  var rec;
+  try{rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:4500000})}catch(e){vst.textContent='تعذّر بدء التسجيل: '+e.message;return}
+  var chunks=[],t0=Date.now();
+  rec.ondataavailable=function(e){if(e.data&&e.data.size)chunks.push(e.data)};
+  rec.onstop=function(){
+   var bl=chunks[0]?new Blob(chunks,{type:chunks[0].type||mime}):new Blob([],{type:mime});
+   var ext=/mp4/.test(mime)?'mp4':'webm';
+   var url=URL.createObjectURL(bl);
+   var secs=Math.round((Date.now()-t0)/1000);
+   ST.lastVideo={url:url,size:bl.size,ext:ext,secs:secs,plan:Math.round(total*10)/10};
+   vst.innerHTML='خلص في '+ar(secs)+' ثانية · '+ar((bl.size/1048576).toFixed(2))+' ميجا · الصيغة: '+(ext==='mp4'?'MP4':'WebM')+' من غير صوت'+
+    ' · <a href="'+url+'" download="mersad-video-'+(ST.proj?ST.proj.id:'new')+'.'+ext+'">نزّل الملف</a>'+
+    ' · <button class="ghost" data-act="studio-playback">▶ اتفرج على المخرج هنا</button>'+
+    (ext==='mp4'?'':' — المتصفح ده ما بيسجّلش MP4، وWebM مش مقبول على فيسبوك.');
+   btn.disabled=false;
+   V.forEach(function(v){try{v.remove()}catch(e){}});
+  };
+  btn.disabled=true;
+  vst.textContent='جاري الرندر… ('+Math.round(total)+' ثانية · '+ar(plan.length)+' مشهد) — سيب الصفحة مفتوحة.';
+  rec.start(500);
+  t0=Date.now();
+  for(var n=0;n<plan.length;n++){
+   var p2=plan[n];
+   if(p2.en){
+    var a=V[n%2],b=V[(n+1)%2],next=plan[n+1];
+    await seek(a,p2.st);
+    try{var pr=a.play();if(pr&&pr.catch)pr.catch(function(){})}catch(e){}
+    await new Promise(function(res){
+     function loop(){
+      draw(p2.sc,a);push();
+      if(!a.paused&&a.currentTime>=p2.en-0.02)return res();
+      if(a.ended)return res();
+      requestAnimationFrame(loop);
+     }
+     loop();
+    });
+    try{a.pause()}catch(e){}
+    if(next&&next.en)seek(b,next.st);
+   } else {
+    await new Promise(function(res){
+     var t1=Date.now();
+     function loop(){draw(p2.sc,null);push();if(Date.now()-t1>=p2.dur*1000)return res();requestAnimationFrame(loop)}
+     loop();
+    });
    }
-  }catch(e){}
+  }
   try{rec.stop()}catch(e){}
  })();
 }
