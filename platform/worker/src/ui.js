@@ -22,7 +22,7 @@ nav{position:sticky;top:48px;z-index:19;background:rgba(10,20,40,.97);border-bot
 nav button{flex:0 0 auto;background:var(--card2);color:var(--mut);border:1px solid var(--ln);border-radius:99px;
 padding:7px 11px;font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;min-height:34px}
 nav button.on{background:var(--gold);color:#0b1426;border-color:var(--gold);font-weight:700}
-main{padding:12px 12px 90px;max-width:820px;margin:0 auto}
+main{padding:12px 12px 90px;max-width:980px;margin:0 auto}
 .card{background:var(--card);border:1px solid var(--ln);border-radius:14px;padding:13px;margin:0 0 10px}
 .card h3{margin:0 0 4px;font-size:15px}
 .sub{color:var(--mut);font-size:12.5px}
@@ -630,6 +630,9 @@ function spark(series){
 }
 /* ---------- الرئيسية: مركز القيادة — كل رقم من D1 ---------- */
 var ACC_TABS=['نظرة عامة','المنشورات','الفيديوهات والريلز','الجمهور','التعليقات والرسائل','جدول النشر','تحقيق الأرباح','المنافسون','التحليلات','هوية الحساب'];
+var HEALTH_AR={'ok':'سليم','warn':'تحت المراقبة','unknown':'غير معروف','error':'خطأ'};
+function healthAr(h){return HEALTH_AR[h]||h||'غير معروف'}
+function arAvg(v){return ar(String(v).replace('.','٫'))}
 function na(reason){return '<span class="chip warn">غير متاح</span>'+(reason?' <span class="sub">'+esc(reason)+'</span>':'')}
 function metricRow(label,val,unit,reason){
  return '<div class="kv"><b>'+esc(label)+'</b><span>'+(val==null?na(reason):(ar(val)+(unit?' '+esc(unit):'')))+'</span></div>';
@@ -652,7 +655,7 @@ function dash(){
     (a.page_id?'<span class="chip">ID '+esc(a.page_id)+'</span>':'<span class="chip warn">ID غير متاح</span>')+
     '<span class="chip">'+esc(a.publish_mode_ar)+'</span>'+
     '<span class="chip '+(a.posts_today?'ok':'')+'">'+(a.posts_today==null?'منشورات النهاردة: غير متاح':'منشورات النهاردة: '+ar(a.posts_today))+'</span>'+
-    '<span class="chip '+(a.measured?(a.health==='ok'?'ok':'warn'):'warn')+'">'+(a.measured?('قياس: '+esc(a.health||'غير محدد')):'قياس: غير متاح')+'</span>'+
+    '<span class="chip '+(a.measured?(a.health==='ok'?'ok':'warn'):'warn')+'">'+(a.measured?('قياس: '+esc(healthAr(a.health))):'قياس: غير متاح')+'</span>'+
     (a.scheduled?'<span class="chip g">مجدول: '+ar(a.scheduled)+'</span>':'')+
     '</span></span><span style="color:var(--gold)">‹</span></button>';
   });
@@ -701,7 +704,7 @@ function accTab(i){
    metricRow('مشاهدات آخر ٢٨ يوم',a.views28,null,'مفيش لقطة قياس')+
    '<div class="kv"><b>آخر منشور</b><span>'+(a.last_post_at?fmt(a.last_post_at):na('مفيش منشور مسجّل'))+'</span></div>'+
    '<div class="kv"><b>آخر فحص للصفحة</b><span>'+(a.checked_at?fmt(a.checked_at):na('ما اتفحصتش'))+'</span></div>'+
-   '<div class="kv"><b>حالة القياس</b><span>'+(a.measured?('<span class="chip '+(a.health==='ok'?'ok':'warn')+'">'+esc(a.health||'غير محدد')+'</span>'):na(a.note||'مفيش أصل رصد مربوط'))+'</span></div>';
+   '<div class="kv"><b>حالة القياس</b><span>'+(a.measured?('<span class="chip '+(a.health==='ok'?'ok':'warn')+'">'+esc(healthAr(a.health))+'</span>'):na(a.note||'مفيش أصل رصد مربوط'))+'</span></div>';
   if(a.note)s+='<div class="sub" style="margin-top:6px">ملاحظة: '+esc(a.note)+'</div>';
   if(a.last_post_text)s+='<div class="tx" style="margin-top:8px">'+esc(String(a.last_post_text).slice(0,700))+'</div>';
   if(a.last_post_url)s+='<div class="sub" style="margin-top:6px" dir="ltr"><a href="'+esc(a.last_post_url)+'" target="_blank" rel="noopener">'+esc(a.last_post_url)+'</a></div>';
@@ -882,7 +885,7 @@ function weekView(part){
     s+='<div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'+
      '<div style="font-weight:600">'+esc(p.name)+'</div><span class="chip">'+ar(p.total)+' منشور / ٧ أيام</span></div>'+
      '<div class="days">'+days.map(function(dd,i2){return '<div class="'+(p.series[i2]?'':'z')+'"><b>'+ar(p.series[i2])+'</b>'+esc(dd.slice(5))+'</div>'}).join('')+'</div>'+
-     '<div class="sub">متوسط يومي: '+ar(p.avg)+' · أيام بدون نشر: '+ar(p.empty_days)+' · منشور جوه المنصة: '+ar(p.published_in_platform)+'</div></div>';
+     '<div class="sub">متوسط يومي: '+arAvg(p.avg)+' · أيام بدون نشر: '+ar(p.empty_days)+' · منشور جوه المنصة: '+ar(p.published_in_platform)+'</div></div>';
    });
    s+='<div class="card"><h3>المجدول القادم</h3>';
    if(!queue.length)s+='<div class="empty">مفيش حاجة مجدولة. الجدولة من تبويب «النشر».</div>';
@@ -894,7 +897,7 @@ function weekView(part){
    pages.forEach(function(p){
     s+='<div class="card"><div style="font-weight:600">'+esc(p.name)+'</div>'+
      '<div class="kv"><b>منشورات ٧ أيام</b><span>'+ar(p.total)+'</span></div>'+
-     '<div class="kv"><b>متوسط يومي</b><span>'+ar(p.avg)+'</span></div>'+
+     '<div class="kv"><b>متوسط يومي</b><span>'+arAvg(p.avg)+'</span></div>'+
      metricRow('متابعين',p.followers,null,'مفيش لقطة قياس للصفحة دي')+
      metricRow('تفاعل ٢٨ يوم',p.eng28,null,'مفيش لقطة قياس')+
      metricRow('مشاهدات ٢٨ يوم',p.views28,null,'مفيش لقطة قياس')+
