@@ -1,0 +1,344 @@
+// MIRSAD PLATFORM — Cloudflare Worker + D1
+// نفس قواعد المنصة: موافقة على نفس الإصدار قبل النشر، محتوى مجمّد لا يُنشر،
+// سجل تدقيق، وإصدارات محتوى غير قابلة للتعديل (مفروضة في مخطط قاعدة البيانات).
+
+const enc = new TextEncoder();
+const ITER = 210000;
+
+const json = (data, status = 200) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+  });
+
+const b64 = (u8) => btoa(String.fromCharCode(...u8));
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+async function pbkdf2(password, salt) {
+  const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: ITER, hash: 'SHA-256' }, key, 256);
+  return new Uint8Array(bits);
+}
+
+async function hashPassword(password) {
+  if (typeof password !== 'string' || password.length < 10) throw new Error('password must be at least 10 characters');
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await pbkdf2(password, salt);
+  return `pbkdf2$${ITER}$${b64(salt)}$${b64(key)}`;
+}
+
+async function verifyPassword(stored, password) {
+  if (!stored || typeof password !== 'string') return false;
+  const parts = stored.split('$');
+  if (parts.length !== 4 || parts[0] !== 'pbkdf2') return false;
+  const [, iter, saltB64, keyB64] = parts;
+  const expected = unb64(keyB64);
+  const key = await crypto.subtle
+    .deriveBits(
+      { name: 'PBKDF2', salt: unb64(saltB64), iterations: Number(iter), hash: 'SHA-256' },
+      await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']),
+      256
+    )
+    .then((b) => new Uint8Array(b));
+  if (key.length !== expected.length) return false;
+  let diff = 0;
+  for (let i = 0; i < key.length; i++) diff |= key[i] ^ expected[i];
+  return diff === 0;
+}
+
+const sha256hex = async (s) =>
+  [...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s)))]
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+
+async function audit(env, actor, action, entity, entityId, detail = null) {
+  await env.DB.prepare('INSERT INTO audit_log (actor, action, entity, entity_id, detail) VALUES (?,?,?,?,?)')
+    .bind(String(actor), action, entity, entityId == null ? null : String(entityId), detail)
+    .run();
+}
+
+async function userFromRequest(env, request) {
+  const header = request.headers.get('authorization') || '';
+  const m = header.match(/^Bearer\s+([a-f0-9]{64})$/i);
+  if (!m) return null;
+  const hash = await sha256hex(m[1]);
+  const row = await env.DB.prepare(
+    `SELECT u.id, u.email, u.name, u.role, u.active, s.expires_at
+       FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash = ?`
+  )
+    .bind(hash)
+    .first();
+  if (!row || !row.active) return null;
+  if (new Date(row.expires_at).getTime() < Date.now()) return null;
+  return { user: row, tokenHash: hash };
+}
+
+const now = () => new Date().toISOString();
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const method = request.method;
+
+    try {
+      if (path === '/' || path === '/index.html') return new Response(PAGE, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+
+      if (path === '/api/health') {
+        const c = async (sql) => (await env.DB.prepare(sql).first()).n;
+        return json({
+          ok: true,
+          db: 'd1',
+          counts: {
+            users: await c('SELECT count(*) AS n FROM users'),
+            destinations: await c('SELECT count(*) AS n FROM destinations'),
+            sources: await c('SELECT count(*) AS n FROM sources'),
+            items: await c('SELECT count(*) AS n FROM content_items'),
+            audit: await c('SELECT count(*) AS n FROM audit_log'),
+          },
+        });
+      }
+
+      let body = {};
+      if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(method)) {
+        body = await request.json().catch(() => ({}));
+      }
+
+      if (path === '/api/bootstrap' && method === 'POST') {
+        const expected = env.SETUP_KEY || '';
+        if (!expected) throw new Error('setup is disabled');
+        if (String(body.key || '') !== expected) throw new Error('invalid setup key');
+        const base = env.SQL_BASE || 'https://raw.githubusercontent.com/elsayedabosama1-cmyk/mersad-command/platform-dev/platform/d1/';
+        const grab = async (f) => {
+          const r = await fetch(base + f, { cf: { cacheTtl: 60 } });
+          if (!r.ok) throw new Error('fetch failed ' + f + ' ' + r.status);
+          return await r.text();
+        };
+        const splitSql = (sql) => {
+          const out = []; let cur = ''; let q = false; let i = 0;
+          while (i < sql.length) {
+            const ch = sql[i];
+            if (q) {
+              cur += ch;
+              if (ch === "'") {
+                if (sql[i + 1] === "'") { cur += sql[i + 1]; i += 1; } else { q = false; }
+              }
+            } else if (ch === "'") { q = true; cur += ch; }
+            else if (ch === ';') {
+              const t = cur.trim();
+              const isTrigger = /^create\s+trigger/i.test(t);
+              if (t && (!isTrigger || /\bend$/i.test(t))) { out.push(t); cur = ''; } else { cur += ch; }
+            } else { cur += ch; }
+            i += 1;
+          }
+          if (cur.trim()) out.push(cur.trim());
+          return out.filter((s) => s && !s.startsWith('--'));
+        };
+        const schema = splitSql(await grab('001_schema.sql'));
+        for (let i = 0; i < schema.length; i += 40) {
+          await env.DB.batch(schema.slice(i, i + 40).map((s) => env.DB.prepare(s)));
+        }
+        const have = await env.DB.prepare('SELECT count(*) AS n FROM content_items').first();
+        let seeded = 0;
+        if (!have || !have.n) {
+          const seed = splitSql(await grab('002_seed.sql'));
+          for (let i = 0; i < seed.length; i += 40) {
+            await env.DB.batch(seed.slice(i, i + 40).map((s) => env.DB.prepare(s)));
+          }
+          seeded = seed.length;
+        }
+        const items = await env.DB.prepare('SELECT count(*) AS n FROM content_items').first();
+        return json({ ok: true, schema: schema.length, seeded, items: items.n });
+      }
+
+      if (path === '/api/setup' && method === 'POST') {
+        const expected = env.SETUP_KEY || '';
+        if (!expected) throw new Error('setup is disabled');
+        if (String(body.key || '') !== expected) throw new Error('invalid setup key');
+        const email = String(body.email || '').trim().toLowerCase();
+        const owner = await env.DB.prepare("SELECT * FROM users WHERE lower(email) = ? AND role = 'owner'").bind(email).first();
+        if (!owner) throw new Error('owner not found');
+        if (owner.password_hash) throw new Error('owner already has a password');
+        const hash = await hashPassword(String(body.password || ''));
+        await env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(hash, owner.id).run();
+        await audit(env, owner.email, 'auth.setup', 'users', owner.id);
+        return json({ ok: true });
+      }
+
+      if (path === '/api/sessions' && method === 'POST') {
+        const email = String(body.email || '').trim().toLowerCase();
+        const user = await env.DB.prepare('SELECT * FROM users WHERE lower(email) = ?').bind(email).first();
+        if (!user || !user.active || !(await verifyPassword(user.password_hash, String(body.password || '')))) {
+          return json({ error: 'invalid credentials' }, 401);
+        }
+        const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
+        const expires = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+        await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)')
+          .bind(await sha256hex(token), user.id, expires)
+          .run();
+        await audit(env, user.email, 'auth.login', 'users', user.id);
+        return json({ token, user: { id: user.id, email: user.email, name: user.name, role: user.role } });
+      }
+
+      // كل ما يلي يتطلب جلسة
+      const auth = await userFromRequest(env, request);
+      if (!auth) return json({ error: 'authentication required' }, 401);
+      const me = auth.user;
+
+      if (path === '/api/me' && method === 'GET') return json({ user: me });
+
+      if (path === '/api/sessions' && method === 'DELETE') {
+        await env.DB.prepare('DELETE FROM sessions WHERE token_hash = ?').bind(auth.tokenHash).run();
+        await audit(env, me.email, 'auth.logout', 'users', me.id);
+        return json({ ok: true });
+      }
+
+      if (path === '/api/destinations' && method === 'GET') {
+        const { results } = await env.DB.prepare(
+          'SELECT key, name, kind, publish_mode, approval_required, content_review, notifications, scheduling, active FROM destinations ORDER BY id'
+        ).all();
+        return json({ destinations: results });
+      }
+
+      if (path === '/api/items' && method === 'GET') {
+        const { results } = await env.DB.prepare(
+          'SELECT id, kind, title, status, current_version, source_name, source_url, observed_at FROM content_items ORDER BY id DESC LIMIT 100'
+        ).all();
+        return json({ items: results });
+      }
+
+      if (path === '/api/items' && method === 'POST') {
+        const r = await env.DB.prepare(
+          `INSERT INTO content_items (kind, title, body, destination_id, created_by) VALUES (?,?,?,?,?)`
+        )
+          .bind(body.kind || 'post', String(body.title || 'بلا عنوان'), String(body.body || ''), body.destinationId ?? null, me.id)
+          .run();
+        const id = r.meta.last_row_id;
+        const hash = await sha256hex(`${body.title || ''}\u0000${body.body || ''}`);
+        await env.DB.prepare('INSERT INTO content_versions (item_id, version, title, body, hash, created_by) VALUES (?,1,?,?,?,?)')
+          .bind(id, String(body.title || ''), String(body.body || ''), hash, me.id)
+          .run();
+        await audit(env, me.email, 'content.create', 'content_items', id);
+        return json({ id }, 201);
+      }
+
+      let m;
+      if ((m = path.match(/^\/api\/items\/(\d+)\/decisions$/)) && method === 'POST') {
+        if (!['owner', 'reviewer'].includes(me.role)) return json({ error: `role ${me.role} cannot approve` }, 403);
+        const id = Number(m[1]);
+        const item = await env.DB.prepare('SELECT * FROM content_items WHERE id = ?').bind(id).first();
+        if (!item) return json({ error: 'item not found' }, 404);
+        const decision = body.decision === 'rejected' ? 'rejected' : 'approved';
+        const reason = body.reason ? String(body.reason) : null;
+        if (decision === 'rejected' && !(reason && reason.trim())) return json({ error: 'rejection requires a reason' }, 400);
+        await env.DB.prepare('INSERT INTO approvals (item_id, version, decision, reason, decided_by) VALUES (?,?,?,?,?)')
+          .bind(id, item.current_version, decision, reason, me.id)
+          .run();
+        await env.DB.prepare('UPDATE content_items SET status = ?, updated_at = ? WHERE id = ?')
+          .bind(decision === 'approved' ? 'approved' : 'rejected', now(), id)
+          .run();
+        await audit(env, me.email, `content.${decision}`, 'content_items', id, reason);
+        return json({ ok: true });
+      }
+
+      if ((m = path.match(/^\/api\/items\/(\d+)\/publish$/)) && method === 'POST') {
+        if (!['owner', 'editor'].includes(me.role)) return json({ error: `role ${me.role} cannot publish` }, 403);
+        const id = Number(m[1]);
+        const item = await env.DB.prepare('SELECT * FROM content_items WHERE id = ?').bind(id).first();
+        if (!item) return json({ error: 'item not found' }, 404);
+        if (item.status === 'frozen') return json({ error: 'item is frozen' }, 409);
+        const dest = await env.DB.prepare('SELECT * FROM destinations WHERE id = ?').bind(Number(body.destinationId)).first();
+        if (!dest) return json({ error: 'destination not found' }, 404);
+        if (!dest.active) return json({ error: 'destination is not active' }, 409);
+        if (dest.publish_mode === 'draft_only') return json({ error: 'destination is draft only' }, 409);
+        if (dest.approval_required === 1) {
+          const ok = await env.DB.prepare("SELECT 1 AS ok FROM approvals WHERE item_id = ? AND version = ? AND decision = 'approved'")
+            .bind(id, item.current_version)
+            .first();
+          if (!ok) return json({ error: 'approval required for the current version' }, 409);
+        }
+        const r = await env.DB.prepare('INSERT INTO posts (item_id, destination_id, version, published_by) VALUES (?,?,?,?)')
+          .bind(id, dest.id, item.current_version, me.id)
+          .run();
+        await env.DB.prepare('UPDATE content_items SET status = ?, updated_at = ? WHERE id = ?').bind('published', now(), id).run();
+        await audit(env, me.email, 'content.publish', 'content_items', id, dest.key);
+        return json({ postId: r.meta.last_row_id }, 201);
+      }
+
+      if ((m = path.match(/^\/api\/audit\/([a-z_]+)\/([^/]+)$/)) && method === 'GET') {
+        const { results } = await env.DB.prepare('SELECT at, actor, action, entity, entity_id FROM audit_log WHERE entity = ? AND entity_id = ? ORDER BY id')
+          .bind(m[1], m[2])
+          .all();
+        return json({ entries: results });
+      }
+
+      return json({ error: 'not found' }, 404);
+    } catch (err) {
+      const msg = String(err.message || err);
+      const status = /invalid credentials/.test(msg) ? 401 : /not found/.test(msg) ? 404 : /already has a password|invalid setup key|disabled/.test(msg) ? 409 : 400;
+      return json({ error: msg }, status);
+    }
+  },
+};
+
+const PAGE = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>MIRSAD PLATFORM</title>
+<style>
+:root{--gold:#d9a93a;--navy:#0a1428;--card:#12203d;--ln:#243a66;--tx:#eef1fa;--mut:#9aa8c6}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(120% 60% at 50% 0,#14305f 0,#0a1428 60%);color:var(--tx);font-family:"IBM Plex Sans Arabic","Noto Sans Arabic",system-ui,sans-serif;padding:18px 14px 40px;min-height:100vh}
+h1{font-size:20px;margin:6px 0 2px}.sub{color:var(--mut);font-size:13px;margin:0 0 16px}
+.card{background:var(--card);border:1px solid var(--ln);border-radius:14px;padding:14px;margin:0 0 12px}
+label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
+input{width:100%;padding:12px;border-radius:10px;border:1px solid var(--ln);background:#0d1b33;color:var(--tx);font:inherit}
+button{width:100%;margin-top:14px;padding:13px;border-radius:10px;border:1px solid var(--gold);background:var(--gold);color:#0b1426;font:700 15px inherit;cursor:pointer}
+.badge{display:inline-block;border:1px solid var(--gold);color:var(--gold);border-radius:99px;padding:3px 10px;font-size:12px}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.t{background:#0f1c36;border:1px solid var(--ln);border-radius:12px;padding:10px}
+.t b{display:block;font-size:20px;color:var(--gold)}.t span{font-size:12px;color:var(--mut)}
+ul{list-style:none;margin:0;padding:0}li{padding:8px 0;border-bottom:1px solid #1b2b4c;font-size:13px}
+li small{display:block;color:var(--mut);font-size:12px;margin-top:2px}
+.err{color:#ff9a9a;font-size:13px;margin-top:10px}
+</style></head><body>
+<div class="badge">MIRSAD PLATFORM</div>
+<h1>منصة مرصد</h1>
+<p class="sub" id="sub">تسجيل الدخول بحسابك</p>
+<div class="card" id="auth">
+  <label>البريد الإلكتروني</label><input id="email" type="email" autocomplete="username" dir="ltr">
+  <label>كلمة السر</label><input id="password" type="password" autocomplete="current-password">
+  <button id="go">دخول</button>
+  <div class="err" id="err"></div>
+</div>
+<div id="out"></div>
+<script>
+const K='mersad_token';
+const $=(s)=>document.querySelector(s);
+const esc=(s)=>String(s??'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
+async function api(p,opt={}){const t=localStorage.getItem(K);const r=await fetch(p,{...opt,headers:{...(opt.body?{'content-type':'application/json'}:{}),...(t?{authorization:'Bearer '+t}:{}),...opt.headers}});const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j}
+const setupKey=new URLSearchParams(location.search).get('k');
+if(setupKey){$('#sub').textContent='التهيئة الأولى: عيّن كلمة سر المالك';$('#go').textContent='حفظ كلمة السر';$('#go').dataset.setup='1'}
+$('#go').onclick=async()=>{try{
+  $('#err').textContent='';
+  if($('#go').dataset.setup){
+    await api('/api/setup',{method:'POST',body:JSON.stringify({key:setupKey,email:$('#email').value.trim(),password:$('#password').value})});
+    history.replaceState({},'',location.pathname);delete $('#go').dataset.setup;$('#go').textContent='دخول';$('#sub').textContent='تم تعيين كلمة السر. ادخل الآن.';
+    return;
+  }
+  const r=await api('/api/sessions',{method:'POST',body:JSON.stringify({email:$('#email').value.trim(),password:$('#password').value})});
+  localStorage.setItem(K,r.token);$('#auth').style.display='none';$('#sub').textContent='مرحبًا، '+r.user.name+' — '+(r.user.role==='owner'?'المالك':r.user.role);load();
+}catch(e){$('#err').textContent=e.message}};
+async function load(){
+  if(!localStorage.getItem(K))return;
+  try{
+    const h=await api('/api/health');const d=await api('/api/destinations');const it=await api('/api/items');
+    $('#out').innerHTML='<div class="card"><div class="grid">'+
+      '<div class="t"><b>'+h.counts.items+'</b><span>عنصر محتوى</span></div>'+
+      '<div class="t"><b>'+h.counts.destinations+'</b><span>وجهة</span></div>'+
+      '<div class="t"><b>'+h.counts.sources+'</b><span>مصدر</span></div>'+
+      '<div class="t"><b>'+h.counts.audit+'</b><span>سجل تدقيق</span></div>'+
+      '</div></div>'+
+      '<div class="card"><div class="sub">الوجهات</div><ul>'+d.destinations.map(x=>'<li>'+esc(x.name)+'<small>'+esc(x.kind)+' · '+(x.approval_required?'🔒 موافقة مطلوبة':'نشر مباشر')+'</small></li>').join('')+'</ul></div>'+
+      '<div class="card"><div class="sub">أحدث المحتوى</div><ul>'+it.items.slice(0,12).map(x=>'<li>'+esc(x.title).slice(0,120)+'<small>'+esc(x.source_name||'غير متاح')+' · '+esc(x.status)+'</small></li>').join('')+'</ul></div>';
+  }catch(e){$('#out').innerHTML='<div class="card err">'+esc(e.message)+'</div>'}
+}
+if(localStorage.getItem(K)){$('#auth').style.display='none';load()}
+</script></body></html>`;
