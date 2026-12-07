@@ -5,6 +5,7 @@ import { openDb } from '../lib/db.js';
 import * as svc from '../lib/service.js';
 import { hashPassword, verifyPassword } from '../lib/auth.js';
 import * as ed from '../lib/editorial.js';
+import * as lo from '../lib/local.js';
 
 export function hashToken(token) {
   return crypto.createHash('sha256').update(token).digest('hex');
@@ -237,6 +238,18 @@ export function createServer({ db }) {
     ['POST', /^\/api\/terminology\/check$/, {}, (c) => ({ status: 200, body: ed.checkTerminology(db, String(c.body.brand || ''), String(c.body.text || '')) })],
 
     // التنبيهات وسجل التدقيق
+    // Local journalism - citizen reports
+    ['GET', /^\/api\/reports$/, {}, (c) => ({ status: 200, body: { reports: lo.listReports(db, { status: c.url.searchParams.get('status'), area: c.url.searchParams.get('area') }) } })],
+    ['POST', /^\/api\/reports$/, {}, (c) => ({ status: 201, body: lo.createReport(db, c.user.id, c.body) })],
+    ['POST', /^\/api\/reports\/(\d+)\/media$/, {}, (c) => ({ status: 201, body: { id: lo.addReportMedia(db, c.user.id, Number(c.params[0]), c.body) } })],
+    ['POST', /^\/api\/reports\/(\d+)\/review$/, { role: ['owner', 'editor'] }, (c) => ({ status: 200, body: lo.reviewReport(db, c.user.id, Number(c.params[0]), c.body) })],
+    // Public service tracker
+    ['GET', /^\/api\/issues$/, {}, (c) => { const q = c.url.searchParams; return { status: 200, body: { issues: lo.listIssues(db, { status: q.get('status'), kind: q.get('kind'), area: q.get('area') }) } }; }],
+    ['POST', /^\/api\/issues$/, {}, (c) => ({ status: 201, body: { id: lo.createIssue(db, c.user.id, c.body) } })],
+    ['GET', /^\/api\/issues\/(\d+)$/, {}, (c) => ({ status: 200, body: lo.issueDetail(db, Number(c.params[0])) })],
+    ['POST', /^\/api\/issues\/(\d+)\/updates$/, {}, (c) => ({ status: 201, body: { id: lo.addIssueUpdate(db, c.user.id, Number(c.params[0]), c.body) } })],
+    // Local pulse
+    ['GET', /^\/api\/local\/pulse$/, {}, (c) => { const q = c.url.searchParams; return { status: 200, body: lo.localPulse(db, { lat: Number(q.get('lat')), lon: Number(q.get('lon')), radiusKm: Number(q.get('radius') || 25), days: Number(q.get('days') || 7) }) }; }],
     ['GET', /^\/api\/alerts$/, {}, () => ({ status: 200, body: { alerts: svc.recentAlerts(db, 50) } })],
     ['GET', /^\/api\/audit\/([a-z_]+)\/([^/]+)$/, {}, (c) => ({
       status: 200,
