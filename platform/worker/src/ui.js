@@ -1032,7 +1032,7 @@ document.addEventListener('click',function(ev){
    .catch(function(e){aa.textContent='غير متاح: '+e.message});return}
  if(act==='approve'){b.disabled=true;
   api('/api/items/'+id+'/decisions',{method:'POST',body:{decision:'approved'}})
-   .then(function(){toast('اتعتمد الإصدار '+ar(id));editorItem(id)})
+   .then(function(){toast('اتعتمد الإصدار الحالي');editorItem(id)})
    .catch(function(e){b.disabled=false;toast('تعذّر الاعتماد: '+e.message,1)});return}
  if(act==='reject'){var rs=prompt('سبب الرفض؟');if(!rs)return;b.disabled=true;
   api('/api/items/'+id+'/decisions',{method:'POST',body:{decision:'rejected',reason:rs}})
