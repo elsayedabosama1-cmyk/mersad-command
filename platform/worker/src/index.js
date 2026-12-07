@@ -549,7 +549,7 @@ async function ensureInit(env) {
    كل رقم في الجداول دي جاي من استدعاء حقيقي؛ اللي مابقاش متاح بيتسجل سببه.
    ========================================================================= */
 const AI_MODEL = '@cf/meta/llama-3.1-8b-instruct';
-const NEWS_PER_RUN = 12;
+const NEWS_PER_RUN = 10;
 const POSTS_PER_RUN = 15;
 
 let TRACK_READY = false;
@@ -866,7 +866,7 @@ async function runNews(env, maxSources) {
     } else {
       try {
         const ctl = new AbortController();
-        const timer = setTimeout(() => ctl.abort(), 9000);
+        const timer = setTimeout(() => ctl.abort(), 6000);
         const r = await fetch(feed, {
           signal: ctl.signal,
           headers: { 'user-agent': 'MersadBot/1.0', accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
@@ -908,54 +908,81 @@ async function runNews(env, maxSources) {
 async function runClusters(env) {
   await ensureTrack(env);
   const items = await safeAll(env,
-    "SELECT id, source_name, title, link, published_at, fetched_at, thread_id FROM news_items WHERE fetched_at >= datetime('now','-4 days') ORDER BY id DESC LIMIT 400");
+    "SELECT id, source_name, title, link, published_at, fetched_at, thread_id FROM news_items WHERE fetched_at >= datetime('now','-2 days') ORDER BY id DESC LIMIT 300");
   const threads = await safeAll(env,
-    "SELECT id, tokens, title, item_count, source_count FROM threads WHERE last_seen >= datetime('now','-7 days') ORDER BY id DESC LIMIT 300");
+    "SELECT id, tokens, title FROM threads WHERE last_seen >= datetime('now','-7 days') ORDER BY id DESC LIMIT 300");
   const tok = {};
   for (const t of threads) {
     try { tok[t.id] = JSON.parse(t.tokens || '[]'); } catch (_) { tok[t.id] = []; }
   }
+  const stmts = [];
   let created = 0;
+  let linked = 0;
   for (const it of items) {
+    if (it.thread_id) continue;
     const tk = tokensOf(it.title);
     if (tk.length < 2) continue;
     let best = null;
     let bestScore = 0;
     for (const t of threads) {
-      const sc = jaccard(tk, tok[t.id]);
-      if (sc > bestScore) { bestScore = sc; best = t; }
+      const other = tok[t.id] || [];
+      const sc = jaccard(tk, other);
+      const shared = other.filter((x) => tk.indexOf(x) >= 0).length;
+      const ratio = shared / Math.min(tk.length, other.length || 1);
+      const score = sc >= 0.4 || (shared >= 3 && ratio >= 0.5) ? Math.max(sc, ratio) : 0;
+      if (score > bestScore) { bestScore = score; best = t; }
     }
-    let tid = it.thread_id || null;
-    if (!tid) {
-      if (best && bestScore >= 0.5) {
-        tid = best.id;
-      } else {
-        const key = 'th:' + Date.now().toString(36) + ':' + it.id;
-        const r = await env.DB.prepare('INSERT INTO threads (key, tokens, title, kind, first_seen, last_seen, item_count, source_count, importance, importance_reason, created_at) VALUES (?,?,?,?,?,?,0,0,0,?,?)')
-          .bind(key, JSON.stringify(tk.slice(0, 14)), it.title, 'news', it.published_at || it.fetched_at, it.fetched_at, null, now()).run();
-        tid = (r.meta && r.meta.last_row_id) || null;
-        if (tid) {
-          created++;
-          const row = { id: tid, tokens: JSON.stringify(tk.slice(0, 14)) };
-          threads.push(row);
-          tok[tid] = tk.slice(0, 14);
-        }
-      }
-      if (tid) await env.DB.prepare('UPDATE news_items SET thread_id = ? WHERE id = ?').bind(tid, it.id).run();
+    let tid = null;
+    if (best) {
+      tid = best.id;
+      linked++;
+    } else {
+      tid = -Date.now() - it.id;
+      created++;
+      threads.push({ id: tid, tokens: JSON.stringify(tk.slice(0, 14)), title: it.title });
+      tok[tid] = tk.slice(0, 14);
     }
-    if (tid) {
-      await env.DB.prepare('INSERT OR IGNORE INTO thread_items (thread_id, ref, source_name, source_url, title, published_at, added_at) VALUES (?,?,?,?,?,?,?)')
-        .bind(tid, 'news:' + it.id, it.source_name, it.link, it.title, it.published_at, now()).run();
+    it.thread_id = tid;
+    if (tid > 0) {
+      stmts.push(env.DB.prepare('INSERT OR IGNORE INTO thread_items (thread_id, ref, source_name, source_url, title, published_at, added_at) VALUES (?,?,?,?,?,?,?)')
+        .bind(tid, 'news:' + it.id, it.source_name, it.link, it.title, it.published_at, now()));
+      stmts.push(env.DB.prepare('UPDATE news_items SET thread_id = ? WHERE id = ?').bind(tid, it.id));
     }
   }
-  const fresh = await safeAll(env, "SELECT id, title FROM threads WHERE last_seen >= datetime('now','-3 days') ORDER BY id DESC LIMIT 120");
-  for (const t of fresh) {
-    const agg = await env.DB.prepare('SELECT count(*) AS n, count(DISTINCT source_name) AS src, max(added_at) AS last, min(COALESCE(published_at, added_at)) AS first FROM thread_items WHERE thread_id = ?').bind(t.id).first();
-    const imp = importanceOf(t.title, (agg && agg.src) || 0);
-    await env.DB.prepare('UPDATE threads SET item_count = ?, source_count = ?, last_seen = ?, first_seen = ?, importance = ?, importance_reason = ? WHERE id = ?')
-      .bind(Number((agg && agg.n) || 0), Number((agg && agg.src) || 0), (agg && agg.last) || null, (agg && agg.first) || null, imp.score, imp.reason, t.id).run();
+  for (let i = 0; i < stmts.length; i += 30) await env.DB.batch(stmts.slice(i, i + 30));
+
+  // الخيوط الجديدة: تتكتب مرة واحدة، وبعدها بنعرف معرّفها الحقيقي
+  const newOnes = items.filter((x) => x.thread_id < 0);
+  for (const it of newOnes) {
+    const tk = tok[it.thread_id] || [];
+    const r = await env.DB.prepare('INSERT INTO threads (key, tokens, title, kind, first_seen, last_seen, item_count, source_count, importance, importance_reason, created_at) VALUES (?,?,?,?,?,?,0,0,0,?,?)')
+      .bind('th:' + Date.now().toString(36) + ':' + it.id, JSON.stringify(tk), it.title, 'news', it.published_at || it.fetched_at, it.fetched_at, null, now()).run();
+    const real = (r.meta && r.meta.last_row_id) || null;
+    if (real) {
+      await env.DB.batch([
+        env.DB.prepare('INSERT OR IGNORE INTO thread_items (thread_id, ref, source_name, source_url, title, published_at, added_at) VALUES (?,?,?,?,?,?,?)')
+          .bind(real, 'news:' + it.id, it.source_name, it.link, it.title, it.published_at, now()),
+        env.DB.prepare('UPDATE news_items SET thread_id = ? WHERE id = ?').bind(real, it.id),
+      ]);
+      threads.push({ id: real, title: it.title });
+    }
   }
-  return { items: items.length, threads: threads.length, created };
+
+  // تحديث أعداد الخيوط في استعلامين مجمّعين بدل استعلام لكل خيط
+  const aggs = await safeAll(env,
+    "SELECT thread_id, count(*) AS n, count(DISTINCT source_name) AS src, max(added_at) AS last, min(COALESCE(published_at, added_at)) AS first FROM thread_items WHERE added_at >= datetime('now','-7 days') GROUP BY thread_id");
+  const titles = {};
+  for (const t of threads) titles[t.id] = t.title;
+  const upd = [];
+  for (const a of aggs) {
+    const ttl = titles[a.thread_id];
+    if (!ttl) continue;
+    const imp = importanceOf(ttl, Number(a.src) || 0);
+    upd.push(env.DB.prepare('UPDATE threads SET item_count = ?, source_count = ?, last_seen = ?, first_seen = ?, importance = ?, importance_reason = ? WHERE id = ?')
+      .bind(Number(a.n) || 0, Number(a.src) || 0, a.last || null, a.first || null, imp.score, imp.reason, a.thread_id));
+  }
+  for (let i = 0; i < upd.length; i += 30) await env.DB.batch(upd.slice(i, i + 30));
+  return { items: items.length, threads: threads.length, created, linked };
 }
 
 // ---------- Workers AI ----------
@@ -2826,9 +2853,10 @@ export default {
 
       if (path === '/api/track/run' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
-        const out = await runAllJobs(env, 'manual:' + me.email);
-        await audit(env, me.email, 'track.run', 'platform', null, 'checked ' + (out.track ? out.track.checked : 0));
-        return json({ ok: true, result: out });
+        const track = await runTrack(env, 'manual:' + me.email);
+        await refreshTrackStates(env);
+        await audit(env, me.email, 'track.run', 'platform', null, 'checked ' + (track.checked || 0));
+        return json({ ok: true, track });
       }
 
       if ((m = path.match(/^\/api\/track\/item\/(\d+)$/)) && method === 'GET') {
@@ -2852,6 +2880,12 @@ export default {
         }
         const counts = await env.DB.prepare("SELECT (SELECT count(*) FROM news_items) AS items, (SELECT count(*) FROM news_items WHERE fetched_at >= datetime('now','-1 day')) AS today, (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM news_sources WHERE last_error IS NULL) AS sources_ok, (SELECT count(*) FROM news_sources WHERE last_error IS NOT NULL) AS sources_bad").first();
         return json({ generated_at: now(), counts, sources, items, threads });
+      }
+
+      if (path === '/api/jobs/run' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const out = await runAllJobs(env, 'manual-all:' + me.email);
+        return json({ ok: true, result: out });
       }
 
       if (path === '/api/news/run' && method === 'POST') {
