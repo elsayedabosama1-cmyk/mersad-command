@@ -111,6 +111,43 @@ function api(p,opt){opt=opt||{};var t=token();
  return fetch(p,{method:opt.method||'GET',headers:h,body:opt.body?JSON.stringify(opt.body):undefined})
  .then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(r.status===401&&token()){localStorage.removeItem(K);boot()}
  if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})}
+function netReason(e){
+ if(!e)return 'سبب غير معروف';
+ var m=String(e.message||'');
+ if(e.name==='AbortError'||/aborted/i.test(m))return 'الطلب أخد وقت طويل (١٢٠ ثانية) من غير رد. يمكن الصور كبيرة أو النت بطيء. جرّب تاني بعد شوية.';
+ if(e.name==='TypeError'||/Failed to fetch|Load failed|NetworkError|network error|fetch failed/i.test(m))return 'الاتصال بالخادم اتقطع أثناء الرفع، والطلب ما وصلوش أي رد. جرّب تاني، ولو معاك صور كبيرة صغّرها الأول.';
+ return m||String(e);
+}
+// تصغير الصور في المتصفح قبل الرفع: صورة الموبايل الكبيرة هي اللي بتقطّع الرفع.
+function shrinkImg(f){
+ return new Promise(function(res){
+  try{
+   if(!f||!/^image\//.test(f.type||'')||f.size<400*1024)return res(f);
+   var img=new Image(),url=URL.createObjectURL(f);
+   img.onload=function(){try{
+    var w=img.naturalWidth||0,h=img.naturalHeight||0,mx=Math.max(w,h),sc=mx>1600?(1600/mx):1;
+    if(!w||!h)throw new Error('no size');
+    var c=document.createElement('canvas');c.width=Math.max(1,Math.round(w*sc));c.height=Math.max(1,Math.round(h*sc));
+    c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+    c.toBlob(function(bl){
+     URL.revokeObjectURL(url);
+     if(!bl)return res(f);
+     var nf=new File([bl],(f.name||'image').replace(/\.[^.]*$/,'')+'.jpg',{type:'image/jpeg'});
+     res(nf.size<f.size?nf:f);
+    },'image/jpeg',0.85);
+   }catch(e){try{URL.revokeObjectURL(url)}catch(e2){}res(f)}};
+   img.onerror=function(){try{URL.revokeObjectURL(url)}catch(e){}res(f)};
+   img.src=url;
+  }catch(e){res(f)}
+ });
+}
+function uploadWithTimeout(url,opts,ms){
+ var ctl=(typeof AbortController!=='undefined')?new AbortController():null;
+ var o=Object.assign({},opts||{});
+ if(ctl)o.signal=ctl.signal;
+ var to=setTimeout(function(){if(ctl)try{ctl.abort()}catch(e){}},ms||120000);
+ return fetch(url,o).then(function(r){clearTimeout(to);return r},function(e){clearTimeout(to);throw e});
+}
 var ST={tab:null,q:'',offset:0,at:0,acc:null,proj:null,scenes:[],sel:0,dirty:false,vurl:null};
 
 function loginView(msg){
@@ -1088,18 +1125,32 @@ document.addEventListener('click',function(ev){
   var imgs=q('#cpImg').files,vid=q('#cpVid').files&&q('#cpVid').files[0];
   if(!tx2.trim()&&(!imgs||!imgs.length)&&!vid){toast('اكتب نص أو ضيف صورة أو فيديو الأول',1);return}
   if(vid&&imgs&&imgs.length){toast('فيسبوك مش بيقبل صور وفيديو في نفس المنشور: اختار واحد',1);return}
-  b.disabled=true;msg.textContent='جاري النشر على الصفحة...';
-  var hd={authorization:'Bearer '+token()},rq;
-  if(vid){
-   rq=fetch('/api/compose/video?key='+encodeURIComponent(k2)+'&text='+encodeURIComponent(tx2)+'&name='+encodeURIComponent(vid.name),{method:'POST',headers:Object.assign({'content-type':vid.type||'video/mp4'},hd),body:vid});
-  }else{
-   var fd=new FormData();fd.append('key',k2);fd.append('text',tx2);
-   if(imgs)for(var i=0;i<imgs.length;i++)fd.append('images',imgs[i]);
-   rq=fetch('/api/compose/publish',{method:'POST',headers:hd,body:fd});
-  }
-  rq.then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})
-   .then(function(j){b.disabled=false;msg.textContent=j.url?('اتنشر على فيسبوك: '+j.url):'اتنشر';toast('اتنشر على الصفحة')})
-   .catch(function(e){b.disabled=false;msg.textContent='فشل النشر: '+e.message;toast('فشل النشر: '+e.message,1)});return}
+  b.disabled=true;msg.textContent='جاري تجهيز الملفات...';
+  var list=imgs?[].slice.call(imgs):[];
+  Promise.all(list.map(shrinkImg)).then(function(files){
+   var hd={authorization:'Bearer '+token()},rq;
+   if(vid){
+    msg.textContent='جاري رفع الفيديو ونشره... (ممكن ياخد دقيقة)';
+    rq=uploadWithTimeout('/api/compose/video?key='+encodeURIComponent(k2)+'&text='+encodeURIComponent(tx2)+'&name='+encodeURIComponent(vid.name),{method:'POST',headers:Object.assign({'content-type':vid.type||'video/mp4'},hd),body:vid},180000);
+   }else{
+    var fd=new FormData();fd.append('key',k2);fd.append('text',tx2);
+    for(var i=0;i<files.length;i++)fd.append('images',files[i],files[i].name||('image'+i+'.jpg'));
+    msg.textContent='جاري النشر على الصفحة...';
+    rq=uploadWithTimeout('/api/compose/publish',{method:'POST',headers:hd,body:fd},120000);
+   }
+   return rq.then(function(r){return r.json().catch(function(){return {}}).then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})
+    .then(function(j){b.disabled=false;
+     msg.innerHTML=(j.url?('اتنشر على فيسبوك: <a href="'+esc(j.url)+'" target="_blank" rel="noreferrer">'+esc(j.url)+'</a>'):'اتنشر')+
+      (j.postId?(' <button class="chip" data-act="compose-delete" data-id="'+esc(String(j.postId))+'" data-key="'+esc(k2)+'">احذف المنشور من فيسبوك</button>'):'');
+     toast('اتنشر على الصفحة')})
+    .catch(function(e){b.disabled=false;var why=netReason(e);msg.textContent='فشل النشر: '+why;toast('فشل النشر: '+why,1)});
+  }).catch(function(e){b.disabled=false;var why=netReason(e);msg.textContent='فشل النشر: '+why;toast('فشل النشر: '+why,1)});return}
+ if(act==='compose-delete'){var pid=b.getAttribute('data-id'),kk=b.getAttribute('data-key');
+  if(!pid)return;if(!confirm('أحذف المنشور من فيسبوك نهائي؟'))return;
+  b.disabled=true;var old=b.textContent;b.textContent='جاري الحذف...';
+  api('/api/compose/delete',{method:'POST',body:{key:kk,postId:pid}})
+   .then(function(){toast('اتحذف من فيسبوك');b.textContent='اتحذف ✓'})
+   .catch(function(e){b.disabled=false;b.textContent=old;toast('تعذّر الحذف: '+e.message,1)});return}
  if(act==='approve'){b.disabled=true;
   api('/api/items/'+id+'/decisions',{method:'POST',body:{decision:'approved'}})
    .then(function(){toast('اتعتمد الإصدار الحالي');editorItem(id)})

@@ -304,6 +304,11 @@ async function fbTarget(env, dest) {
   return { page, pid };
 }
 
+// أثر تشخيصي قصير: كل خطوة في النشر تتسجل عشان لو الطلب اتقطع نعرف وقف فين.
+async function fbTrace(env, email, step, detail) {
+  try { await audit(env, email, 'compose.trace', 'platform', null, step + (detail ? ' ' + detail : '')); } catch (e) {}
+}
+
 async function composeItem(env, me, dest, kind, title, text) {
   const r = await env.DB.prepare(
     'INSERT INTO content_items (destination_id, kind, title, body, status, current_version, created_by, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)'
@@ -441,6 +446,7 @@ async function ensureModules(env) {
        id INTEGER PRIMARY KEY AUTOINCREMENT, op TEXT NOT NULL, source_id INTEGER, payload TEXT, at TEXT, applied_at TEXT)`,
   ];
   await env.DB.batch(t.map((x) => env.DB.prepare(x)));
+  try { await env.DB.prepare('ALTER TABLE posts ADD COLUMN deleted_at TEXT').run(); } catch (e) {}
   MODULES_READY = true;
 }
 
@@ -1399,8 +1405,10 @@ export default {
       // ===== إنشاء منشور من الصفحة: نص أو صور =====
       if (path === '/api/compose/publish' && method === 'POST') {
         if (!['owner', 'editor'].includes(me.role)) return json({ error: 'الدور ده مش مسموح له بالنشر' }, 403);
+        await fbTrace(env, me.email, 'enter', 'clen=' + String(request.headers.get('content-length') || '?'));
         let form;
         try { form = await request.formData(); } catch (e) { return json({ error: 'تعذّر قراءة الرفع: ' + String((e && e.message) || e) }, 400); }
+        await fbTrace(env, me.email, 'parsed', 'images=' + form.getAll('images').length + ' textlen=' + String(form.get('text') || '').length);
         const destKey = String(form.get('key') || '');
         const text = String(form.get('text') || '').trim().slice(0, 6000);
         const images = form.getAll('images').filter((f) => f && typeof f === 'object' && f.size > 0);
@@ -1415,8 +1423,10 @@ export default {
         if (target.error) return json({ error: target.error }, target.status || 409);
         const page = target.page;
         const pid = target.pid;
+        await fbTrace(env, me.email, 'target', pid);
         const title = (text.split('\n')[0] || 'صور من الصفحة').slice(0, 120);
         const itemId = await composeItem(env, me, dest, 'post', title, text);
+        await fbTrace(env, me.email, 'item', String(itemId));
         try {
           let extId = null;
           if (images.length) {
@@ -1434,6 +1444,7 @@ export default {
                 return json({ error: 'فيسبوك رفض رفع الصورة: ' + why, itemId }, 502);
               }
               mediaIds.push(pj.id);
+              await fbTrace(env, me.email, 'photo', String(mediaIds.length));
             }
             const fr = await fetch(FB_API + '/' + pid + '/feed', {
               method: 'POST',
@@ -1451,6 +1462,7 @@ export default {
               return json({ error: 'فيسبوك رفض المنشور: ' + why, itemId }, 502);
             }
             extId = fj.id;
+            await fbTrace(env, me.email, 'feed', String(extId));
           } else {
             const fr = await fetch(FB_API + '/' + pid + '/feed', {
               method: 'POST',
@@ -1470,8 +1482,31 @@ export default {
           return json({ ok: true, postId, itemId, external: true, platform: 'facebook', url: fbUrl }, 201);
         } catch (e) {
           const why = String((e && e.message) || e);
+          await fbTrace(env, me.email, 'exception', why.slice(0, 150));
           await composeFailed(env, me, dest, itemId, why, 'exception');
           return json({ error: 'تعذّر النشر: ' + why, itemId }, 502);
+        }
+      }
+
+      // ===== حذف منشور اتنشر من المنصة (تراجع) =====
+      if (path === '/api/compose/delete' && method === 'POST') {
+        if (!['owner', 'editor'].includes(me.role)) return json({ error: 'الدور ده مش مسموح له بالحذف' }, 403);
+        const destKey = String(body.key || '');
+        const postId = String(body.postId || '');
+        if (!postId) return json({ error: 'مفيش معرّف منشور' }, 400);
+        const dest = await env.DB.prepare('SELECT * FROM destinations WHERE key = ?').bind(destKey).first();
+        if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
+        const target = await fbTarget(env, dest);
+        if (target.error) return json({ error: target.error }, target.status || 409);
+        try {
+          const r = await fetch(FB_API + '/' + encodeURIComponent(postId) + '?access_token=' + encodeURIComponent(target.page.access_token), { method: 'DELETE' });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || j.error) return json({ error: 'فيسبوك رفض الحذف: ' + String((j.error && j.error.message) || ('HTTP ' + r.status)) }, 502);
+          try { await env.DB.prepare('UPDATE posts SET deleted_at = ? WHERE external_id = ?').bind(now(), postId).run(); } catch (e) {}
+          await audit(env, me.email, 'content.compose_delete', 'posts', null, dest.key + ' ' + postId);
+          return json({ ok: true, deleted: postId });
+        } catch (e) {
+          return json({ error: 'تعذّر الوصول لفيسبوك للحذف: ' + String((e && e.message) || e) }, 502);
         }
       }
 
