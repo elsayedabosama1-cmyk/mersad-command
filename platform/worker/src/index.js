@@ -1322,11 +1322,15 @@ export default {
               }
               mediaIds.push(pj.id);
             }
-            const fd2 = new FormData();
-            fd2.append('message', text);
-            fd2.append('attached_media', JSON.stringify(mediaIds.map((id) => ({ media_fbid: id }))));
-            fd2.append('access_token', page.access_token);
-            const fr = await fetch(FB_API + '/' + pid + '/feed', { method: 'POST', body: fd2 });
+            const fr = await fetch(FB_API + '/' + pid + '/feed', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                message: text,
+                attached_media: mediaIds.map((id) => ({ media_fbid: id })),
+                access_token: page.access_token,
+              }),
+            });
             const fj = await fr.json().catch(() => ({}));
             if (!fr.ok || fj.error || !fj.id) {
               const why = String((fj.error && fj.error.message) || ('HTTP ' + fr.status));
