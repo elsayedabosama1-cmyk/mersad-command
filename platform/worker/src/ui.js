@@ -498,7 +498,7 @@ function intel(){
     (x.publisher?'<span class="chip">'+esc(x.publisher)+'</span>':'')+
     (x.claims?'<span class="chip warn">'+ar(x.claims)+' ادعاء</span>':'<span class="chip">لا ادعاءات</span>')+
     (x.verification?'<span class="chip">'+esc(x.verification==='checking'?'التحقق: قيد الفحص':x.verification)+'</span>':'')+'</div>'+
-    '<div class="sub">ليه في الرصد: '+esc(x.why||'ورد من المصدر '+((x.source_name||x.publisher)||'غير معروف'))+'</div>'+
+    '<div class="sub">ليه في الرصد: '+esc(x.why||(x.kind==='intake'?'دخلت الرصد بإدخال يدوي منك':('ورد من المصدر '+(x.source_name||'غير معروف'))))+'</div>'+
     '<div class="sub">الوقت: '+((x.published_at)?fmt(x.published_at):'غير متاح')+'</div>'+
     '<div class="btns"><button class="ghost" data-act="'+act+'" data-id="'+x.id+'">افتح المادة</button></div></div>';
   });
