@@ -1346,6 +1346,48 @@ function meteredDb(db) {
   };
 }
 
+// طلبات تشغيل الدورة: الزرار بيسجل طلب، وكرون الخمس دقايق هو اللي بينفذه.
+async function ensureJobRequests(env) {
+  try {
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS job_requests (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, requested_by TEXT, requested_at TEXT, status TEXT,
+      started_at TEXT, finished_at TEXT, wait_s INTEGER, run_s INTEGER, note TEXT)`).run();
+  } catch (_) { /* موجودة */ }
+}
+
+// بيفرغ الطابور: دورة واحدة بس في المرة، ومش بيبدأ لو فيه دورة شغالة.
+async function drainJobRequests(env) {
+  await ensureJobRequests(env);
+  const req = await env.DB.prepare("SELECT * FROM job_requests WHERE status = 'queued' ORDER BY id LIMIT 1").first();
+  if (!req) return { drained: false, reason: 'مفيش طلبات' };
+  const last = await env.DB.prepare('SELECT id, started_at, detail FROM track_runs ORDER BY id DESC LIMIT 1').first();
+  if (last && last.started_at) {
+    const at = Date.parse(String(last.started_at).replace(' ', 'T') + 'Z');
+    const unfinished = String(last.detail || '').indexOf('ms_total=') < 0;
+    if (at && unfinished && Date.now() - at < 6 * 60000) return { drained: false, reason: 'فيه دورة شغالة' };
+  }
+  const startedAt = now();
+  await env.DB.prepare("UPDATE job_requests SET status = 'running', started_at = ? WHERE id = ?").bind(startedAt, req.id).run();
+  const parse = (x) => Date.parse(String(x || '').replace(' ', 'T') + 'Z');
+  const waitS = Math.max(0, Math.round((parse(startedAt) - parse(req.requested_at)) / 1000));
+  const t0 = Date.now();
+  let ok = false;
+  let err = null;
+  try { await runAllJobs(env, 'manual-queued:' + String(req.requested_by || '')); ok = true; } catch (e) { err = String((e && e.message) || e); }
+  const runS = Math.round((Date.now() - t0) / 1000);
+  await env.DB.prepare("UPDATE job_requests SET status = ?, finished_at = ?, wait_s = ?, run_s = ?, note = ? WHERE id = ?")
+    .bind(ok ? 'done' : 'failed', now(), waitS, runS, err ? err.slice(0, 200) : null, req.id).run();
+  // بنلحق وقت الانتظار ووقت التنفيذ على سجل الدورة نفسه عشان يبانوا منفصلين
+  try {
+    const lastRun = await env.DB.prepare('SELECT id, detail FROM track_runs ORDER BY id DESC LIMIT 1').first();
+    if (lastRun) {
+      const det = String(lastRun.detail || '') + ' queue_wait_s=' + waitS + ' drain_run_s=' + runS;
+      await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-900), lastRun.id).run();
+    }
+  } catch (_) { /* التسجيل مش هيوقف الطابور */ }
+  return { drained: true, waitS, runS, ok };
+}
+
 async function runAllJobs(env, reason) {
   await ensureTrack(env);
   const last = await env.DB.prepare('SELECT id, started_at FROM track_runs ORDER BY id DESC LIMIT 1').first();
@@ -3584,7 +3626,35 @@ export default {
           total_runs: totalAll ? Number(totalAll.n) || 0 : 0,
         };
         const open = await safeFirst(env, "SELECT count(*) AS n FROM tasks WHERE status = 'open'");
-        return json({ ok: true, stats, runs: parsed, tasks_open: open ? Number(open.n) || 0 : 0 });
+        // متوسط ومدة أطول مرحلة في اليوم، عشان لو الأخبار عدّت ميزانيتها نلاحظها من الرقم مش من الإحساس
+        const week = await safeAll(env, "SELECT started_at, detail FROM track_runs WHERE started_at >= datetime('now','-7 days') ORDER BY id DESC LIMIT 300");
+        const byDay = {};
+        for (const r of week) {
+          const kv = {};
+          String(r.detail || '').split(/\s+/).forEach((t) => { const i = t.indexOf('='); if (i > 0) kv[t.slice(0, i)] = t.slice(i + 1); });
+          if (!kv.ms_total) continue;
+          const day = String(r.started_at || '').slice(0, 10);
+          const d = byDay[day] || (byDay[day] = { day, n: 0, total: [], news: [] });
+          d.n++;
+          d.total.push(Number(kv.ms_total) / 1000);
+          if (kv.ms_news) d.news.push(Number(kv.ms_news) / 1000);
+        }
+        const avgOf = (a) => a.length ? Math.round(a.reduce((x, y) => x + y, 0) / a.length) : null;
+        const daily = Object.keys(byDay).sort().reverse().map((k) => {
+          const d = byDay[k];
+          return {
+            day: d.day, runs: d.n,
+            avg_total_s: avgOf(d.total), max_total_s: d.total.length ? Math.round(Math.max.apply(null, d.total)) : null,
+            avg_news_s: avgOf(d.news), max_news_s: d.news.length ? Math.round(Math.max.apply(null, d.news)) : null,
+          };
+        });
+        let queue = null;
+        try {
+          await ensureJobRequests(env);
+          const q = await env.DB.prepare('SELECT id, status, requested_at, started_at, finished_at, wait_s, run_s, note FROM job_requests ORDER BY id DESC LIMIT 1').first();
+          queue = q || null;
+        } catch (_) { queue = null; }
+        return json({ ok: true, stats, runs: parsed, tasks_open: open ? Number(open.n) || 0 : 0, daily, queue });
       }
 
       // ===== بحث في المنصة كلها: من نفس الجداول اللي فيها الشغل الحقيقي =====
@@ -3942,12 +4012,22 @@ export default {
 
       if (path === '/api/jobs/run' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
-        // الدورة بتاخد حوالي ٨٠ ثانية، والطلب لو قعد مستني بيتقطع قبل ما تسجل نتيجتها.
-        // فبنرجع فوراً ونسيبها تشتغل في الخلفية زي الكرون، والنتيجة بتظهر في «المهام والسجل».
-        ctx.waitUntil(runAllJobs(env, 'manual-all:' + me.email).catch(() => {}));
+        // الدورة بتاخد حوالي ٨٠ ثانية، وطلب الويب بيتقطع قبل ما تسجل نتيجتها.
+        // فبنرجع فوراً ونسجل طلب، وكرون الخمس دقايق هو اللي ينفذه.
+        await ensureJobRequests(env);
+        const open = await env.DB.prepare("SELECT id, requested_at FROM job_requests WHERE status IN ('queued','running') ORDER BY id DESC LIMIT 1").first();
+        if (open) {
+          return json({
+            ok: true, queued: true, already: true, id: open.id, requested_at: open.requested_at,
+            note: 'الطلب مسجل بالفعل ومستني التنفيذ. مش محتاج تدوس تاني.',
+          }, 200);
+        }
+        const q = await env.DB.prepare("INSERT INTO job_requests (requested_by, requested_at, status) VALUES (?,?, 'queued')")
+          .bind(me.email, now()).run();
+        await audit(env, me.email, 'jobs.queue', 'platform', null, 'queued ' + q.meta.last_row_id);
         return json({
-          ok: true, started: true,
-          note: 'الدورة بدأت في الخلفية. نتيجتها هتظهر في «المهام والسجل» خلال دقيقة أو دقيقتين.',
+          ok: true, queued: true, id: q.meta.last_row_id, requested_at: now(),
+          note: 'اتسجل. الدورة هتشتغل خلال ٥ دقايق، ونتيجتها هتظهر في «المهام والسجل».',
         }, 202);
       }
 
@@ -4015,8 +4095,14 @@ export default {
     }
   },
   async scheduled(event, env, ctx) {
-    // الكرون: الفحص الدوري من العامل نفسه، من غير أي caller خارجي.
-    ctx.waitUntil(runAllJobs(env, 'cron:' + String((event && event.cron) || '')).catch(() => {}));
+    const cron = String((event && event.cron) || '');
+    // كرون الخمس دقايق بيفرغ طلبات التشغيل اليدوي بس، ومش بيعمل دورة من نفسه.
+    if (cron === '*/5 * * * *') {
+      ctx.waitUntil(drainJobRequests(env).catch(() => {}));
+      return;
+    }
+    // الكرون الدوري: الفحص من العامل نفسه، من غير أي caller خارجي.
+    ctx.waitUntil(runAllJobs(env, 'cron:' + cron).catch(() => {}));
   },
 };
 

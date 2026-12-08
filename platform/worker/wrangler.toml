@@ -16,7 +16,7 @@ binding = "AI"
 
 # الكرون اللي بيشغّل الفحص الدوري من العامل نفسه (كل ٣٠ دقيقة).
 [triggers]
-crons = ["*/30 * * * *"]
+crons = ["*/30 * * * *", "*/5 * * * *"]
 
 [observability]
 enabled = true

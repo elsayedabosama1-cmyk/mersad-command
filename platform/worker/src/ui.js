@@ -833,6 +833,7 @@ function runReason(r){
  var t=String(r||'');
  if(t.indexOf('cron:')===0)return 'تلقائي — كرون '+t.slice(5);
  if(t.indexOf('manual-all:')===0)return 'تشغيل يدوي من المالك';
+ if(t.indexOf('manual-queued:')===0)return 'طلب تشغيل من المالك (طابور)';
  if(t.indexOf('manual')===0)return 'تشغيل يدوي';
  return t||'غير معروف';
 }
@@ -881,8 +882,18 @@ function exportCsv(what){
 }
 function opsBlock(o){
  var st=o.stats||{},runs=o.runs||[];
+ var qq=o.queue||null,dy=(o.daily&&o.daily[0])||null;
+ var qline='';
+ if(qq&&qq.status==='queued')qline='<div class="sub" style="color:var(--gold)">فيه طلب تشغيل مسجل ومستني — هيتنفذ خلال ٥ دقايق (اتسجل '+fmt(qq.requested_at)+').</div>';
+ else if(qq&&qq.status==='running')qline='<div class="sub" style="color:var(--gold)">دورة شغالة دلوقتي — بدأت '+fmt(qq.started_at)+'.</div>';
+ else if(qq&&qq.status==='done')qline='<div class="sub">آخر طلب تشغيل: اشتغل بعد '+ar(qq.wait_s||0)+' ثانية انتظار، وخد '+ar(qq.run_s||0)+' ثانية.</div>';
+ else if(qq&&qq.status==='failed')qline='<div class="sub" style="color:#ff8a8a">آخر طلب تشغيل فشل'+(qq.note?' — '+esc(String(qq.note).slice(0,80)):'')+'.</div>';
  var s='<div class="sec" style="margin-top:0">سجل العمليات</div><div class="card">'+
-  '<div class="btns" style="margin-bottom:6px"><button class="ghost" data-act="ops-csv">تصدير سجل العمليات (CSV)</button></div>';
+  '<div class="btns" style="margin-bottom:6px"><button class="ghost" data-act="ops-csv">تصدير سجل العمليات (CSV)</button>'+
+  '<button class="act" data-act="run-all">شغّل دورة الآن</button></div>'+
+  '<div class="sub">الزرار بيسجل طلب، والدورة بتشتغل خلال ٥ دقايق على الأكثر. نتيجتها بتظهر تحت في نفس السجل.</div>'+
+  qline+
+  (dy?'<div class="sub">متوسط الدورة النهاردة '+ar(dy.avg_total_s||0)+' ثانية · أطول أخبار '+ar(dy.max_news_s||0)+' ثانية · عدد التشغيلات '+ar(dy.runs||0)+'</div>':'');
  if(!runs.length)return s+'<div class="empty">مفيش تشغيلات مسجّلة لسه.</div></div>';
  s+='<div class="sub">آخر ٢٤ ساعة: '+ar(st.runs_24h||0)+' تشغيلة'+
   (st.failed_24h?' · <span style="color:#ff8a8a">'+ar(st.failed_24h)+' فشل</span>':'')+
@@ -2629,6 +2640,10 @@ document.addEventListener('click',function(ev){
   api('/api/publish/schedule-fb',{method:'POST',body:{item_id:+fi,destination_id:+fd,when_local:fw}})
    .then(function(r){toast('اتجدول على فيسبوك في '+fmt(r.at));agenda()})
    .catch(function(e){b.disabled=false;toast('تعذّرت الجدولة: '+e.message,1)});return}
+ if(act==='run-all'){b.disabled=true;
+  api('/api/jobs/run',{method:'POST',body:{}})
+   .then(function(r){toast(r.already?'الطلب مسجل بالفعل — مش محتاج تدوس تاني':'اتسجل، الدورة هتشتغل خلال ٥ دقايق');tasks()})
+   .catch(function(e){b.disabled=false;toast('تعذّر تسجيل الطلب: '+e.message,1)});return}
  if(act==='cancel'){b.disabled=true;
   api('/api/publish/cancel',{method:'POST',body:{id:+id}})
    .then(function(){toast('أُلغيت الجدولة');agenda()})
