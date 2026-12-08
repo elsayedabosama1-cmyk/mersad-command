@@ -2966,6 +2966,61 @@ export default {
         return json({ ok: true, checks, failed: failed.length, passed: checks.filter((c) => !c.advisory && c.ok).length, ready: failed.length === 0 });
       }
 
+      // ===== فحص صحة توكنات الصفحات: بيقول مين عنده توكن شغال ومين لأ، من غير ما يرجّع أي توكن =====
+      if (path === '/api/diag/fb' && method === 'GET') {
+        const acct = await fbAccounts(env, true);
+        const dests = await safeAll(env, 'SELECT id, key, name, page_id, active FROM destinations ORDER BY id');
+        const lastChecks = await safeAll(env,
+          "SELECT ref, page, ok, reason, checked_at FROM item_checks WHERE scope = 'page' AND checked_at = (SELECT max(checked_at) FROM item_checks c2 WHERE c2.scope = 'page' AND c2.ref = item_checks.ref) ORDER BY checked_at DESC LIMIT 60");
+        const checkByRef = {};
+        lastChecks.forEach((c) => { checkByRef[String(c.ref)] = c; });
+        const destByPage = {};
+        dests.forEach((d) => { if (d.page_id) destByPage[String(d.page_id)] = d; });
+        return json({
+          ok: acct.ok,
+          reason: acct.reason || null,
+          pages_from_facebook: acct.pages.length,
+          pages: acct.pages.map((p) => {
+            const d = destByPage[p.id] || null;
+            const c = checkByRef[p.id] || null;
+            return {
+              id: p.id, name: p.name,
+              has_token: !!p.access_token, token_length: p.access_token ? String(p.access_token).length : 0,
+              can_post: !!p.can_post, tasks: p.tasks, verification_status: p.verification_status,
+              is_destination: !!d, destination_key: d ? d.key : null, destination_active: d ? !!d.active : null,
+              last_check_at: c ? c.checked_at : null, last_check_ok: c ? !!c.ok : null, last_check_reason: c ? c.reason : null,
+            };
+          }),
+          destinations: dests.map((d) => ({
+            id: d.id, key: d.key, name: d.name, page_id: d.page_id, active: !!d.active,
+            found_in_facebook: d.page_id ? acct.pages.some((p) => p.id === String(d.page_id)) : false,
+            has_token: d.page_id ? acct.pages.some((p) => p.id === String(d.page_id) && !!p.access_token) : false,
+          })),
+          note: 'التوكنات بتتجاب من فيسبوك كل دورة وبتفضل في الذاكرة دقيقة، مش محفوظة في D1 ولا بترجع للمتصفح. الفحص هنا بيرجّع وجود التوكن وطوله بس.',
+        });
+      }
+
+      // ===== كشف التكرار: مجموعات بنفس العنوان أو نفس الرابط، بالمعرّفات عشان يتفحص قبل أي حذف =====
+      if (path === '/api/dups' && method === 'GET') {
+        const content = await safeAll(env,
+          "SELECT lower(trim(title)) AS k, count(*) AS n, group_concat(id) AS ids, min(title) AS title, max(created_at) AS last_at " +
+          "FROM content_items WHERE title IS NOT NULL AND trim(title) <> '' GROUP BY k HAVING count(*) > 1 ORDER BY n DESC, last_at DESC LIMIT 50");
+        const newsLink = await safeAll(env,
+          "SELECT link AS k, count(*) AS n, group_concat(id) AS ids, min(title) AS title, max(fetched_at) AS last_at " +
+          "FROM news_items WHERE link IS NOT NULL AND trim(link) <> '' GROUP BY link HAVING count(*) > 1 ORDER BY n DESC LIMIT 50");
+        const newsTitle = await safeAll(env,
+          "SELECT lower(trim(title)) AS k, count(*) AS n, group_concat(id) AS ids, min(title) AS title, max(fetched_at) AS last_at " +
+          "FROM news_items WHERE title IS NOT NULL AND trim(title) <> '' GROUP BY k HAVING count(*) > 1 ORDER BY n DESC LIMIT 50");
+        const sum = (rows) => rows.reduce((a, r) => a + (Number(r.n) || 0), 0);
+        return json({
+          ok: true,
+          content: { groups: content.length, extra_rows: sum(content) - content.length, items: content.map((r) => ({ title: r.title, n: Number(r.n), ids: String(r.ids || '').split(',').map(Number), last_at: r.last_at })) },
+          news_link: { groups: newsLink.length, extra_rows: sum(newsLink) - newsLink.length, items: newsLink.map((r) => ({ title: r.title, n: Number(r.n), ids: String(r.ids || '').split(',').map(Number), link: r.k })) },
+          news_title: { groups: newsTitle.length, extra_rows: sum(newsTitle) - newsTitle.length, items: newsTitle.map((r) => ({ title: r.title, n: Number(r.n), ids: String(r.ids || '').split(',').map(Number), last_at: r.last_at })) },
+          note: 'الكشف بيقارن العنوان بعد التوحيد (مسافات وحالة الحروف) أو نفس الرابط. مفيش حذف تلقائي: القرار لك.',
+        });
+      }
+
       // ===== تصدير التقارير: CSV من نفس الأرقام اللي على الشاشة، مش حساب تاني =====
       if (path === '/api/export' && method === 'GET') {
         await ensureModules(env);
