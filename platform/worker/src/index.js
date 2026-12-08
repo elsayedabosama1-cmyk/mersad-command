@@ -3031,6 +3031,27 @@ export default {
         });
       }
 
+      // ===== كشف التكرار: مجموعات بنفس العنوان أو نفس الرابط، بالمعرّفات عشان يتفحص قبل أي حذف =====
+      if (path === '/api/dups' && method === 'GET') {
+        const content = await safeAll(env,
+          "SELECT lower(trim(title)) AS k, count(*) AS n, group_concat(id) AS ids, min(title) AS title, max(created_at) AS last_at " +
+          "FROM content_items WHERE title IS NOT NULL AND trim(title) <> '' GROUP BY k HAVING count(*) > 1 ORDER BY n DESC, last_at DESC LIMIT 50");
+        const newsLink = await safeAll(env,
+          "SELECT link AS k, count(*) AS n, group_concat(id) AS ids, min(title) AS title, max(fetched_at) AS last_at " +
+          "FROM news_items WHERE link IS NOT NULL AND trim(link) <> '' GROUP BY link HAVING count(*) > 1 ORDER BY n DESC LIMIT 50");
+        const newsTitle = await safeAll(env,
+          "SELECT lower(trim(title)) AS k, count(*) AS n, group_concat(id) AS ids, min(title) AS title, max(fetched_at) AS last_at " +
+          "FROM news_items WHERE title IS NOT NULL AND trim(title) <> '' GROUP BY k HAVING count(*) > 1 ORDER BY n DESC LIMIT 50");
+        const extra = (rows) => rows.reduce((a, r) => a + (Number(r.n) || 0), 0) - rows.length;
+        return json({
+          ok: true,
+          content: { groups: content.length, extra_rows: extra(content), items: content.map((r) => ({ title: r.title, n: Number(r.n), ids: String(r.ids || '').split(',').map(Number), last_at: r.last_at })) },
+          news_link: { groups: newsLink.length, extra_rows: extra(newsLink), items: newsLink.map((r) => ({ title: r.title, n: Number(r.n), ids: String(r.ids || '').split(',').map(Number), link: r.k })) },
+          news_title: { groups: newsTitle.length, extra_rows: extra(newsTitle), items: newsTitle.map((r) => ({ title: r.title, n: Number(r.n), ids: String(r.ids || '').split(',').map(Number), last_at: r.last_at })) },
+          note: 'الكشف بيقارن العنوان بعد التوحيد (مسافات وحالة الحروف) أو نفس الرابط. مفيش حذف تلقائي: القرار لك.',
+        });
+      }
+
       // ===== تصدير التقارير: CSV من نفس الأرقام اللي على الشاشة، مش حساب تاني =====
       if (path === '/api/export' && method === 'GET') {
         await ensureModules(env);

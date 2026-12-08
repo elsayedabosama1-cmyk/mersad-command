@@ -476,6 +476,7 @@ function content(){
  setTab('content');loading();
  api('/api/items?limit=20&offset='+ST.offset+'&q='+encodeURIComponent(ST.q)).then(function(d){
   var s='<div class="stat"><div><b>'+ar(d.total)+'</b><span>عنصر محتوى</span></div><div><b>'+ar(d.drafts)+'</b><span>مسودة</span></div></div>';
+  s+='<div class="card"><div class="m"><button class="chipbtn" data-act="dups-load">تكرار محتمل</button></div><div id="dups"></div></div>';
   s+='<div class="card"><label>ابحث في المحتوى</label><input id="q" value="'+esc(ST.q)+'" placeholder="عنوان أو نص">'+
    '<div class="btns"><button class="ghost" data-act="search">بحث</button>'+
    '<button class="ghost" data-act="content-csv">تصدير المحتوى (CSV)</button>'+
@@ -823,6 +824,38 @@ function runReason(r){
  if(t.indexOf('manual-all:')===0)return 'تشغيل يدوي من المالك';
  if(t.indexOf('manual')===0)return 'تشغيل يدوي';
  return t||'غير معروف';
+}
+function dupsLoad(){
+ var out=q('#dups');if(!out)return;
+ out.innerHTML='<div class="sub">بيدور…</div>';
+ api('/api/dups').then(function(d){
+  if(!d.ok){out.innerHTML='<div class="sub">تعذّر الفحص.</div>';return}
+  var extra=(d.content.extra_rows||0)+(d.news_link.extra_rows||0)+(d.news_title.extra_rows||0);
+  var h='<div class="sub">محتوى مكرر: '+ar(d.content.groups)+' مجموعة ('+ar(d.content.extra_rows)+' صف زيادة) · أخبار بنفس الرابط: '+ar(d.news_link.groups)+' ('+ar(d.news_link.extra_rows)+') · أخبار بنفس العنوان: '+ar(d.news_title.groups)+' ('+ar(d.news_title.extra_rows)+')</div>';
+  if(!extra)h+='<div class="empty">مفيش تكرار في أي قسم.</div>';
+  if(d.content.items.length){
+   h+='<div class="sec">محتوى بنفس العنوان</div>';
+   d.content.items.slice(0,15).forEach(function(g){
+    h+='<div class="it"><div>'+esc(String(g.title||'').slice(0,110))+' <span class="chip">'+ar(g.n)+' مرة</span></div>'+
+     '<div class="m" style="margin-top:4px">'+g.ids.slice(0,6).map(function(id){return '<button class="chipbtn" data-act="go" data-href="#/content/'+id+'">#'+ar(id)+'</button>'}).join(' ')+
+     (g.ids.length>6?' <span class="sub">و'+ar(g.ids.length-6)+' غيرهم</span>':'')+'</div></div>';
+   });
+  }
+  if(d.news_link.items.length){
+   h+='<div class="sec">أخبار بنفس الرابط</div>';
+   d.news_link.items.slice(0,15).forEach(function(g){
+    h+='<div class="it"><div>'+esc(String(g.title||'').slice(0,110))+' <span class="chip">'+ar(g.n)+' مرة</span></div><div class="sub">'+esc(String(g.link||'').slice(0,90))+' · المعرفات '+esc(g.ids.slice(0,8).join(', '))+'</div></div>';
+   });
+  }
+  if(d.news_title.items.length){
+   h+='<div class="sec">أخبار بنفس العنوان من مصادر مختلفة</div>';
+   d.news_title.items.slice(0,15).forEach(function(g){
+    h+='<div class="it"><div>'+esc(String(g.title||'').slice(0,110))+' <span class="chip">'+ar(g.n)+' مرة</span></div><div class="sub">المعرفات '+esc(g.ids.slice(0,8).join(', '))+'</div></div>';
+   });
+  }
+  h+='<div class="sub" style="margin-top:6px">'+esc(d.note||'')+'</div>';
+  out.innerHTML=h;
+ }).catch(function(e){out.innerHTML='<div class="sub">تعذّر الفحص: '+esc(e.message)+'</div>'});
 }
 function exportCsv(what){
  fetch('/api/export?what='+encodeURIComponent(what),{headers:{Authorization:'Bearer '+token()}}).then(function(r){
@@ -2511,6 +2544,7 @@ document.addEventListener('click',function(ev){
  if(act==='studio-logo-reset'){studioLogoReset();return}
  if(act==='search-run'){searchRun((q('#sq')||{}).value||'');return}
  if(act==='ops-csv'){exportCsv('ops');return}
+ if(act==='dups-load'){dupsLoad();return}
  if(act==='wk-csv'){exportCsv('week');return}
  if(act==='content-csv'){exportCsv('content');return}
  if(act==='go'){var hh=b.getAttribute('data-href');if(hh)location.hash=hh;return}
