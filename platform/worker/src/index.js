@@ -1369,20 +1369,43 @@ async function repairThreads(env, dry) {
       seen[k] = 1; keep.push(r);
     }
     if (keep.length < 2) continue;
+    // (أ) المادة اللي مالها علاقة بباقي الخيط: تتشال لوحدها. بنسيب أي زوج ممكن يتفك
+    const pool = keep.slice();
+    const mixedOut = [];
+    for (let guard = 0; guard < keep.length && pool.length > 2; guard++) {
+      const toks = pool.map((r) => clusterTokens(r.title));
+      let found = -1;
+      for (let i = 0; i < pool.length; i++) {
+        let mx = 0;
+        for (let j = 0; j < pool.length; j++) {
+          if (i === j) continue;
+          const sc = jaccard(toks[i], toks[j]);
+          if (sc > mx) mx = sc;
+        }
+        if (mx < 0.2) { found = i; break; }
+      }
+      if (found < 0) break;
+      mixedOut.push(pool.splice(found, 1)[0]);
+    }
     const tsOf = (r) => parseTs(r.published_at || r.added_at) || 0;
-    const maxTs = Math.max.apply(null, keep.map(tsOf));
-    const oldOnes = keep.filter((r) => tsOf(r) < maxTs - 7 * 86400000);
-    if (oldOnes.length && oldOnes.length < keep.length) moves.push({ from: Number(tid), items: oldOnes });
+    const maxTs = pool.length ? Math.max.apply(null, pool.map(tsOf)) : 0;
+    // (ب) مادة قديمة في خيط هذا الأسبوع. الخيط اللي كله قديم ما بيتفكش تاني (مافيش تكرار لا نهائي)
+    const recent = maxTs >= Date.now() - 7 * 86400000;
+    const oldOnes = recent ? pool.filter((r) => tsOf(r) < maxTs - 7 * 86400000) : [];
+    if (oldOnes.length && oldOnes.length < pool.length) moves.push({ reason: 'قديم', from: Number(tid), items: oldOnes });
+    for (const r of mixedOut) moves.push({ reason: 'مالهاش علاقة', from: Number(tid), items: [r] });
   }
   const out = {
     dry: !!dry, threads: Object.keys(byT).length, dup_rows: del.length,
     split_threads: moves.length, split_rows: moves.reduce((a, m) => a + m.items.length, 0),
-    samples: moves.slice(0, 5).map((m) => ({ thread: m.from, moved: m.items.length, oldest: m.items[0].title })),
+    reasons: { old: moves.filter((m) => m.reason === 'قديم').length, mixed: moves.filter((m) => m.reason === 'مالهاش علاقة').length },
+    samples: moves.slice(0, 6).map((m) => ({ thread: m.from, reason: m.reason, moved: m.items.length, oldest: m.items[0].title })),
   };
   if (dry) return out;
   const touched = {};
-  for (const id of del) {
-    await env.DB.prepare('DELETE FROM thread_items WHERE id = ?').bind(id).run();
+  for (let i = 0; i < del.length; i += 30) {
+    const chunk = del.slice(i, i + 30);
+    await env.DB.batch(chunk.map((id) => env.DB.prepare('DELETE FROM thread_items WHERE id = ?').bind(id)));
   }
   let split = 0;
   for (const m of moves) {
@@ -1552,6 +1575,8 @@ async function aiJson(env, prompt, maxTokens) {
 }
 
 // ---------- توليد التوقعات من الخيوط ----------
+// علامات إن الجملة بتقول حدث هيحصل، مش وصف عام
+const EVENT_VERB = /(هيعلن|هيتم|هيتحسم|هيرفض|هيوافق|هيتقدم|هيصدر|هيبدأ|هيوقف|هينتهي|هيتعاقد|هيتقرر|هيقرر|هيزور|هيتوجه|هيفتتح|هيستقيل|هيتعين|هيحسم|هيرد|هيدخل|هيخرج|هيمدد|هيلغي|هيطرح|هيتحول|هيتغير|هينخفض|هيرتفع|هيغلق|هيفتح|هيوصل|هيتوقف|هيستأنف|هيعقد|هيشمل|هيستهدف)/;
 async function runForecasts(env, limit) {
   await ensureTrack(env);
   if (!env.AI) return { ok: false, reason: 'مفيش Workers AI binding على العامل', created: 0 };
@@ -1596,6 +1621,8 @@ async function runForecasts(env, limit) {
       if (!scenario || !indicators || !refute) { rejected = 'سيناريو أو علامات أو شرط إبطال فاضي'; continue; }
       // إعادة صياغة للعنوان مش توقع
       if (jaccard(clusterTokens(scenario), clusterTokens(t.title)) >= 0.6) { rejected = 'السيناريو ده إعادة صياغة لعنوان الخبر، مش توقع'; continue; }
+      if (!EVENT_VERB.test(scenario)) { rejected = 'السيناريو كلام عام من غير حدث واضح هيحصل (زي: هيعلن/هيتم/هيرفض/هيتحسم)'; continue; }
+      if (clusterTokens(refute).length < 4) { rejected = 'شرط الإبطال قصير وعام، لازم حادثة تتشاف'; continue; }
       // أي رقم في السيناريو لازم يكون موجود في مواد الخيط
       const srcText = items.map((x) => String(x.title || '')).join(' ') + ' ' + lines;
       const nums = scenario.match(/[0-9\u0660-\u0669]+/g) || [];
