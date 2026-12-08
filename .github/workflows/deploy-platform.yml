@@ -23,6 +23,10 @@ jobs:
             exit 1
           fi
           echo "token present: ${#CLOUDFLARE_API_TOKEN} characters"
+      - name: the page script must parse
+        run: |
+          node platform/worker/scripts/check-ui-script.cjs
+          node --check platform/worker/src/index.js
       - name: wrangler deploy
         uses: cloudflare/wrangler-action@v3
         with:
