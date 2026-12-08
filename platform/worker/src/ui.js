@@ -791,11 +791,11 @@ function taskRow(t){
 }
 function tasks(){
  setTab('tasks');loading();
- Promise.all([api('/api/tasks'),api('/api/audit?limit=40')]).then(function(r){
-  var d=r[0],g=r[1];
+ Promise.all([api('/api/tasks'),api('/api/audit?limit=40'),api('/api/ops?limit=24')]).then(function(r){
+  var d=r[0],g=r[1],o=r[2]||{};
   var open=d.items.filter(function(t){return t.status==='open'});
   var closed=d.items.filter(function(t){return t.status!=='open'});
-  var s='<div class="sec" style="margin-top:0">المهام المفتوحة ('+ar(open.length)+')</div>';
+  var s=opsBlock(o)+'<div class="sec">المهام المفتوحة ('+ar(open.length)+')</div>';
   if(!open.length)s+='<div class="card empty">لا مهام مفتوحة. المهمة بتظهر بس لما يحصل حدث حقيقي: تعليق أو رسالة من حد برّه، موعد، فشل، أو قرار مطلوب منك.</div>';
   open.forEach(function(t){s+=taskRow(t)});
   if(closed.length){
@@ -816,6 +816,41 @@ function tasks(){
  }).catch(function(e){fail('المهام والسجل',e)});
 }
 
+function runReason(r){
+ var t=String(r||'');
+ if(t.indexOf('cron:')===0)return 'تلقائي — كرون '+t.slice(5);
+ if(t.indexOf('manual-all:')===0)return 'تشغيل يدوي من المالك';
+ if(t.indexOf('manual')===0)return 'تشغيل يدوي';
+ return t||'غير معروف';
+}
+function opsBlock(o){
+ var st=o.stats||{},runs=o.runs||[];
+ var s='<div class="sec" style="margin-top:0">سجل العمليات</div><div class="card">';
+ if(!runs.length)return s+'<div class="empty">مفيش تشغيلات مسجّلة لسه.</div></div>';
+ s+='<div class="sub">آخر ٢٤ ساعة: '+ar(st.runs_24h||0)+' تشغيلة'+
+  (st.failed_24h?' · <span style="color:#ff8a8a">'+ar(st.failed_24h)+' فشل</span>':'')+
+  (st.avg_seconds!=null?' · متوسط المدة '+ar(st.avg_seconds)+' ثانية':'')+'</div>';
+ s+='<div class="sub">آخر تشغيلة ناجحة: '+(st.last_ok_at?fmt(st.last_ok_at):'غير متاح')+' · مهام معلّقة: '+ar(o.tasks_open||0)+'</div>';
+ runs.forEach(function(r){
+  var parts=[];
+  if(r.parts){
+   if(r.parts.track)parts.push('رصد '+ar(r.parts.track));
+   if(r.parts.news)parts.push('أخبار '+ar(r.parts.news));
+   if(r.parts.clusters)parts.push('خيوط '+ar(r.parts.clusters));
+   if(r.parts.forecasts)parts.push('تنبؤات '+ar(r.parts.forecasts));
+  }
+  var badge=r.ok===true?'<span class="chip" style="color:#6fe0a6;border-color:#2a6b4a">نجحت</span>':(r.ok===false?'<span class="chip" style="color:#ff8a8a;border-color:#7a2a2a">فشلت</span>':'<span class="chip">ما خلصتش</span>');
+  s+='<div class="sub" style="border-bottom:1px solid #1b2b4c;padding:6px 0">'+badge+' '+esc(fmt(r.started_at))+
+   ' · '+esc(runReason(r.reason))+
+   (r.seconds!=null?' · '+ar(r.seconds)+' ث':'')+
+   (r.writes!=null?' · '+ar(r.writes)+' كتابة':'')+
+   (r.queries!=null?' · '+ar(r.queries)+' استعلام':'')+
+   ' · صفحات مفحوصة '+ar(r.checked)+
+   (r.failed?' · <span style="color:#ff8a8a">فشل '+ar(r.failed)+'</span>':'')+
+   (parts.length?'<br><span style="color:var(--mut)">كتب: '+esc(parts.join(' · '))+'</span>':'')+'</div>';
+ });
+ return s+'</div>';
+}
 function taskAr(s){return {open:'مفتوحة',sent:'مرسلة',answered:'تم الرد',closed:'مغلقة'}[s]||s}
 function taskKind(k){return {question:'سؤال',missing_info:'معلومة ناقصة',comment_request:'طلب تعليق',assignment:'تكليف'}[k]||k}
 function stateAr(s){return {draft:'مسودة',pending_approval:'ينتظر الموافقة',approved:'معتمد',scheduled:'مجدول',published:'منشور',rejected:'مرفوض',frozen:'مجمّد'}[s]||s}

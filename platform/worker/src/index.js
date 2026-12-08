@@ -2956,6 +2956,44 @@ export default {
         return json({ ok: true, checks, failed: failed.length, passed: checks.filter((c) => !c.advisory && c.ok).length, ready: failed.length === 0 });
       }
 
+      // ===== سجل العمليات: كل تشغيلة أتمتة بأرقامها الحقيقية، مع المهام المعلّقة =====
+      if (path === '/api/ops' && method === 'GET') {
+        const lim = Math.min(Math.max(Number(url.searchParams.get('limit') || 24) || 24, 5), 100);
+        const runs = await safeAll(env,
+          'SELECT id, reason, started_at, finished_at, ok, checked, failed, detail FROM track_runs ORDER BY id DESC LIMIT ' + lim);
+        const parsed = runs.map((r) => {
+          const kv = {};
+          String(r.detail || '').split(/\s+/).forEach((tok) => {
+            const i = tok.indexOf('=');
+            if (i > 0) kv[tok.slice(0, i)] = tok.slice(i + 1);
+          });
+          const secs = (r.finished_at && r.started_at)
+            ? Math.max(0, Math.round((Date.parse(r.finished_at) - Date.parse(r.started_at)) / 1000)) : null;
+          return {
+            id: r.id, reason: r.reason, started_at: r.started_at, finished_at: r.finished_at,
+            ok: r.ok == null ? null : !!r.ok, checked: Number(r.checked) || 0, failed: Number(r.failed) || 0,
+            seconds: secs,
+            writes: kv.writes == null ? null : Number(kv.writes),
+            queries: kv.queries == null ? null : Number(kv.queries),
+            parts: { track: Number(kv.w_track || 0), news: Number(kv.w_news || 0), clusters: Number(kv.w_clusters || 0), forecasts: Number(kv.w_forecasts || 0) },
+            skipped: { threads: Number(kv.skipped_threads || 0), posts: Number(kv.skipped_posts || 0), prices: Number(kv.skipped_prices || 0) },
+          };
+        });
+        const dayAgo = new Date(Date.now() - 86400000).toISOString();
+        const day = parsed.filter((r) => String(r.started_at || '') >= dayAgo);
+        const okRuns = parsed.filter((r) => r.ok === true);
+        const stats = {
+          runs_24h: day.length,
+          failed_24h: day.filter((r) => r.ok === false).length,
+          last_ok_at: okRuns.length ? okRuns[0].finished_at : null,
+          last_run_at: parsed.length ? parsed[0].finished_at || parsed[0].started_at : null,
+          avg_seconds: okRuns.length ? Math.round(okRuns.reduce((a, r) => a + (r.seconds || 0), 0) / okRuns.length) : null,
+          total_runs: parsed.length,
+        };
+        const open = await safeFirst(env, "SELECT count(*) AS n FROM tasks WHERE status = 'open'");
+        return json({ ok: true, stats, runs: parsed, tasks_open: open ? Number(open.n) || 0 : 0 });
+      }
+
       // ===== بحث في المنصة كلها: من نفس الجداول اللي فيها الشغل الحقيقي =====
       if (path === '/api/search' && method === 'GET') {
         const q = String(url.searchParams.get('q') || '').trim().slice(0, 80);
