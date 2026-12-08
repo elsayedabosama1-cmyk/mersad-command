@@ -1566,15 +1566,20 @@ function studioRender(){
    await seek(V[0],plan[0].st);
    draw(plan[0].sc,V[0]);push();
   }
-  var rec;
-  try{rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:4500000})}
-  catch(e){
-   if(audioAdded){
-    try{stream.getAudioTracks().forEach(function(t){stream.removeTrack(t)});audioAdded=false;
-     rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:4500000})}
-    catch(e2){vst.textContent='تعذّر بدء التسجيل: '+e2.message;return}
-   } else {vst.textContent='تعذّر بدء التسجيل: '+e.message;return}
+  // المتصفح ممكن يقول إنه بيدعم صيغة وبعدين يرفض يبدأ التسجيل بيها،
+  // فبنجرّب الصيغ واحدة واحدة لحد ما واحدة تشتغل فعلاً.
+  var rec=null;
+  var cands=[mime,'video/mp4;codecs=avc1.42E01E','video/mp4','video/webm;codecs=vp9,opus','video/webm'];
+  for(var ci=0;ci<cands.length&&!rec;ci++){
+   try{rec=new MediaRecorder(stream,{mimeType:cands[ci],videoBitsPerSecond:4500000});mime=cands[ci]}catch(e){rec=null}
   }
+  if(!rec&&audioAdded){
+   try{
+    stream.getAudioTracks().forEach(function(t){stream.removeTrack(t)});audioAdded=false;
+    rec=new MediaRecorder(stream,{mimeType:'video/mp4',videoBitsPerSecond:4500000});mime='video/mp4';
+   }catch(e2){rec=null}
+  }
+  if(!rec){vst.textContent='المتصفح ده مش قادر يبدأ التسجيل من الكانفس، فمش ممكن نطلع فيديو هنا.';return}
   var chunks=[],t0=Date.now();
   rec.ondataavailable=function(e){if(e.data&&e.data.size)chunks.push(e.data)};
   rec.onstop=function(){
