@@ -3131,7 +3131,7 @@ export default {
             return (a > 0 ? '…' : '') + t.slice(a, Math.min(t.length, i + term.length + 70)) + (i + term.length + 70 < t.length ? '…' : '');
           };
           const hit = (text) => terms.find((t) => String(text || '').includes(t)) || null;
-          rows = [['القسم', 'التاريخ', 'المصدر', 'العنوان', 'الرابط', 'مقتطف', 'الكلمة المطابقة']];
+          rows = [['القسم', 'رقم العنصر', 'التاريخ', 'المصدر أو الصفحة', 'العنوان', 'الرابط', 'مقتطف', 'الكلمة المطابقة']];
           const seen = {};
           for (const term of terms) {
             const like = '%' + term + '%';
@@ -3140,15 +3140,17 @@ export default {
             ni.forEach((r) => {
               const k = 'news:' + r.id;
               if (seen[k]) return; seen[k] = 1;
-              rows.push(['أخبار', r.at || '', r.source_name || '', r.title || '', r.link || '', ex(r.title, term), term]);
+              rows.push(['أخبار', r.id, r.at || '', r.source_name || '', r.title || '', r.link || '', ex(r.title, term), term]);
             });
             const ci = await safeAll(env,
-              "SELECT id, title, body, source_name, source_url, COALESCE(created_at, updated_at) AS at FROM content_items WHERE (title LIKE ? OR body LIKE ?) AND date(COALESCE(created_at, updated_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, like, since);
+              "SELECT c.id, c.title, c.body, c.source_name, c.source_url, COALESCE(c.created_at, c.updated_at) AS at, " +
+              "(SELECT d.name FROM destinations d WHERE d.id = c.destination_id) AS page_name " +
+              "FROM content_items c WHERE (c.title LIKE ? OR c.body LIKE ?) AND date(COALESCE(c.created_at, c.updated_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, like, since);
             ci.forEach((r) => {
               const k = 'content:' + r.id;
               if (seen[k]) return; seen[k] = 1;
               const where = String(r.title || '').includes(term) ? r.title : (r.body || r.title);
-              rows.push(['محتوى المنصة', r.at || '', r.source_name || '', r.title || '', r.source_url || '', ex(where, term), term]);
+              rows.push(['محتوى المنصة', r.id, r.at || '', r.page_name || r.source_name || 'غير محدد', r.title || '', r.source_url || '', ex(where, term), term]);
             });
             const ii = await safeAll(env,
               "SELECT id, title, caption, publisher, url, COALESCE(published_at, fetched_at) AS at FROM intake WHERE (title LIKE ? OR caption LIKE ?) AND date(COALESCE(published_at, fetched_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, like, since);
@@ -3156,14 +3158,14 @@ export default {
               const k = 'intake:' + r.id;
               if (seen[k]) return; seen[k] = 1;
               const where = String(r.title || '').includes(term) ? r.title : (r.caption || r.title);
-              rows.push(['رصد اجتماعي', r.at || '', r.publisher || '', r.title || '', r.url || '', ex(where, term), term]);
+              rows.push(['رصد اجتماعي', r.id, r.at || '', r.publisher || '', r.title || '', r.url || '', ex(where, term), term]);
             });
             const ti = await safeAll(env,
               "SELECT id, title, source_name, source_url, published_at AS at FROM thread_items WHERE title LIKE ? AND date(COALESCE(published_at, added_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, since);
             ti.forEach((r) => {
               const k = 'thread:' + r.id;
               if (seen[k]) return; seen[k] = 1;
-              rows.push(['خيوط الرصد', r.at || '', r.source_name || '', r.title || '', r.source_url || '', ex(r.title, term), term]);
+              rows.push(['خيوط الرصد', r.id, r.at || '', r.source_name || '', r.title || '', r.source_url || '', ex(r.title, term), term]);
             });
           }
           name = 'mersad-mp-news-' + since + '-to-' + new Date().toISOString().slice(0, 10);
