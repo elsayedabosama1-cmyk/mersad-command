@@ -1673,17 +1673,21 @@ async function runForecasts(env, limit, opts) {
 }
 
 // ---------- تصحيح التوقعات عند ميعادها ----------
-async function runForecastScore(env, limit) {
+async function runForecastScore(env, limit, opts) {
+  const o = opts || {};
   await ensureTrack(env);
-  const due = await safeAll(env,
-    "SELECT * FROM forecasts WHERE status = 'open' AND horizon_at <= ? ORDER BY horizon_at LIMIT ?", now(), Number(limit) || 5);
+  // وضع التجربة: توقع محدد بالرقم، من غير أي كتابة — عشان نثبت إن الفحص شغال قبل ما يحين ميعاد أي توقع
+  const due = o.id
+    ? await safeAll(env, 'SELECT * FROM forecasts WHERE id = ?', Number(o.id))
+    : await safeAll(env,
+      "SELECT * FROM forecasts WHERE status = 'open' AND horizon_at <= ? ORDER BY horizon_at LIMIT ?", now(), Number(limit) || 5);
   const out = [];
   for (const f of due) {
     const newItems = await safeAll(env,
       "SELECT title, source_name, source_url, published_at, added_at FROM thread_items WHERE thread_id = ? AND added_at > ? ORDER BY added_at DESC LIMIT 10",
       f.thread_id, f.created_at);
     if (!newItems.length) {
-      await env.DB.prepare("UPDATE forecasts SET status = 'scored', verdict = 'unresolved', scored_at = ?, score_note = ? WHERE id = ?")
+      if (!o.dry) await env.DB.prepare("UPDATE forecasts SET status = 'scored', verdict = 'unresolved', scored_at = ?, score_note = ? WHERE id = ?")
         .bind(now(), 'مفيش أي مادة جديدة في الخيط خلال المهلة، فمفيش دليل يحسم التوقع', f.id).run();
       out.push({ id: f.id, verdict: 'unresolved' });
       continue;
@@ -1703,11 +1707,11 @@ async function runForecastScore(env, limit) {
     const v = String((ai.json && ai.json.verdict) || '').toLowerCase();
     const verdict = ['right', 'wrong', 'partial', 'unresolved'].includes(v) ? v : 'unresolved';
     const note = String((ai.json && ai.json.note_ar) || '').slice(0, 600);
-    await env.DB.prepare("UPDATE forecasts SET status = 'scored', verdict = ?, scored_at = ?, score_note = ? WHERE id = ?")
+    if (!o.dry) await env.DB.prepare("UPDATE forecasts SET status = 'scored', verdict = ?, scored_at = ?, score_note = ? WHERE id = ?")
       .bind(verdict, now(), note, f.id).run();
     out.push({ id: f.id, verdict, note });
   }
-  return { due: due.length, scored: out.length, results: out };
+  return { due: due.length, scored: out.length, dry: !!o.dry, results: out };
 }
 
 // ---------- المشغّل الواحد اللي الكرون بينداه ----------
@@ -4492,6 +4496,12 @@ export default {
           };
         } catch (e) { prod = { error: String((e && e.message) || e) }; }
         return json({ ok: true, window_items: items.length, at: now(), old: oldEval, new: newEval, prod: prod });
+      }
+
+      if (path === '/api/diag/forecast-score-test' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const r = await runForecastScore(env, 1, { dry: true, id: Number(body.id) || 0 });
+        return json(r);
       }
 
       if (path === '/api/diag/forecast-archive' && method === 'POST') {
