@@ -973,7 +973,8 @@ async function runNews(env, maxSources) {
     let xml = '';
     let err = null;
     // مصدر من نوع بحث ووردبريس: بنقرأ الـ REST API بدل الخلاصة، لأن خلاصة الموقع العام بتشيل حاجات مالهاش علاقة
-    if (String(s.kind || '') === 'wp_search') {
+    // جدول المصادر بيقبل أنواع محددة بس، فبنعرف مصدر بحث ووردبريس من رابطه بدل ما نغيّر قيد الجدول
+    if (String(s.kind || '') === 'wp_search' || /\/wp-json\/wp\/v2\/posts/.test(feed)) {
       let got = [];
       try {
         for (const term of AR_MP_TERMS) {
