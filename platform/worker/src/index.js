@@ -599,7 +599,7 @@ async function ensureTrack(env) {
        last_count INTEGER, last_error TEXT)`,
     `CREATE TABLE IF NOT EXISTS news_items (
        id INTEGER PRIMARY KEY AUTOINCREMENT, ref TEXT NOT NULL UNIQUE, source_id INTEGER, source_name TEXT,
-       title TEXT NOT NULL, link TEXT, published_at TEXT, fetched_at TEXT NOT NULL, thread_id INTEGER)`,
+       title TEXT NOT NULL, link TEXT, published_at TEXT, fetched_at TEXT NOT NULL, thread_id INTEGER, body TEXT)`,
     `CREATE TABLE IF NOT EXISTS threads (
        id INTEGER PRIMARY KEY AUTOINCREMENT, key TEXT NOT NULL UNIQUE, tokens TEXT, title TEXT, kind TEXT,
        first_seen TEXT, last_seen TEXT, item_count INTEGER DEFAULT 0, source_count INTEGER DEFAULT 0,
@@ -615,6 +615,8 @@ async function ensureTrack(env) {
        verdict TEXT, scored_at TEXT, score_note TEXT)`,
   ];
   for (const s of ddl) { try { await env.DB.prepare(s).run(); } catch (_) { /* موجود بالفعل */ } }
+  // عمود النص الكامل للأخبار: الجدول القديم اتعمل من غير ما، فلازم يتضاف صراحة
+  try { await env.DB.prepare('ALTER TABLE news_items ADD COLUMN body TEXT').run(); } catch (_) { /* موجود بالفعل */ }
   for (const c of [['track_state', 'TEXT'], ['track_reason', 'TEXT'], ['track_updated_at', 'TEXT']]) {
     try { await env.DB.prepare('ALTER TABLE intake ADD COLUMN ' + c[0] + ' ' + c[1]).run(); } catch (_) { /* العمود موجود */ }
   }
@@ -630,6 +632,15 @@ function decodeXml(s) {
     .replace(/&amp;/g, '&').replace(/\s+/g, ' ').trim();
 }
 
+function stripHtml(h) {
+  return String(h || '')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
 function parseFeed(xml) {
   const out = [];
   const blocks = xml.match(/<item[\s>][\s\S]*?<\/item>/gi) || xml.match(/<entry[\s>][\s\S]*?<\/entry>/gi) || [];
@@ -644,7 +655,10 @@ function parseFeed(xml) {
     const when = tag('pubDate') || tag('published') || tag('updated') || tag('dc:date');
     let iso = null;
     if (when) { const d = new Date(when); if (!isNaN(d.getTime())) iso = d.toISOString(); }
-    if (title) out.push({ title: title.slice(0, 300), link: link || null, published_at: iso });
+    // النص: الخلاصات بتحطّه في description أو summary أو content:encoded، وبييجي HTML فبنشيل الوسوم
+    const rawBody = tag('content:encoded') || tag('description') || tag('summary') || tag('content') || '';
+    const body = stripHtml(rawBody).slice(0, 4000);
+    if (title) out.push({ title: title.slice(0, 300), link: link || null, published_at: iso, body: body || null });
   }
   return out;
 }
@@ -977,8 +991,9 @@ async function runNews(env, maxSources) {
     const stmts = [];
     for (const it of items) {
       const ref = s.id + ':' + String(it.link || it.title).slice(0, 180);
-      stmts.push(env.DB.prepare('INSERT INTO news_items (ref, source_id, source_name, title, link, published_at, fetched_at) VALUES (?,?,?,?,?,?,?) ON CONFLICT(ref) DO NOTHING')
-        .bind(ref, s.id, s.name, it.title, it.link, it.published_at, now()));
+      stmts.push(env.DB.prepare('INSERT INTO news_items (ref, source_id, source_name, title, link, published_at, fetched_at, body) VALUES (?,?,?,?,?,?,?,?) ' +
+        'ON CONFLICT(ref) DO UPDATE SET body = CASE WHEN news_items.body IS NULL OR news_items.body = \'\' THEN excluded.body ELSE news_items.body END')
+        .bind(ref, s.id, s.name, it.title, it.link, it.published_at, now(), it.body || null));
     }
     let ins = 0;
     for (let i = 0; i < stmts.length; i += 25) {
@@ -3136,11 +3151,11 @@ export default {
           for (const term of terms) {
             const like = '%' + term + '%';
             const ni = await safeAll(env,
-              "SELECT id, title, link, source_name, COALESCE(published_at, fetched_at) AS at FROM news_items WHERE title LIKE ? AND date(COALESCE(published_at, fetched_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, since);
+              "SELECT id, title, body, link, source_name, COALESCE(published_at, fetched_at) AS at FROM news_items WHERE (title LIKE ? OR body LIKE ?) AND date(COALESCE(published_at, fetched_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, like, since);
             ni.forEach((r) => {
               const k = 'news:' + r.id;
               if (seen[k]) return; seen[k] = 1;
-              rows.push(['أخبار', r.id, r.at || '', r.source_name || '', r.title || '', r.link || '', ex(r.title, term), term]);
+              rows.push(['أخبار', r.id, r.at || '', r.source_name || '', r.title || '', r.link || '', ex(String(r.title || '').includes(term) ? r.title : (r.body || r.title), term), term]);
             });
             const ci = await safeAll(env,
               "SELECT c.id, c.title, c.body, c.source_name, c.source_url, COALESCE(c.created_at, c.updated_at) AS at, " +
