@@ -2201,6 +2201,29 @@ export default {
         return json({ ok: true, id: r.meta.last_row_id, status, reason }, status === 'queued' ? 201 : 200);
       }
 
+      // تشخيص: المنشورات المجدولة على الصفحة نفسها — للعرض والحذف لما نلغي جدولة اتعملت غلط
+      if (path === '/api/diag/fb-scheduled' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const dest = await env.DB.prepare('SELECT * FROM destinations WHERE id = ?').bind(Number(body.destination_id)).first();
+        if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
+        const target = await fbTarget(env, dest);
+        if (target.error) return json({ error: target.error }, target.status || 409);
+        const tok = target.page.access_token;
+        if (String(body.action || 'list') === 'delete') {
+          const pid = String(body.post_id || '');
+          if (!pid) return json({ error: 'post_id مطلوب' }, 400);
+          const dr = await fetch(FB_API + '/' + pid + '?access_token=' + encodeURIComponent(tok), { method: 'DELETE' });
+          const dj = await dr.json().catch(() => ({}));
+          await audit(env, me.email, 'diag.fb_unschedule', 'platform', dest.id, pid + ' ' + (dr.ok ? 'ok' : 'fail'));
+          return json({ ok: dr.ok && !(dj && dj.error), result: dj, status: dr.status });
+        }
+        const lr = await fetch(FB_API + '/' + target.pid + '/promotable_posts?is_published=false&fields=id,message,scheduled_publish_time,is_published&limit=50&access_token=' + encodeURIComponent(tok));
+        const lj = await lr.json().catch(() => ({}));
+        if (!lr.ok || lj.error) return json({ error: String((lj.error && lj.error.message) || ('HTTP ' + lr.status)) }, 502);
+        const posts = (lj.data || []).map((x) => ({ id: x.id, at: x.scheduled_publish_time ? new Date(x.scheduled_publish_time * 1000).toISOString() : null, message: String(x.message || '').slice(0, 80) }));
+        return json({ ok: true, count: posts.length, posts });
+      }
+
       if (path === '/api/publish/schedule-fb' && method === 'POST') {
         await ensureQueueCols(env);
         const itemId = Number(body.item_id);
@@ -2244,7 +2267,7 @@ export default {
         }
         const at = new Date(ts * 1000).toISOString();
         const r = await env.DB.prepare('INSERT INTO publish_queue (item_id, destination_id, run_at, status, reason, fb_post_id, mode) VALUES (?,?,?,?,?,?,?)')
-          .bind(itemId, destId, at, 'scheduled_fb', 'مجدول على فيسبوك — النشر من عند فيسبوك', String(fj.id), 'fb').run();
+          .bind(itemId, destId, at, 'queued', 'مجدول على فيسبوك — النشر من عند فيسبوك', String(fj.id), 'fb').run();
         await env.DB.prepare("UPDATE content_items SET status = 'scheduled', updated_at = ? WHERE id = ?").bind(now(), itemId).run();
         await audit(env, me.email, 'publish.schedule_fb', 'content_items', itemId, dest.key + ' ' + at);
         return json({ ok: true, id: r.meta.last_row_id, fb_post_id: String(fj.id), at, when_local: whenLocal }, 201);
