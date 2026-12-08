@@ -418,6 +418,14 @@ async function userFromRequest(env, request) {
 }
 
 const now = () => new Date().toISOString();
+// now() بيرجّع ISO فيه T وZ، وبعض الصفوف القديمة فيها مسافة. الدالة دي بتفهم الشكلين،
+// وأي حساب وقت بيعتمد عليها بدل ما نفترض شكل واحد (الافتراض الغلط كان بيخلي المقارنات ترجع NaN).
+function parseTs(x) {
+  const v = String(x || '').trim();
+  if (!v) return NaN;
+  if (/[zZ]$/.test(v) || /[+-]\d{2}:?\d{2}$/.test(v)) return Date.parse(v);
+  return Date.parse(v.replace(' ', 'T') + 'Z');
+}
 
 // سجل الوحدات الخمس والثلاثين من توجيه المالك (٢:١٥ ص). كل وحدة: شغالة بسطح حقيقي،
 // أو «غير مفعّل» مع الشيء الواحد المطلوب لتشغيلها. لا عدّاد بلا سطح.
@@ -985,7 +993,7 @@ async function runTrack(env, reason) {
         .bind(now(), failed ? 0 : 1, checked, failed, notes.slice(0, 8).join(' | '), runId).run();
     }
   }
-  return { ok: failed === 0, checked, failed, notes };
+  return { ok: failed === 0, checked, failed, notes, run_id: runId };
 }
 
 // ---------- رصد الأخبار من برّه: خلاصات حقيقية من قائمة المصادر ----------
@@ -1362,24 +1370,25 @@ async function drainJobRequests(env) {
   if (!req) return { drained: false, reason: 'مفيش طلبات' };
   const last = await env.DB.prepare('SELECT id, started_at, detail FROM track_runs ORDER BY id DESC LIMIT 1').first();
   if (last && last.started_at) {
-    const at = Date.parse(String(last.started_at).replace(' ', 'T') + 'Z');
+    const at = parseTs(last.started_at);
     const unfinished = String(last.detail || '').indexOf('ms_total=') < 0;
     if (at && unfinished && Date.now() - at < 6 * 60000) return { drained: false, reason: 'فيه دورة شغالة' };
   }
   const startedAt = now();
   await env.DB.prepare("UPDATE job_requests SET status = 'running', started_at = ? WHERE id = ?").bind(startedAt, req.id).run();
-  const parse = (x) => Date.parse(String(x || '').replace(' ', 'T') + 'Z');
-  const waitS = Math.max(0, Math.round((parse(startedAt) - parse(req.requested_at)) / 1000));
+  const waitS = Math.max(0, Math.round((parseTs(startedAt) - parseTs(req.requested_at)) / 1000));
   const t0 = Date.now();
   let ok = false;
   let err = null;
-  try { await runAllJobs(env, 'manual-queued:' + String(req.requested_by || '')); ok = true; } catch (e) { err = String((e && e.message) || e); }
+  let out = null;
+  try { out = await runAllJobs(env, 'manual-queued:' + String(req.requested_by || '')); ok = true; } catch (e) { err = String((e && e.message) || e); }
   const runS = Math.round((Date.now() - t0) / 1000);
   await env.DB.prepare("UPDATE job_requests SET status = ?, finished_at = ?, wait_s = ?, run_s = ?, note = ? WHERE id = ?")
     .bind(ok ? 'done' : 'failed', now(), waitS, runS, err ? err.slice(0, 200) : null, req.id).run();
   // بنلحق وقت الانتظار ووقت التنفيذ على سجل الدورة نفسه عشان يبانوا منفصلين
   try {
-    const lastRun = await env.DB.prepare('SELECT id, detail FROM track_runs ORDER BY id DESC LIMIT 1').first();
+    const id = (out && out.run_id) || null;
+    const lastRun = id ? await env.DB.prepare('SELECT id, detail FROM track_runs WHERE id = ?').bind(id).first() : null;
     if (lastRun) {
       const det = String(lastRun.detail || '') + ' queue_wait_s=' + waitS + ' drain_run_s=' + runS;
       await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-900), lastRun.id).run();
@@ -1392,7 +1401,7 @@ async function runAllJobs(env, reason) {
   await ensureTrack(env);
   const last = await env.DB.prepare('SELECT id, started_at FROM track_runs ORDER BY id DESC LIMIT 1').first();
   if (last && last.started_at) {
-    const at = Date.parse(String(last.started_at).replace(' ', 'T') + 'Z');
+    const at = parseTs(last.started_at);
     if (String(reason || '').indexOf('cron:') === 0 && at && Date.now() - at < 20 * 60000) {
       // بنسجل إن الكرون اتخطى الدورة عشان يبان لو القاعدة دي بتكلفنا دورة.
       try {
@@ -1438,7 +1447,9 @@ async function runAllJobs(env, reason) {
   const parts = { track: b1 - b0, news: b2 - b1, clusters: b3 - b2, forecasts: b4 - b3, scoring: b5 - b4 };
   // نسجّل المقاس على صف الدورة نفسه عشان يبان من غير أدوات Cloudflare.
   try {
-    const lastRun = await env.DB.prepare('SELECT id, detail FROM track_runs ORDER BY id DESC LIMIT 1').first();
+    // الصف بتاع الدورة دي تحديداً: لو فيه دورة تانية بدأت في نفس الوقت، «الأحدث» ممكن يكون بتاعها.
+    const mine = (track && track.run_id) ? { id: track.run_id } : await env.DB.prepare('SELECT id FROM track_runs ORDER BY id DESC LIMIT 1').first();
+    const lastRun = (mine && mine.id) ? await env.DB.prepare('SELECT id, detail FROM track_runs WHERE id = ?').bind(mine.id).first() : null;
     if (lastRun) {
       const sk = env2.skip || { posts: 0, prices: 0, threads: 0 };
       const saved = Number(sk.posts) + Number(sk.prices) * 2 + Number(sk.threads);
@@ -1456,7 +1467,7 @@ async function runAllJobs(env, reason) {
       await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-900), lastRun.id).run();
     }
   } catch (_) { /* لو القياس فشل مش هنوقف الدورة */ }
-  return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries, skip: env2.skip, parts, ms };
+  return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries, skip: env2.skip, parts, ms, run_id: (track && track.run_id) || null };
 }
 
 export default {
