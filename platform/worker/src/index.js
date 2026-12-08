@@ -3540,6 +3540,8 @@ export default {
           // تصدير أخبار فيها ذكر شخص معيّن: بحث في العنوان والنص حيث النص موجود فعلاً، مع مقتطف حقيقي
           const terms = String(url.searchParams.get('q') || 'أحمد بلال,بلال البرلسي,البرلسي').split(',').map((x) => x.trim()).filter(Boolean);
           const since = String(url.searchParams.get('since') || '2026-12-01');
+          // آخر يوم في النافذة: طلب النائب كان من ١ لـ ٧ ديسمبر شاملة، فالحد الأعلى لازم يتحدد
+          const until = String(url.searchParams.get('until') || new Date().toISOString().slice(0, 10));
           const ex = (text, term) => {
             // سطر واحد فعلاً: بنشيل أي سطر جديد جوه النص عشان الملف يفضل صف لكل خبر
             const t = String(text || '').replace(/\s+/g, ' ').trim();
@@ -3554,7 +3556,7 @@ export default {
           for (const term of terms) {
             const like = '%' + term + '%';
             const ni = await safeAll(env,
-              "SELECT id, title, body, link, source_name, COALESCE(published_at, fetched_at) AS at FROM news_items WHERE (title LIKE ? OR body LIKE ?) AND date(COALESCE(published_at, fetched_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, like, since);
+              "SELECT id, title, body, link, source_name, COALESCE(published_at, fetched_at) AS at FROM news_items WHERE (title LIKE ? OR body LIKE ?) AND date(COALESCE(published_at, fetched_at)) >= date(?) AND date(COALESCE(published_at, fetched_at)) <= date(?) ORDER BY at DESC LIMIT 300", like, like, since, until);
             ni.forEach((r) => {
               const k = 'news:' + r.id;
               if (seen[k]) return; seen[k] = 1;
@@ -3563,7 +3565,7 @@ export default {
             const ci = await safeAll(env,
               "SELECT c.id, c.title, c.body, c.source_name, c.source_url, COALESCE(c.created_at, c.updated_at) AS at, " +
               "(SELECT d.name FROM destinations d WHERE d.id = c.destination_id) AS page_name " +
-              "FROM content_items c WHERE (c.title LIKE ? OR c.body LIKE ?) AND date(COALESCE(c.created_at, c.updated_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, like, since);
+              "FROM content_items c WHERE (c.title LIKE ? OR c.body LIKE ?) AND date(COALESCE(c.created_at, c.updated_at)) >= date(?) AND date(COALESCE(c.created_at, c.updated_at)) <= date(?) ORDER BY at DESC LIMIT 300", like, like, since, until);
             ci.forEach((r) => {
               const k = 'content:' + r.id;
               if (seen[k]) return; seen[k] = 1;
@@ -3571,7 +3573,7 @@ export default {
               rows.push(['محتوى المنصة', r.id, r.at || '', r.page_name || r.source_name || 'غير محدد', r.title || '', r.source_url || '', ex(where, term), term]);
             });
             const ii = await safeAll(env,
-              "SELECT id, title, caption, publisher, url, COALESCE(published_at, fetched_at) AS at FROM intake WHERE (title LIKE ? OR caption LIKE ?) AND date(COALESCE(published_at, fetched_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, like, since);
+              "SELECT id, title, caption, publisher, url, COALESCE(published_at, fetched_at) AS at FROM intake WHERE (title LIKE ? OR caption LIKE ?) AND date(COALESCE(published_at, fetched_at)) >= date(?) AND date(COALESCE(published_at, fetched_at)) <= date(?) ORDER BY at DESC LIMIT 300", like, like, since, until);
             ii.forEach((r) => {
               const k = 'intake:' + r.id;
               if (seen[k]) return; seen[k] = 1;
@@ -3579,14 +3581,14 @@ export default {
               rows.push(['رصد اجتماعي', r.id, r.at || '', r.publisher || '', r.title || '', r.url || '', ex(where, term), term]);
             });
             const ti = await safeAll(env,
-              "SELECT id, title, source_name, source_url, published_at AS at FROM thread_items WHERE title LIKE ? AND date(COALESCE(published_at, added_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, since);
+              "SELECT id, title, source_name, source_url, published_at AS at FROM thread_items WHERE title LIKE ? AND date(COALESCE(published_at, added_at)) >= date(?) AND date(COALESCE(published_at, added_at)) <= date(?) ORDER BY at DESC LIMIT 300", like, since, until);
             ti.forEach((r) => {
               const k = 'thread:' + r.id;
               if (seen[k]) return; seen[k] = 1;
               rows.push(['خيوط الرصد', r.id, r.at || '', r.source_name || '', r.title || '', r.source_url || '', ex(r.title, term), term]);
             });
           }
-          name = 'mersad-mp-news-' + since + '-to-' + new Date().toISOString().slice(0, 10);
+          name = 'mersad-mp-news-' + since + '-to-' + until;
         } else {
           return json({ ok: false, reason: 'نوع التصدير غير معروف: week / ops / tasks / content' }, 400);
         }
