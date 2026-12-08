@@ -3020,7 +3020,7 @@ export default {
         const withBody = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE body IS NOT NULL AND length(body) > 40");
         const avg = await safeFirst(env, "SELECT avg(length(body)) AS a FROM news_items WHERE body IS NOT NULL AND length(body) > 40");
         const bySource = await safeAll(env,
-          "SELECT source_name, count(*) AS n, sum(CASE WHEN body IS NOT NULL AND length(body) > 40 THEN 1 ELSE 0 END) AS with_body FROM news_items GROUP BY source_name ORDER BY n DESC LIMIT 25");
+          "SELECT source_name, count(*) AS n, sum(CASE WHEN body IS NOT NULL AND length(body) > 40 THEN 1 ELSE 0 END) AS with_body FROM news_items GROUP BY source_name ORDER BY n DESC LIMIT 200");
         const sample = await safeAll(env,
           "SELECT id, source_name, title, length(body) AS body_len FROM news_items WHERE body IS NOT NULL AND length(body) > 40 ORDER BY id DESC LIMIT 8");
         return json({
