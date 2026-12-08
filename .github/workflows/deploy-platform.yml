@@ -35,3 +35,22 @@ jobs:
           command: deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      - name: the deployed page must render
+        run: |
+          URL="https://mersadplatform.elsayedabosama1.workers.dev/"
+          for i in 1 2 3 4 5 6; do
+            sleep 20
+            if node platform/worker/scripts/check-ui-script.cjs "$URL"; then
+              body=$(curl -sS -m 25 "$URL")
+              if echo "$body" | grep -q 'id="app"'; then
+                echo "deployed page verified: script parses and the app root is present"
+                exit 0
+              fi
+              echo "attempt $i: page came back without the app root"
+            else
+              echo "attempt $i: page script not ready"
+            fi
+          done
+          echo "::error::the deployed page did not verify"
+          exit 1
+
