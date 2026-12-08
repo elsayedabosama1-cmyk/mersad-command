@@ -939,10 +939,13 @@ function settings(){
   });
   s+='<div class="sec">الوجهات</div>';
   p.destinations.forEach(function(x){
+   var pb=x.publish||null;
    s+='<div class="card"><div style="font-weight:600">'+esc(x.name)+'</div>'+
     '<div class="m" style="margin:6px 0"><span class="chip">'+esc(x.kind)+'</span>'+
     '<span class="chip '+(x.active?'ok':'bad')+'">'+(x.active?'مفعّلة':'موقوفة')+'</span>'+
+    (pb?'<span class="chip '+(pb.can_publish?'ok':'bad')+'">'+(pb.can_publish?'تنفع تنشر':'مش هينفع تنشر')+'</span>':'')+
     '<span class="chip '+(x.approval_required?'warn':'')+'">'+(x.approval_required?'موافقة مطلوبة':'نشر مباشر')+'</span></div>'+
+    (pb&&!pb.can_publish?'<div class="sub" style="color:'+(pb.needs_action?'var(--gold)':'#ff8a8a')+'">'+esc(pb.publish_why||'')+(pb.needs_action?' — محتاج منك':'')+'</div>':'')+
     '<div class="btns"><button class="ghost" data-act="dest" data-id="'+x.id+'" data-v="active">'+(x.active?'إيقاف':'تفعيل')+'</button>'+
     '<button class="ghost" data-act="dest" data-id="'+x.id+'" data-v="approval">'+(x.approval_required?'إلغاء شرط الموافقة':'اشتراط الموافقة')+'</button></div></div>';
   });

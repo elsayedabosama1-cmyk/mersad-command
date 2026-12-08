@@ -1615,7 +1615,10 @@ export default {
         const { results: sources } = await env.DB.prepare(
           'SELECT id, name, kind, trust_score, active FROM sources ORDER BY id LIMIT 40'
         ).all();
-        return json({ counts, destinations, sources });
+        // كل وجهة بتيجي ومعاها حكم حقيقي: تنفع تنشر دلوقتي ولا لأ، وليه، ومحتاجة حاجة منه ولا لأ
+        const pub = await publishability(env);
+        const destinationsOut = destinations.map((d) => Object.assign({}, d, { publish: pub[d.key] || null }));
+        return json({ counts, destinations: destinationsOut, sources });
       }
 
       if ((m = path.match(/^\/api\/destinations\/(\d+)$/)) && method === 'POST') {
