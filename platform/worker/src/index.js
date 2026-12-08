@@ -3046,7 +3046,7 @@ export default {
       if (path === '/api/dups' && method === 'GET') {
         const content = await safeAll(env,
           "SELECT lower(trim(title)) AS k, count(*) AS n, group_concat(id) AS ids, min(title) AS title, max(created_at) AS last_at " +
-          "FROM content_items WHERE title IS NOT NULL AND trim(title) <> '' GROUP BY k HAVING count(*) > 1 ORDER BY n DESC, last_at DESC LIMIT 50");
+          "FROM content_items WHERE title IS NOT NULL AND trim(title) <> '' AND trim(title) <> '(بلا عنوان)' GROUP BY k HAVING count(*) > 1 ORDER BY n DESC, last_at DESC LIMIT 50");
         const newsLink = await safeAll(env,
           "SELECT link AS k, count(*) AS n, group_concat(id) AS ids, min(title) AS title, max(fetched_at) AS last_at " +
           "FROM news_items WHERE link IS NOT NULL AND trim(link) <> '' GROUP BY link HAVING count(*) > 1 ORDER BY n DESC LIMIT 50");
@@ -3067,7 +3067,7 @@ export default {
       if (path === '/api/dups' && method === 'GET') {
         const content = await safeAll(env,
           "SELECT lower(trim(title)) AS k, count(*) AS n, group_concat(id) AS ids, min(title) AS title, max(created_at) AS last_at " +
-          "FROM content_items WHERE title IS NOT NULL AND trim(title) <> '' GROUP BY k HAVING count(*) > 1 ORDER BY n DESC, last_at DESC LIMIT 50");
+          "FROM content_items WHERE title IS NOT NULL AND trim(title) <> '' AND trim(title) <> '(بلا عنوان)' GROUP BY k HAVING count(*) > 1 ORDER BY n DESC, last_at DESC LIMIT 50");
         const newsLink = await safeAll(env,
           "SELECT link AS k, count(*) AS n, group_concat(id) AS ids, min(title) AS title, max(fetched_at) AS last_at " +
           "FROM news_items WHERE link IS NOT NULL AND trim(link) <> '' GROUP BY link HAVING count(*) > 1 ORDER BY n DESC LIMIT 50");
