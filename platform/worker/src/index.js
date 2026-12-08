@@ -3123,9 +3123,10 @@ export default {
           const terms = String(url.searchParams.get('q') || 'أحمد بلال,بلال البرلسي,البرلسي').split(',').map((x) => x.trim()).filter(Boolean);
           const since = String(url.searchParams.get('since') || '2026-12-01');
           const ex = (text, term) => {
-            const t = String(text || '');
+            // سطر واحد فعلاً: بنشيل أي سطر جديد جوه النص عشان الملف يفضل صف لكل خبر
+            const t = String(text || '').replace(/\s+/g, ' ').trim();
             const i = t.indexOf(term);
-            if (i < 0) return t.slice(0, 140);
+            if (i < 0) return t.slice(0, 160);
             const a = Math.max(0, i - 70);
             return (a > 0 ? '…' : '') + t.slice(a, Math.min(t.length, i + term.length + 70)) + (i + term.length + 70 < t.length ? '…' : '');
           };
@@ -3146,7 +3147,7 @@ export default {
             ci.forEach((r) => {
               const k = 'content:' + r.id;
               if (seen[k]) return; seen[k] = 1;
-              const where = String(r.title || '').includes(term) ? r.title : r.body;
+              const where = String(r.title || '').includes(term) ? r.title : (r.body || r.title);
               rows.push(['محتوى المنصة', r.at || '', r.source_name || '', r.title || '', r.source_url || '', ex(where, term), term]);
             });
             const ii = await safeAll(env,
@@ -3154,7 +3155,7 @@ export default {
             ii.forEach((r) => {
               const k = 'intake:' + r.id;
               if (seen[k]) return; seen[k] = 1;
-              const where = String(r.title || '').includes(term) ? r.title : r.caption;
+              const where = String(r.title || '').includes(term) ? r.title : (r.caption || r.title);
               rows.push(['رصد اجتماعي', r.at || '', r.publisher || '', r.title || '', r.url || '', ex(where, term), term]);
             });
             const ti = await safeAll(env,
