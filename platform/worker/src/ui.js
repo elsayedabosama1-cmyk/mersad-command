@@ -1311,7 +1311,7 @@ function studioOpen(id){
  api('/api/studio/projects/'+id).then(function(d){
   ST.proj=d.project;
   ST.scenes=(d.scenes||[]).map(function(x){return {title:x.title,text:x.text,clip_start:(x.clip_start==null?null:Number(x.clip_start)),clip_end:(x.clip_end==null?null:Number(x.clip_end))}});
-  ST.sel=0;ST.dirty=false;ST.size=d.project.size||'auto';ST.audio=d.project.audio||'video';ST.logo=d.project.logo||null;loadLogo();
+  ST.sel=0;ST.dirty=false;ST.size=d.project.size||'auto';ST.audio=d.project.audio||'mute';ST.logo=d.project.logo||null;loadLogo();
   var s='<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px">'+
    '<h3 style="margin:0;color:var(--gold)">'+esc(ST.proj.name)+'</h3><span class="chip">مشروع #'+ar(ST.proj.id)+'</span></div>'+
    '<label>اسم المشروع</label><input id="pn" value="'+esc(ST.proj.name)+'" oninput="ST.dirty=true">'+
@@ -1332,13 +1332,14 @@ function studioOpen(id){
    '<button class="ghost" data-act="studio-delproj">حذف المشروع</button></div>'+
    '<div class="status" id="sts"></div></div>'+
    '<div class="card"><h3>إخراج فيديو</h3>'+
-   '<div class="sub">الرندر بيحصل جوه المتصفح على جهازك، مش على الخادم: المشاهد والنص بيترسموا على كانفس والتسجيل بـ MediaRecorder. المخرج MP4 (H.264). الصوت بياخده من الفيديو المحمّل وقت المقاطع، ويسكت في المشاهد النصية — لو المتصفح رفض التسجيل بالصوت بنسجّل من غير صوت ونكتبها لك في النتيجة.</div>'+
+   '<div class="sub">الرندر بيحصل جوه المتصفح على جهازك، مش على الخادم: المشاهد والنص بيترسموا على كانفس والتسجيل بـ MediaRecorder. المخرج MP4 (H.264) من غير صوت. الصوت مع الفيديو لسه مش مضمون في المتصفح: MP4 بصوت بيتقطع بعد ثانية، وWebM بصوت بيطلع فاضي — لحد ما نضيف خطوة تحويل على السيرفر، سيبها «من غير صوت».</div>'+
    '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
    '<div style="flex:1;min-width:140px"><label>مقاس الفيديو</label><select id="vsz" onchange="studioOpt(\'size\',this.value)">'+
    '<option value="auto">تلقائي (حسب الفيديو المحمّل)</option><option value="916">9:16 — ريلز / ستوري (720×1280)</option>'+
    '<option value="11">1:1 — مربع (1080×1080)</option><option value="169">16:9 — عريض (1280×720)</option></select></div>'+
    '<div style="flex:1;min-width:140px"><label>الصوت</label><select id="vau" onchange="studioOpt(\'audio\',this.value)">'+
-   '<option value="video">صوت الفيديو المحمّل</option><option value="mute">من غير صوت</option></select></div></div>'+
+   '<option value="mute">من غير صوت (بيطلع MP4 كامل)</option>'+
+   '<option value="video">صوت الفيديو المحمّل (تحت التجربة — الملف بيطلع ناقص)</option></select></div></div>'+
    '<label>لوجو / علامة مائية (صورة، بتظهر فوق شمال الفيديو)</label>'+
    '<input type="file" id="lg" accept="image/*" onchange="studioLogo(this)">'+
    '<div class="btns"><button class="act" data-act="studio-video">إخراج الفيديو</button></div>'+
@@ -1348,7 +1349,7 @@ function studioOpen(id){
 }
 function syncStudioOpts(){
  var sz=q('#vsz');if(sz)sz.value=ST.size||'auto';
- var au=q('#vau');if(au)au.value=ST.audio||'video';
+ var au=q('#vau');if(au)au.value=ST.audio||'mute';
 }
 function studioOpt(k,v){
  if(k==='size')ST.size=v;else ST.audio=v;
