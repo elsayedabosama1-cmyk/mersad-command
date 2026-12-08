@@ -3233,7 +3233,7 @@ export default {
             return (a > 0 ? '…' : '') + t.slice(a, Math.min(t.length, i + term.length + 70)) + (i + term.length + 70 < t.length ? '…' : '');
           };
           const hit = (text) => terms.find((t) => String(text || '').includes(t)) || null;
-          rows = [['القسم', 'رقم العنصر', 'التاريخ', 'المصدر أو الصفحة', 'العنوان', 'الرابط', 'مقتطف', 'الكلمة المطابقة']];
+          rows = [['القسم', 'رقم العنصر', 'التاريخ (تاريخ النشر على المصدر)', 'المصدر أو الصفحة', 'العنوان', 'الرابط', 'مقتطف', 'الكلمة المطابقة']];
           const seen = {};
           for (const term of terms) {
             const like = '%' + term + '%';
