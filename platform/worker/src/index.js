@@ -722,6 +722,35 @@ async function fbPageDaily(env, page) {
   }
 }
 
+// هل الوجهة دي تنفع تنشر فعلاً دلوقتي؟ الحكم بيتحسب من حساب فيسبوك نفسه، مش من إعدادات محفوظة
+async function publishability(env) {
+  const acct = await fbAccounts(env, false);
+  const byId = {};
+  (acct.pages || []).forEach((p) => { byId[String(p.id)] = p; });
+  const dests = await safeAll(env, 'SELECT id, key, name, kind FROM destinations');
+  const assets = await safeAll(env, 'SELECT key, url FROM assets');
+  const aByKey = {};
+  assets.forEach((a) => { aByKey[String(a.key)] = a; });
+  const out = {};
+  dests.forEach((d) => {
+    const ak = (typeof ASSET_LINK !== 'undefined' && ASSET_LINK[d.key]) || null;
+    const a = ak ? aByKey[String(ak)] : null;
+    let pid = null;
+    try { pid = pageIdOf((a && a.url) || '') || null; } catch (e) { pid = null; }
+    const pg = pid ? byId[String(pid)] : null;
+    let can = false, why = null, needs = false;
+    if (d.kind !== 'facebook_page') { why = 'النشر على النوع ده مش متاح من الـ API'; }
+    else if (!pid) { why = 'الصفحة مش مربوطة بمعرّف — محتاج منك تربطها'; needs = true; }
+    else if (!acct.ok) { why = 'تعذّر قراءة حساب فيسبوك: ' + String(acct.reason || '') ; }
+    else if (!pg) { why = 'فيسبوك مش بيرجّع الصفحة دي في حسابك — محتاجة ربط منك'; needs = true; }
+    else if (!pg.access_token) { why = 'فيسبوك مرجّعش توكن للصفحة دي'; }
+    else if (!pg.can_post) { why = 'الصلاحية الحالية مش بتسمح بالنشر (CREATE_CONTENT مش موجودة)'; }
+    else { can = true; }
+    out[d.key] = { can_publish: can, publish_why: why, needs_action: needs, page_id: pid, page_found: !!pg };
+  });
+  return out;
+}
+
 async function fbPostCounts(env, page, postId) {
   const t = page.access_token;
   if (!t) return { ok: false, reason: 'مفيش توكن للصفحة دي' };
