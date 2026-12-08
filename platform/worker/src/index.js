@@ -1268,7 +1268,7 @@ async function runNews(env, maxSources) {
 // ===== تقييم التجميع: بيقيس الخيوط المخلوطة والمكررة على نفس النافذة، بالمنطق القديم والجديد =====
 // الخيط «مخلوط» لو فيه مادة مالهاش ولا كلمة مميزة مشتركة مع أي مادة تانية في نفس الخيط.
 // «مكرر» لو فيه مادتين بنفس العنوان بعد التطبيع.
-const CLUSTER_BOILER = new Set(['طلب', 'اطلاع', 'إحاطة', 'بشأن', 'استمرار', 'أزمة', 'مطالب', 'تنفيذ', 'قرارات', 'جديد', 'اليوم', 'الثلاثاء', 'الاثنين', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد', 'ديسمبر', 'نوفمبر', 'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'مصر', 'المصرية', 'عاجل', 'فيديو', 'صور', 'تفاصيل', 'بيان', 'وزير', 'وزارة']);
+const CLUSTER_BOILER = new Set(['طلب', 'اطلاع', 'إحاطة', 'بشأن', 'استمرار', 'أزمة', 'مطالب', 'تنفيذ', 'قرارات', 'جديد', 'اليوم', 'الثلاثاء', 'الاثنين', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد', 'ديسمبر', 'نوفمبر', 'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'مصر', 'المصرية', 'عاجل', 'فيديو', 'صور', 'تفاصيل', 'بيان', 'وزير', 'وزارة', 'المحلة', 'الكبرى', 'الغربية', 'القاهرة', 'الإسكندرية', 'الجيزة', 'الدلتا', 'الصعيد', 'مدينة', 'محافظة', 'مركز', 'أهالي']);
 function clusterTokens(title) {
   return tokensOf(title).filter((w) => !CLUSTER_BOILER.has(w));
 }
@@ -1301,6 +1301,7 @@ function clusterEval(items, mode) {
       if (score > bestScore) { bestScore = score; best = c; }
     }
     if (best) {
+      if (mode !== 'old' && best.items.some((x) => normTitleKey(x.title) === normTitleKey(it.title))) continue;
       best.items.push(it);
       if (at > best.lastAt) best.lastAt = at;
       if (mode !== 'old') best.tokens = best.tokens.concat(tk.filter((x) => best.tokens.indexOf(x) < 0)).slice(0, 24);
@@ -1322,7 +1323,7 @@ function clusterEval(items, mode) {
         const shared = toks[i].filter((x) => toks[j].indexOf(x) >= 0).length;
         if (shared > mx) mx = shared;
       }
-      if (mx === 0) { outlier = c.items[i].title; break; }
+      if (mx < 2) { outlier = c.items[i].title; break; }
     }
     if (outlier) { mixed++; if (samples.length < 5) samples.push({ why: 'مادة مالهاش كلمة مشتركة', title: c.items[0].title, outlier: outlier }); }
     const keys = c.items.map((x) => normTitleKey(x.title));
