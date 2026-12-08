@@ -1169,11 +1169,20 @@ async function runAllJobs(env, reason) {
   const meter = meteredDb(env.DB);
   const env2 = Object.assign({}, env, { DB: meter });
   env2.skip = { posts: 0, prices: 0, threads: 0 };
+  // نقيس كل مرحلة لوحدها عشان نعرف مين اللي بياكل حصة الكتابة.
+  const wOf = () => meter._acc.writes;
+  const b0 = wOf();
   const track = await runTrack(env2, reason);
+  const b1 = wOf();
   const news = await runNews(env2);
+  const b2 = wOf();
   const clusters = await runClusters(env2);
+  const b3 = wOf();
   const forecasts = await runForecasts(env2, 2);
+  const b4 = wOf();
   const scoring = await runForecastScore(env2, 5);
+  const b5 = wOf();
+  const parts = { track: b1 - b0, news: b2 - b1, clusters: b3 - b2, forecasts: b4 - b3, scoring: b5 - b4 };
   // نسجّل المقاس على صف الدورة نفسه عشان يبان من غير أدوات Cloudflare.
   try {
     const lastRun = await env.DB.prepare('SELECT id, detail FROM track_runs ORDER BY id DESC LIMIT 1').first();
@@ -1182,12 +1191,14 @@ async function runAllJobs(env, reason) {
       const saved = Number(sk.posts) + Number(sk.prices) * 2 + Number(sk.threads);
       const note = 'writes=' + meter._acc.writes + ' queries=' + meter._acc.queries +
         ' skipped_posts=' + sk.posts + ' skipped_prices=' + sk.prices + ' skipped_threads=' + sk.threads +
-        ' saved_rows=' + saved + ' before_rows=' + (meter._acc.writes + saved);
+        ' saved_rows=' + saved + ' before_rows=' + (meter._acc.writes + saved) +
+        ' w_track=' + parts.track + ' w_news=' + parts.news + ' w_clusters=' + parts.clusters +
+        ' w_forecasts=' + parts.forecasts + ' w_scoring=' + parts.scoring;
       const det = lastRun.detail ? String(lastRun.detail) + ' | ' + note : note;
       await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-500), lastRun.id).run();
     }
   } catch (_) { /* لو القياس فشل مش هنوقف الدورة */ }
-  return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries, skip: env2.skip };
+  return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries, skip: env2.skip, parts };
 }
 
 export default {
