@@ -31,6 +31,9 @@ function sentencesWithNumbers(text, limit = 3) {
 // أو «اسم مصدر مذكور» اتقفلت. المهمة تظهر فقط لو فيه حدث خارجي حقيقي: تعليق أو رسالة من
 // شخص برّه، موعد نهائي، فشل، أو قرار مطلوب من المالك. استدعاء بدون حدث مسجّل مايعملش حاجة.
 const REAL_EVENTS = new Set(['external_comment', 'external_message', 'deadline', 'failure', 'decision']);
+// كل حدث بيقابل نوع مهمة مسموح في المخطط (015_followups.sql)، عشان الإدخال يعدي من غير ما نغيّر قاعدة البيانات.
+const EVENT_KIND = { external_comment: 'comment_request', external_message: 'comment_request', deadline: 'assignment', failure: 'missing_info', decision: 'question' };
+const KINDS = new Set(['question', 'missing_info', 'comment_request', 'assignment']);
 
 export function generate(db, actor, { itemId, gapId = null, event = null, eventRef = null, body = null, kind = null } = {}) {
   const item = db.prepare('SELECT * FROM content_items WHERE id = ?').get(itemId);
@@ -40,10 +43,13 @@ export function generate(db, actor, { itemId, gapId = null, event = null, eventR
              note: 'مولّدات «رقم في النص» و«اسم المصدر» متوقفة؛ المهمة تحتاج حدثًا خارجيًا حقيقيًا.' };
   }
   if (!body) throw new Error('a task backed by an event needs its own body text');
+  const taskKind = kind || EVENT_KIND[event];
+  if (!KINDS.has(taskKind)) throw new Error(`unknown task kind: ${taskKind}`);
   const reason = event + ':' + (eventRef || '');
-  const res = db.prepare('INSERT OR IGNORE INTO follow_up_tasks (item_id, gap_id, kind, body, reason, created_by) VALUES (?,?,?,?,?,?)')
-    .run(itemId, gapId, kind || 'external_event', String(body), reason, actor);
-  const created = res.changes === 1 ? [{ id: Number(res.lastInsertRowid), kind: kind || 'external_event', body, reason }] : [];
+  // ON CONFLICT بدل INSERT OR IGNORE: التكرار بيتلغي، لكن أي مخالفة حقيقية للمخطط بتظهر كخطأ مش بتتبلع.
+  const res = db.prepare('INSERT INTO follow_up_tasks (item_id, gap_id, kind, body, reason, created_by) VALUES (?,?,?,?,?,?) ON CONFLICT (item_id, kind, body) DO NOTHING')
+    .run(itemId, gapId, taskKind, String(body), reason, actor);
+  const created = res.changes === 1 ? [{ id: Number(res.lastInsertRowid), kind: taskKind, body, reason }] : [];
   return { itemId, created, note: 'tasks_are_internal_only_never_published' };
 }
 

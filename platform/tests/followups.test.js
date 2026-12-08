@@ -13,34 +13,54 @@ function fresh() {
   return { db, u, w };
 }
 
-test('a number in the text becomes a verification question carrying that number', () => {
+// القرار (٧ ديسمبر ٢٠٢٦): مفيش مهمة من «رقم في النص» ولا من «مصدر ناقص».
+// المهمة تظهر بس لما فيه حدث خارجي حقيقي، وبنوع مسموح في المخطط.
+test('a number in the text does not invent a task on its own', () => {
   const { db, u } = fresh();
   const id = co.createItem(db, u, { title: 'ارتفاع 25% في الأسعار', body: 'قال التقرير إن الأسعار ارتفعت 25% خلال شهر.' });
   const out = fu.generate(db, u, { itemId: id });
-  assert.ok(out.created.some((t) => t.kind === 'question' && t.body.includes('25%')));
+  assert.equal(out.created.length, 0);
+  assert.equal(out.skipped, 'no_real_external_event');
+  assert.equal(fu.listTasks(db, { status: 'open' }).length, 0);
+});
+
+test('a comment from outside becomes a task that carries its reason', () => {
+  const { db, u } = fresh();
+  const id = co.createItem(db, u, { title: 'خبر بلا رابط', body: 'نص' });
+  const out = fu.generate(db, u, { itemId: id, event: 'external_comment', eventRef: 'c1', body: 'قارئ سأل عن مصدر الرقم' });
+  assert.equal(out.created.length, 1);
+  assert.equal(out.created[0].kind, 'comment_request');
+  assert.equal(out.created[0].reason, 'external_comment:c1');
   assert.equal(out.note, 'tasks_are_internal_only_never_published');
 });
 
-test('a story without a source link gets a missing-information task, not a guess', () => {
+test('every real event maps to a task kind the schema accepts', () => {
   const { db, u } = fresh();
-  const id = co.createItem(db, u, { title: 'خبر بلا رابط', body: 'نص' });
-  const out = fu.generate(db, u, { itemId: id });
-  assert.ok(out.created.some((t) => t.kind === 'missing_info' && t.reason === 'source_url_missing'));
+  const id = co.createItem(db, u, { title: 'خبر', body: 'نص' });
+  const want = { deadline: 'assignment', failure: 'missing_info', decision: 'question', external_message: 'comment_request' };
+  for (const [event, kind] of Object.entries(want)) {
+    const out = fu.generate(db, u, { itemId: id, event, eventRef: event, body: `مهمة من ${event}` });
+    assert.equal(out.created.length, 1, `${event} should create a task`);
+    assert.equal(out.created[0].kind, kind);
+  }
+  assert.throws(() => fu.generate(db, u, { itemId: id, event: 'external_comment', body: 'نص', kind: 'external_event' }), /unknown task kind/);
 });
 
 test('generating twice does not duplicate the same task', () => {
   const { db, u } = fresh();
-  const id = co.createItem(db, u, { title: 'ارتفاع 10% في المبيعات', body: 'نص' });
-  const first = fu.generate(db, u, { itemId: id });
-  const second = fu.generate(db, u, { itemId: id });
-  assert.ok(first.created.length > 0);
+  const id = co.createItem(db, u, { title: 'خبر', body: 'نص' });
+  const opts = { itemId: id, event: 'external_comment', eventRef: 'c9', body: 'تعليق واحد' };
+  const first = fu.generate(db, u, opts);
+  const second = fu.generate(db, u, opts);
+  assert.equal(first.created.length, 1);
   assert.equal(second.created.length, 0);
+  assert.equal(fu.listTasks(db, { status: 'open' }).length, 1);
 });
 
 test('a task needs a response before it can be closed, and moves in order', () => {
   const { db, u, w } = fresh();
   const id = co.createItem(db, u, { title: 'خبر', body: 'نص' });
-  const task = fu.generate(db, u, { itemId: id }).created[0];
+  const task = fu.generate(db, u, { itemId: id, event: 'external_comment', eventRef: 'c2', body: 'تعليق من قارئ' }).created[0];
   fu.assignTask(db, u, task.id, { assignee: w, dueOn: '2026-12-08' });
   assert.throws(() => fu.advance(db, u, task.id, { to: 'closed' }), /cannot move/);
   fu.advance(db, u, task.id, { to: 'sent' });
@@ -50,13 +70,4 @@ test('a task needs a response before it can be closed, and moves in order', () =
   const closed = fu.listTasks(db, { status: 'closed' });
   assert.equal(closed.length, 1);
   assert.equal(closed[0].response, 'الرقم من بيان رسمي');
-});
-
-test('a date is not treated as a quantity to verify', () => {
-  const { db, u } = fresh();
-  const id = co.createItem(db, u, { title: 'سعر الذهب اليوم الأحد 6 ديسمبر 2026', body: 'عيار 21 يغلق عند 5930 جنيها.' });
-  const out = fu.generate(db, u, { itemId: id });
-  const bodies = out.created.map((t) => t.body).join(' | ');
-  assert.ok(!bodies.includes('تحقق من الرقم 6'));
-  assert.ok(bodies.includes('5930'));
 });
