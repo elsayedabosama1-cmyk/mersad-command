@@ -3118,6 +3118,54 @@ export default {
           rows = [['رقم المحتوى', 'العنوان', 'النوع', 'الصفحة', 'الحالة', 'أُنشئ', 'آخر تحديث']];
           cs.forEach((c) => rows.push([c.id, c.title || '', c.kind || '', c.source_name || '', c.status || '', c.created_at || '', c.updated_at || '']));
           name = 'mersad-content-' + new Date().toISOString().slice(0, 10);
+        } else if (what === 'mpnews') {
+          // تصدير أخبار فيها ذكر شخص معيّن: بحث في العنوان والنص حيث النص موجود فعلاً، مع مقتطف حقيقي
+          const terms = String(url.searchParams.get('q') || 'أحمد بلال,بلال البرلسي,البرلسي').split(',').map((x) => x.trim()).filter(Boolean);
+          const since = String(url.searchParams.get('since') || '2026-12-01');
+          const ex = (text, term) => {
+            const t = String(text || '');
+            const i = t.indexOf(term);
+            if (i < 0) return t.slice(0, 140);
+            const a = Math.max(0, i - 70);
+            return (a > 0 ? '…' : '') + t.slice(a, Math.min(t.length, i + term.length + 70)) + (i + term.length + 70 < t.length ? '…' : '');
+          };
+          const hit = (text) => terms.find((t) => String(text || '').includes(t)) || null;
+          rows = [['القسم', 'التاريخ', 'المصدر', 'العنوان', 'الرابط', 'مقتطف', 'الكلمة المطابقة']];
+          const seen = {};
+          for (const term of terms) {
+            const like = '%' + term + '%';
+            const ni = await safeAll(env,
+              "SELECT id, title, link, source_name, COALESCE(published_at, fetched_at) AS at FROM news_items WHERE title LIKE ? AND date(COALESCE(published_at, fetched_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, since);
+            ni.forEach((r) => {
+              const k = 'news:' + r.id;
+              if (seen[k]) return; seen[k] = 1;
+              rows.push(['أخبار', r.at || '', r.source_name || '', r.title || '', r.link || '', ex(r.title, term), term]);
+            });
+            const ci = await safeAll(env,
+              "SELECT id, title, body, source_name, source_url, COALESCE(created_at, updated_at) AS at FROM content_items WHERE (title LIKE ? OR body LIKE ?) AND date(COALESCE(created_at, updated_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, like, since);
+            ci.forEach((r) => {
+              const k = 'content:' + r.id;
+              if (seen[k]) return; seen[k] = 1;
+              const where = String(r.title || '').includes(term) ? r.title : r.body;
+              rows.push(['محتوى المنصة', r.at || '', r.source_name || '', r.title || '', r.source_url || '', ex(where, term), term]);
+            });
+            const ii = await safeAll(env,
+              "SELECT id, title, caption, publisher, url, COALESCE(published_at, fetched_at) AS at FROM intake WHERE (title LIKE ? OR caption LIKE ?) AND date(COALESCE(published_at, fetched_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, like, since);
+            ii.forEach((r) => {
+              const k = 'intake:' + r.id;
+              if (seen[k]) return; seen[k] = 1;
+              const where = String(r.title || '').includes(term) ? r.title : r.caption;
+              rows.push(['رصد اجتماعي', r.at || '', r.publisher || '', r.title || '', r.url || '', ex(where, term), term]);
+            });
+            const ti = await safeAll(env,
+              "SELECT id, title, source_name, source_url, published_at AS at FROM thread_items WHERE title LIKE ? AND date(COALESCE(published_at, added_at)) >= date(?) ORDER BY at DESC LIMIT 300", like, since);
+            ti.forEach((r) => {
+              const k = 'thread:' + r.id;
+              if (seen[k]) return; seen[k] = 1;
+              rows.push(['خيوط الرصد', r.at || '', r.source_name || '', r.title || '', r.source_url || '', ex(r.title, term), term]);
+            });
+          }
+          name = 'mersad-mp-news-' + since + '-to-' + new Date().toISOString().slice(0, 10);
         } else {
           return json({ ok: false, reason: 'نوع التصدير غير معروف: week / ops / tasks / content' }, 400);
         }
