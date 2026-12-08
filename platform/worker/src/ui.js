@@ -1537,6 +1537,7 @@ function studioRender(){
   if(!vtrack||typeof vtrack.requestFrame!=='function'){stream=cv.captureStream(30);vtrack=null}
  }catch(e){stream=cv.captureStream(30);vtrack=null}
  function push(){if(vtrack&&vtrack.requestFrame){try{vtrack.requestFrame()}catch(e){}}}
+ var needVideo = plan.some(function(x){return x.en});
  var actx=null,audioAdded=false;
  if(needVideo&&ST.audio!=='mute'){
   try{
