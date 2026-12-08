@@ -1311,7 +1311,7 @@ function studioOpen(id){
  api('/api/studio/projects/'+id).then(function(d){
   ST.proj=d.project;
   ST.scenes=(d.scenes||[]).map(function(x){return {title:x.title,text:x.text,clip_start:(x.clip_start==null?null:Number(x.clip_start)),clip_end:(x.clip_end==null?null:Number(x.clip_end))}});
-  ST.sel=0;ST.dirty=false;
+  ST.sel=0;ST.dirty=false;ST.size=d.project.size||'auto';ST.audio=d.project.audio||'video';ST.logo=d.project.logo||null;loadLogo();
   var s='<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px">'+
    '<h3 style="margin:0;color:var(--gold)">'+esc(ST.proj.name)+'</h3><span class="chip">مشروع #'+ar(ST.proj.id)+'</span></div>'+
    '<label>اسم المشروع</label><input id="pn" value="'+esc(ST.proj.name)+'" oninput="ST.dirty=true">'+
@@ -1332,11 +1332,43 @@ function studioOpen(id){
    '<button class="ghost" data-act="studio-delproj">حذف المشروع</button></div>'+
    '<div class="status" id="sts"></div></div>'+
    '<div class="card"><h3>إخراج فيديو</h3>'+
-   '<div class="sub">الرندر بيحصل جوه المتصفح على جهازك، مش على الخادم: المشاهد والنص بيترسموا على كانفس والتسجيل بـ MediaRecorder. المخرج MP4 (H.264) من غير صوت — المتصفح بيسجّل الصوت بصيغة مش مقبولة على فيسبوك.</div>'+
+   '<div class="sub">الرندر بيحصل جوه المتصفح على جهازك، مش على الخادم: المشاهد والنص بيترسموا على كانفس والتسجيل بـ MediaRecorder. المخرج MP4 (H.264). الصوت بياخده من الفيديو المحمّل وقت المقاطع، ويسكت في المشاهد النصية — لو المتصفح رفض التسجيل بالصوت بنسجّل من غير صوت ونكتبها لك في النتيجة.</div>'+
+   '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
+   '<div style="flex:1;min-width:140px"><label>مقاس الفيديو</label><select id="vsz" onchange="studioOpt(\'size\',this.value)">'+
+   '<option value="auto">تلقائي (حسب الفيديو المحمّل)</option><option value="916">9:16 — ريلز / ستوري (720×1280)</option>'+
+   '<option value="11">1:1 — مربع (1080×1080)</option><option value="169">16:9 — عريض (1280×720)</option></select></div>'+
+   '<div style="flex:1;min-width:140px"><label>الصوت</label><select id="vau" onchange="studioOpt(\'audio\',this.value)">'+
+   '<option value="video">صوت الفيديو المحمّل</option><option value="mute">من غير صوت</option></select></div></div>'+
+   '<label>لوجو / علامة مائية (صورة، بتظهر فوق شمال الفيديو)</label>'+
+   '<input type="file" id="lg" accept="image/*" onchange="studioLogo(this)">'+
    '<div class="btns"><button class="act" data-act="studio-video">إخراج الفيديو</button></div>'+
    '<div class="status" id="vst"></div></div>';
-  q('#sted').innerHTML=s;renderScenes();
+  q('#sted').innerHTML=s;renderScenes();syncStudioOpts();
  }).catch(function(e){toast('تعذّر فتح المشروع: '+e.message,1)});
+}
+function syncStudioOpts(){
+ var sz=q('#vsz');if(sz)sz.value=ST.size||'auto';
+ var au=q('#vau');if(au)au.value=ST.audio||'video';
+}
+function studioOpt(k,v){
+ if(k==='size')ST.size=v;else ST.audio=v;
+ ST.dirty=true;
+ toast(k==='size'?'مقاس الإخراج اتغيّر — احفظ المشروع عشان يفضل.':'الصوت اتغيّر — احفظ المشروع عشان يفضل.');
+}
+function studioLogo(inp){
+ var f=inp&&inp.files&&inp.files[0];if(!f)return;
+ if(f.size>180000){toast('اللوجو كبير: خليه أقل من ١٨٠ كيلو.',1);return}
+ var r=new FileReader();
+ r.onload=function(){ST.logo=String(r.result||'');loadLogo();ST.dirty=true;toast('اللوجو اتظبط. احفظ المشروع عشان يفضل.')};
+ r.onerror=function(){toast('تعذّر قراءة الصورة.',1)};
+ r.readAsDataURL(f);
+}
+function loadLogo(){
+ ST.logoImg=null;
+ if(!ST.logo)return;
+ var im=new Image();
+ im.onload=function(){ST.logoImg=im};
+ im.src=ST.logo;
 }
 function renderScenes(){
  var tl=q('#tl');if(!tl)return;
@@ -1390,7 +1422,7 @@ function studioPlay(){var v=q('#prev video');if(!v){toast('حمّل ملف في�
 function studioSave(){
  var id=ST.proj&&ST.proj.id;if(!id)return;
  var st=q('#sts');st.textContent='جاري الحفظ في D1...';
- api('/api/studio/projects/'+id,{method:'POST',body:{name:(q('#pn')||{}).value||ST.proj.name,scenes:ST.scenes,preview_name:(q('#vf')&&q('#vf').files&&q('#vf').files[0])?q('#vf').files[0].name:null}})
+ api('/api/studio/projects/'+id,{method:'POST',body:{name:(q('#pn')||{}).value||ST.proj.name,scenes:ST.scenes,preview_name:(q('#vf')&&q('#vf').files&&q('#vf').files[0])?q('#vf').files[0].name:null,size:ST.size||'auto',audio:ST.audio||'video',logo:ST.logo||null}})
  .then(function(r){ST.dirty=false;toast('اتحفظ في D1 · '+ar(r.scenes)+' مشهد');st.textContent='آخر حفظ: '+fmt(r.saved_at);studioView(id)})
  .catch(function(e){st.textContent='تعذّر الحفظ: '+e.message});
 }
@@ -1449,13 +1481,19 @@ function studioRender(){
  if(!ST.vurl){plan.forEach(function(x){x.en=null;x.dur=3.5})}
  var total=plan.reduce(function(a,x){return a+x.dur},0);
  var W=720,H=1280;
+ var SIZES={'916':[720,1280],'11':[1080,1080],'169':[1280,720]};
  var srcEl=q('#prev video');
- if(ST.vurl&&srcEl&&srcEl.videoWidth){var kk=Math.min(1,720/Math.max(srcEl.videoWidth,srcEl.videoHeight));W=Math.round(srcEl.videoWidth*kk/2)*2;H=Math.round(srcEl.videoHeight*kk/2)*2}
+ if(SIZES[ST.size]){W=SIZES[ST.size][0];H=SIZES[ST.size][1]}
+ else if(ST.vurl&&srcEl&&srcEl.videoWidth){var kk=Math.min(1,720/Math.max(srcEl.videoWidth,srcEl.videoHeight));W=Math.round(srcEl.videoWidth*kk/2)*2;H=Math.round(srcEl.videoHeight*kk/2)*2}
  var cv=document.createElement('canvas');cv.width=W;cv.height=H;
  var ctx=cv.getContext('2d');
  function draw(sc,img){
   ctx.fillStyle='#0a1428';ctx.fillRect(0,0,W,H);
-  if(img){try{ctx.drawImage(img,0,0,W,H)}catch(e){}}
+  if(img){try{
+   var iw=img.videoWidth||img.width,ih=img.videoHeight||img.height;
+   if(iw&&ih){var kf=Math.max(W/iw,H/ih),dw=iw*kf,dh=ih*kf;ctx.drawImage(img,(W-dw)/2,(H-dh)/2,dw,dh)}
+   else ctx.drawImage(img,0,0,W,H);
+  }catch(e){}}
   sc=sc||{};
   var band=Math.round(H*0.36);
   var g=ctx.createLinearGradient(0,H-band,0,H);
@@ -1472,11 +1510,15 @@ function studioRender(){
   ctx.font='600 '+Math.round(fs*0.6)+'px "IBM Plex Sans Arabic",system-ui,sans-serif';
   ctx.fillStyle='#d9a93a';
   ctx.fillText(String(sc.title||''),W/2,H-Math.round(H*0.03));
+  if(ST.logoImg&&ST.logoImg.width){try{
+   var lw=Math.round(W*0.16),lh=Math.round(lw*ST.logoImg.height/Math.max(1,ST.logoImg.width));
+   ctx.globalAlpha=0.92;ctx.drawImage(ST.logoImg,Math.round(W*0.05),Math.round(H*0.035),lw,lh);ctx.globalAlpha=1;
+  }catch(e){}}
  }
  var V=[];
  function mkVideo(){
   var v=document.createElement('video');
-  v.src=ST.vurl;v.muted=true;v.playsInline=true;v.preload='auto';v.style.display='none';
+  v.src=ST.vurl;v.muted=(ST.audio==='mute');v.playsInline=true;v.preload='auto';v.style.display='none';
   document.body.appendChild(v);return v;
  }
  function ready(v){return new Promise(function(res){
@@ -1495,6 +1537,16 @@ function studioRender(){
   if(!vtrack||typeof vtrack.requestFrame!=='function'){stream=cv.captureStream(30);vtrack=null}
  }catch(e){stream=cv.captureStream(30);vtrack=null}
  function push(){if(vtrack&&vtrack.requestFrame){try{vtrack.requestFrame()}catch(e){}}}
+ var actx=null,audioAdded=false;
+ if(needVideo&&ST.audio!=='mute'){
+  try{
+   actx=new (window.AudioContext||window.webkitAudioContext)();
+   var adst=actx.createMediaStreamDestination();
+   V.forEach(function(vv){try{var sn=actx.createMediaElementSource(vv);sn.connect(adst)}catch(e){}});
+   var at=adst.stream.getAudioTracks()[0];
+   if(at){stream.addTrack(at);audioAdded=true}
+  }catch(e){audioAdded=false}
+ }
  (async function(){
   var needVideo=plan.some(function(x){return x.en});
   if(needVideo){
@@ -1504,7 +1556,14 @@ function studioRender(){
    draw(plan[0].sc,V[0]);push();
   }
   var rec;
-  try{rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:4500000})}catch(e){vst.textContent='تعذّر بدء التسجيل: '+e.message;return}
+  try{rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:4500000})}
+  catch(e){
+   if(audioAdded){
+    try{stream.getAudioTracks().forEach(function(t){stream.removeTrack(t)});audioAdded=false;
+     rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:4500000})}
+    catch(e2){vst.textContent='تعذّر بدء التسجيل: '+e2.message;return}
+   } else {vst.textContent='تعذّر بدء التسجيل: '+e.message;return}
+  }
   var chunks=[],t0=Date.now();
   rec.ondataavailable=function(e){if(e.data&&e.data.size)chunks.push(e.data)};
   rec.onstop=function(){
@@ -1513,7 +1572,8 @@ function studioRender(){
    var url=URL.createObjectURL(bl);
    var secs=Math.round((Date.now()-t0)/1000);
    ST.lastVideo={url:url,size:bl.size,ext:ext,secs:secs,plan:Math.round(total*10)/10};
-   vst.innerHTML='خلص في '+ar(secs)+' ثانية · '+ar((bl.size/1048576).toFixed(2))+' ميجا · الصيغة: '+(ext==='mp4'?'MP4':'WebM')+' من غير صوت'+
+   if(actx){try{actx.close()}catch(e){}}
+   vst.innerHTML='خلص في '+ar(secs)+' ثانية · '+ar((bl.size/1048576).toFixed(2))+' ميجا · '+ar(W)+'×'+ar(H)+' · الصيغة: '+(ext==='mp4'?'MP4':'WebM')+(audioAdded?' · بالصوت من الفيديو المحمّل':' · من غير صوت')+
     ' · <a href="'+url+'" download="mersad-video-'+(ST.proj?ST.proj.id:'new')+'.'+ext+'">نزّل الملف</a>'+
     ' · <button class="ghost" data-act="studio-playback">▶ اتفرج على المخرج هنا</button>'+
     (ext==='mp4'?'':' — المتصفح ده ما بيسجّلش MP4، وWebM مش مقبول على فيسبوك.');

@@ -148,6 +148,10 @@ async function ensureStudio(env) {
   for (const col of ['clip_start REAL', 'clip_end REAL']) {
     try { await env.DB.prepare('ALTER TABLE studio_scenes ADD COLUMN ' + col).run(); } catch (e) { /* موجود بالفعل */ }
   }
+  // إعدادات الإخراج واللوجو بتتحفظ مع المشروع نفسه، مش في المتصفح.
+  for (const col of ['size TEXT', 'audio TEXT', 'logo TEXT']) {
+    try { await env.DB.prepare('ALTER TABLE studio_projects ADD COLUMN ' + col).run(); } catch (e) { /* موجود بالفعل */ }
+  }
   STUDIO_READY = true;
 }
 async function createStudioProject(env, me, name) {
@@ -2764,8 +2768,11 @@ export default {
         const nm = String(body.name || p.name || 'مشروع جديد').trim().slice(0, 120);
         const scenes = Array.isArray(body.scenes) ? body.scenes.slice(0, 40) : [];
         const t = now();
-        await env.DB.prepare('UPDATE studio_projects SET name = ?, preview_name = ?, updated_at = ? WHERE id = ?')
-          .bind(nm, body.preview_name ? String(body.preview_name).slice(0, 160) : p.preview_name, t, id).run();
+        const sz = ['auto', '916', '11', '169'].indexOf(String(body.size || '')) >= 0 ? String(body.size) : (p.size || 'auto');
+        const au = ['video', 'mute'].indexOf(String(body.audio || '')) >= 0 ? String(body.audio) : (p.audio || 'video');
+        const lg = body.logo === null ? null : (body.logo ? String(body.logo).slice(0, 220000) : p.logo);
+        await env.DB.prepare('UPDATE studio_projects SET name = ?, preview_name = ?, size = ?, audio = ?, logo = ?, updated_at = ? WHERE id = ?')
+          .bind(nm, body.preview_name ? String(body.preview_name).slice(0, 160) : p.preview_name, sz, au, lg, t, id).run();
         await env.DB.prepare('DELETE FROM studio_scenes WHERE project_id = ?').bind(id).run();
         for (let i = 0; i < scenes.length; i++) {
           const sc = scenes[i] || {};
