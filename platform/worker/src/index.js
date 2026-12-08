@@ -1418,7 +1418,7 @@ async function runAllJobs(env, reason) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
@@ -3942,8 +3942,13 @@ export default {
 
       if (path === '/api/jobs/run' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
-        const out = await runAllJobs(env, 'manual-all:' + me.email);
-        return json({ ok: true, result: out });
+        // الدورة بتاخد حوالي ٨٠ ثانية، والطلب لو قعد مستني بيتقطع قبل ما تسجل نتيجتها.
+        // فبنرجع فوراً ونسيبها تشتغل في الخلفية زي الكرون، والنتيجة بتظهر في «المهام والسجل».
+        ctx.waitUntil(runAllJobs(env, 'manual-all:' + me.email).catch(() => {}));
+        return json({
+          ok: true, started: true,
+          note: 'الدورة بدأت في الخلفية. نتيجتها هتظهر في «المهام والسجل» خلال دقيقة أو دقيقتين.',
+        }, 202);
       }
 
       if (path === '/api/news/run' && method === 'POST') {
