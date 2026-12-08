@@ -123,6 +123,16 @@ const safeFirst = async (env, sql, ...args) => {
 
 // ---------- استوديو المونتاج: المشاريع تُحفظ في D1 ----------
 let STUDIO_READY = false;
+function base64Of(buf) {
+  const bytes = new Uint8Array(buf);
+  let out = '';
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    out += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+  }
+  return btoa(out);
+}
+
 async function ensureStudio(env) {
   if (STUDIO_READY) return;
   await env.DB.prepare(
@@ -149,9 +159,14 @@ async function ensureStudio(env) {
     try { await env.DB.prepare('ALTER TABLE studio_scenes ADD COLUMN ' + col).run(); } catch (e) { /* موجود بالفعل */ }
   }
   // إعدادات الإخراج واللوجو بتتحفظ مع المشروع نفسه، مش في المتصفح.
-  for (const col of ['size TEXT', 'audio TEXT', 'logo TEXT']) {
+  for (const col of ['size TEXT', 'audio TEXT', 'logo TEXT', 'page_id TEXT', 'page_name TEXT']) {
     try { await env.DB.prepare('ALTER TABLE studio_projects ADD COLUMN ' + col).run(); } catch (e) { /* موجود بالفعل */ }
   }
+  // لوجو لكل صفحة: الافتراضي صورتها الحقيقية من فيسبوك، واللي يرفعه المستخدم يغلبها.
+  await env.DB.prepare(
+    `CREATE TABLE IF NOT EXISTS page_logos (
+       page_id TEXT PRIMARY KEY, logo TEXT, updated_at TEXT NOT NULL)`
+  ).run();
   STUDIO_READY = true;
 }
 async function createStudioProject(env, me, name) {
@@ -2747,6 +2762,57 @@ export default {
           'SELECT p.id, p.name, p.status, p.preview_name, p.created_at, p.updated_at, (SELECT count(*) FROM studio_scenes s WHERE s.project_id = p.id) AS scenes FROM studio_projects p ORDER BY p.updated_at DESC');
         return json({ projects, generated_at: now() });
       }
+      if (path === '/api/studio/pages' && method === 'GET') {
+        await ensureStudio(env);
+        const acct = await fbAccounts(env);
+        if (!acct.ok) return json({ ok: false, reason: acct.reason, pages: [] });
+        const over = await safeAll(env, 'SELECT page_id FROM page_logos');
+        const has = {};
+        for (const o of over) has[String(o.page_id)] = true;
+        return json({
+          ok: true,
+          pages: (acct.pages || []).map((p) => ({ id: String(p.id), name: p.name, has_own_logo: !!has[String(p.id)] })),
+        });
+      }
+      // اللوجو الفعلي للصفحة: اللي المستخدم رفعه، وإلا صورتها من فيسبوك محوّلة لبيانات
+      // جوه نفس الأصل عشان الرسم على الكانفس ما يلوّثش الصورة.
+      if (path === '/api/studio/page-logo' && method === 'GET') {
+        await ensureStudio(env);
+        const pid = String(url.searchParams.get('page_id') || '').trim();
+        if (!pid) return json({ ok: false, reason: 'مفيش صفحة محددة' }, 400);
+        const own = await env.DB.prepare('SELECT logo FROM page_logos WHERE page_id = ?').bind(pid).first();
+        if (own && own.logo) return json({ ok: true, page_id: pid, logo: own.logo, source: 'upload' });
+        const acct = await fbAccounts(env);
+        if (!acct.ok) return json({ ok: false, reason: acct.reason, logo: null }, 200);
+        const pg = (acct.pages || []).find((x) => String(x.id) === pid);
+        if (!pg || !pg.picture) return json({ ok: false, reason: 'مفيش صورة للصفحة دي', logo: null }, 200);
+        try {
+          const r = await fetch(pg.picture);
+          if (!r.ok) return json({ ok: false, reason: 'فيسبوك رفض صورة الصفحة', logo: null }, 200);
+          const buf = await r.arrayBuffer();
+          if (buf.byteLength > 160000) return json({ ok: false, reason: 'صورة الصفحة كبيرة', logo: null }, 200);
+          const ct = String(r.headers.get('content-type') || 'image/jpeg').split(';')[0];
+          const b64 = base64Of(buf);
+          return json({ ok: true, page_id: pid, logo: 'data:' + ct + ';base64,' + b64, source: 'facebook' });
+        } catch (e) {
+          return json({ ok: false, reason: 'تعذّر جلب صورة الصفحة', logo: null }, 200);
+        }
+      }
+      if (path === '/api/studio/page-logo' && method === 'POST') {
+        await ensureStudio(env);
+        const pid = String(body.page_id || '').trim();
+        if (!pid) return json({ ok: false, reason: 'مفيش صفحة محددة' }, 400);
+        const lg = body.logo ? String(body.logo).slice(0, 220000) : null;
+        if (!lg) {
+          await env.DB.prepare('DELETE FROM page_logos WHERE page_id = ?').bind(pid).run();
+          await audit(env, me.email, 'studio.page_logo_clear', 'page_logos', pid, null);
+          return json({ ok: true, cleared: true });
+        }
+        await env.DB.prepare('INSERT INTO page_logos (page_id, logo, updated_at) VALUES (?,?,?) ON CONFLICT(page_id) DO UPDATE SET logo = excluded.logo, updated_at = excluded.updated_at')
+          .bind(pid, lg, now()).run();
+        await audit(env, me.email, 'studio.page_logo', 'page_logos', pid, 'bytes ' + lg.length);
+        return json({ ok: true, page_id: pid, saved_at: now() });
+      }
       if (path === '/api/studio/projects' && method === 'POST') {
         await ensureStudio(env);
         const nm = String(body.name || '').trim() || 'مشروع جديد';
@@ -2771,8 +2837,10 @@ export default {
         const sz = ['auto', '916', '11', '169'].indexOf(String(body.size || '')) >= 0 ? String(body.size) : (p.size || 'auto');
         const au = ['video', 'mute'].indexOf(String(body.audio || '')) >= 0 ? String(body.audio) : (p.audio || 'video');
         const lg = body.logo === null ? null : (body.logo ? String(body.logo).slice(0, 220000) : p.logo);
-        await env.DB.prepare('UPDATE studio_projects SET name = ?, preview_name = ?, size = ?, audio = ?, logo = ?, updated_at = ? WHERE id = ?')
-          .bind(nm, body.preview_name ? String(body.preview_name).slice(0, 160) : p.preview_name, sz, au, lg, t, id).run();
+        const pgId = body.page_id === null ? null : (body.page_id ? String(body.page_id).slice(0, 40) : p.page_id);
+        const pgNm = body.page_name === null ? null : (body.page_name ? String(body.page_name).slice(0, 120) : p.page_name);
+        await env.DB.prepare('UPDATE studio_projects SET name = ?, preview_name = ?, size = ?, audio = ?, logo = ?, page_id = ?, page_name = ?, updated_at = ? WHERE id = ?')
+          .bind(nm, body.preview_name ? String(body.preview_name).slice(0, 160) : p.preview_name, sz, au, lg, pgId, pgNm, t, id).run();
         await env.DB.prepare('DELETE FROM studio_scenes WHERE project_id = ?').bind(id).run();
         for (let i = 0; i < scenes.length; i++) {
           const sc = scenes[i] || {};

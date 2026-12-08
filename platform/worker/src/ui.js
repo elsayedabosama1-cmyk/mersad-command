@@ -1311,7 +1311,8 @@ function studioOpen(id){
  api('/api/studio/projects/'+id).then(function(d){
   ST.proj=d.project;
   ST.scenes=(d.scenes||[]).map(function(x){return {title:x.title,text:x.text,clip_start:(x.clip_start==null?null:Number(x.clip_start)),clip_end:(x.clip_end==null?null:Number(x.clip_end))}});
-  ST.sel=0;ST.dirty=false;ST.size=d.project.size||'auto';ST.audio=d.project.audio||'mute';ST.logo=d.project.logo||null;loadLogo();
+  ST.sel=0;ST.dirty=false;ST.size=d.project.size||'auto';ST.audio=d.project.audio||'mute';
+  ST.pageId=d.project.page_id||'';ST.pageName=d.project.page_name||'';ST.logo=null;ST.logoSource=null;ST.logoNote='';loadLogo();
   var s='<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px">'+
    '<h3 style="margin:0;color:var(--gold)">'+esc(ST.proj.name)+'</h3><span class="chip">مشروع #'+ar(ST.proj.id)+'</span></div>'+
    '<label>اسم المشروع</label><input id="pn" value="'+esc(ST.proj.name)+'" oninput="ST.dirty=true">'+
@@ -1340,11 +1341,14 @@ function studioOpen(id){
    '<div style="flex:1;min-width:140px"><label>الصوت</label><select id="vau" onchange="studioOpt(\'audio\',this.value)">'+
    '<option value="mute">من غير صوت (بيطلع MP4 كامل)</option>'+
    '<option value="video">صوت الفيديو المحمّل (تحت التجربة — الملف بيطلع ناقص)</option></select></div></div>'+
-   '<label>لوجو / علامة مائية (صورة، بتظهر فوق شمال الفيديو)</label>'+
+   '<label>الصفحة (اللوجو بيتبعها)</label><select id="vpg" onchange="studioPage(this.value)"></select>'+
+   '<div class="sub" id="lgs" style="margin-top:6px">اللوجو: بيتحدد من الصفحة المختارة.</div>'+
+   '<label>ارفع لوجو أنضف للصفحة دي (يغلب صورة الصفحة)</label>'+
    '<input type="file" id="lg" accept="image/*" onchange="studioLogo(this)">'+
+   '<div class="btns"><button class="ghost" data-act="studio-logo-reset">رجوع لصورة الصفحة</button></div>'+
    '<div class="btns"><button class="act" data-act="studio-video">إخراج الفيديو</button></div>'+
    '<div class="status" id="vst"></div></div>';
-  q('#sted').innerHTML=s;renderScenes();syncStudioOpts();
+  q('#sted').innerHTML=s;renderScenes();syncStudioOpts();studioPages();
  }).catch(function(e){toast('تعذّر فتح المشروع: '+e.message,1)});
 }
 function syncStudioOpts(){
@@ -1356,13 +1360,65 @@ function studioOpt(k,v){
  ST.dirty=true;
  toast(k==='size'?'مقاس الإخراج اتغيّر — احفظ المشروع عشان يفضل.':'الصوت اتغيّر — احفظ المشروع عشان يفضل.');
 }
+function studioPages(){
+ api('/api/studio/pages').then(function(d){
+  var sel=q('#vpg');if(!sel)return;
+  var ps=(d&&d.pages)||[];
+  ST.pages=ps;
+  if(!d||d.ok===false){
+   sel.innerHTML='<option value="">غير متاح</option>';
+   var l=q('#lgs');if(l)l.textContent='الصفحات غير متاحة دلوقتي: '+((d&&d.reason)||'مفيش سبب');
+   return;
+  }
+  sel.innerHTML='<option value="">من غير صفحة</option>'+ps.map(function(p){
+   return '<option value="'+esc(p.id)+'">'+esc(p.name)+'</option>';
+  }).join('');
+  sel.value=ST.pageId||'';
+  if(ST.pageId)studioPageLogo(ST.pageId);
+ }).catch(function(e){var l=q('#lgs');if(l)l.textContent='تعذّر تحميل الصفحات: '+e.message});
+}
+function studioPage(id){
+ ST.pageId=String(id||'');ST.dirty=true;
+ var p=(ST.pages||[]).filter(function(x){return String(x.id)===ST.pageId})[0];
+ ST.pageName=p?p.name:'';
+ if(!ST.pageId){ST.logo=null;ST.logoSource=null;loadLogo();studioLogoLine();return}
+ studioPageLogo(ST.pageId);
+}
+function studioPageLogo(pid){
+ api('/api/studio/page-logo?page_id='+encodeURIComponent(pid)).then(function(d){
+  if(d&&d.ok&&d.logo){ST.logo=d.logo;ST.logoSource=d.source;ST.logoNote=''}
+  else{ST.logo=null;ST.logoSource=null;ST.logoNote=(d&&d.reason)||'مفيش لوجو للصفحة دي'}
+  loadLogo();studioLogoLine();
+ }).catch(function(e){ST.logoNote='تعذّر جلب اللوجو: '+e.message;studioLogoLine()});
+}
+function studioLogoLine(){
+ var l=q('#lgs');if(!l)return;
+ var nm=ST.pageName?('«'+ST.pageName+'»'):'من غير صفحة';
+ if(!ST.pageId){l.textContent='اختار الصفحة الأول، واللوجو هيتبعها.';return}
+ if(ST.logoSource==='upload')l.textContent='اللوجو: نسخة مرفوعة لـ'+nm+' (بتغلب صورة الصفحة).';
+ else if(ST.logoSource==='facebook')l.textContent='اللوجو: صورة'+nm+' من فيسبوك.';
+ else l.textContent='اللوجو: '+nm+' — '+ST.logoNote;
+}
 function studioLogo(inp){
  var f=inp&&inp.files&&inp.files[0];if(!f)return;
- if(f.size>180000){toast('اللوجو كبير: خليه أقل من ١٨٠ كيلو.',1);return}
+ if(!ST.pageId){toast('اختار الصفحة الأول عشان اللوجو يتسجل عليها.',1);return}
+ if(f.size>160000){toast('اللوجو كبير: خليه أقل من ١٦٠ كيلو.',1);return}
  var r=new FileReader();
- r.onload=function(){ST.logo=String(r.result||'');loadLogo();ST.dirty=true;toast('اللوجو اتظبط. احفظ المشروع عشان يفضل.')};
+ r.onload=function(){
+  var d=String(r.result||'');
+  api('/api/studio/page-logo',{method:'POST',body:{page_id:ST.pageId,logo:d}}).then(function(){
+   ST.logo=d;ST.logoSource='upload';loadLogo();studioLogoLine();ST.dirty=true;
+   toast('اللوجو اتسجل على الصفحة دي وهيفضل بعد إعادة التحميل.');
+  }).catch(function(e){toast('تعذّر حفظ اللوجو: '+e.message,1)});
+ };
  r.onerror=function(){toast('تعذّر قراءة الصورة.',1)};
  r.readAsDataURL(f);
+}
+function studioLogoReset(){
+ if(!ST.pageId){toast('مفيش صفحة محددة.',1);return}
+ api('/api/studio/page-logo',{method:'POST',body:{page_id:ST.pageId,logo:null}}).then(function(){
+  toast('رجعنا لصورة الصفحة من فيسبوك.');studioPageLogo(ST.pageId);
+ }).catch(function(e){toast('تعذّر الرجوع: '+e.message,1)});
 }
 function loadLogo(){
  ST.logoImg=null;
@@ -1423,7 +1479,7 @@ function studioPlay(){var v=q('#prev video');if(!v){toast('حمّل ملف في�
 function studioSave(){
  var id=ST.proj&&ST.proj.id;if(!id)return;
  var st=q('#sts');st.textContent='جاري الحفظ في D1...';
- api('/api/studio/projects/'+id,{method:'POST',body:{name:(q('#pn')||{}).value||ST.proj.name,scenes:ST.scenes,preview_name:(q('#vf')&&q('#vf').files&&q('#vf').files[0])?q('#vf').files[0].name:null,size:ST.size||'auto',audio:ST.audio||'video',logo:ST.logo||null}})
+ api('/api/studio/projects/'+id,{method:'POST',body:{name:(q('#pn')||{}).value||ST.proj.name,scenes:ST.scenes,preview_name:(q('#vf')&&q('#vf').files&&q('#vf').files[0])?q('#vf').files[0].name:null,size:ST.size||'auto',audio:ST.audio||'mute',page_id:ST.pageId||null,page_name:ST.pageName||null}})
  .then(function(r){ST.dirty=false;toast('اتحفظ في D1 · '+ar(r.scenes)+' مشهد');st.textContent='آخر حفظ: '+fmt(r.saved_at);studioView(id)})
  .catch(function(e){st.textContent='تعذّر الحفظ: '+e.message});
 }
@@ -2223,6 +2279,7 @@ document.addEventListener('click',function(ev){
  if(act==='studio-down'){studioMove(Number(id),1);return}
  if(act==='studio-play'){studioPlay();return}
  if(act==='studio-video'){studioRender();return}
+ if(act==='studio-logo-reset'){studioLogoReset();return}
  if(act==='studio-delproj'){if(!ST.proj)return;if(!confirm('حذف المشروع من D1؟'))return;
   api('/api/studio/projects/'+ST.proj.id,{method:'DELETE'}).then(function(){toast('اتحذف المشروع');studioView(null)})
   .catch(function(e){toast('تعذّر الحذف: '+e.message,1)});return}
