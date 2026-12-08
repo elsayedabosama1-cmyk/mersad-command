@@ -565,13 +565,16 @@ function editorItem(id){
    '<div class="err" id="e1"></div></div>';
   var fbp=(fb.pages||[]).filter(function(x){return x.page_id});
   s+='<div class="card"><h3>النشر على صفحة</h3><div class="sub">النشر بيمشي على Graph API بعد موافقته على نفس الإصدار. الصفحات اللي مش مربوطة هترفض بسبابها.</div>'+
-   '<label>الوجهة</label><select id="pbd">'+fbp.map(function(x){
-     return '<option value="'+x.destination_id+'">'+esc(x.name)+' — '+(x.connected?'مربوط':'غير مربوط')+'</option>'}).join('')+'</select>'+
+   '<label>الوجهة</label><select id="pbd" onchange="publishWarn(this.value)">'+fbp.map(function(x){
+     return '<option value="'+x.destination_id+'">'+esc(x.name)+' — '+(x.connected?'جاهزة للنشر':'مش هتنشر: '+esc(x.reason||'السبب غير معروف'))+'</option>'}).join('')+'</select>'+
+   '<div class="sub" id="pbw" style="color:#ff8a8a;margin-top:4px"></div>'+
    '<div class="btns"><button class="act" data-act="publish" data-id="'+id+'">انشر</button></div>'+
    '<div class="status" id="pbs"></div></div>';
   s+='<div class="card"><div class="sec" style="margin-top:0">الإصدارات</div>'+
    (d.versions.length?d.versions.map(function(v){return '<div class="sub" style="border-top:1px solid #1b2b4c;padding:6px 0">إصدار '+ar(v.version)+' · '+fmt(v.created_at)+'</div>'}).join(''):'<div class="sub">لا إصدارات محفوظة.</div>')+'</div>';
+  ST.pubPages=fbp;
   q('#app').innerHTML=s;
+  publishWarn((fbp[0]||{}).destination_id);
   if(!fbp.length){var st=q('#pbs');if(st)st.textContent='مفيش صفحات فيسبوك معرّفة في D1 للنشر عليها.'}
  }).catch(function(e){fail('العنصر',e)});
 }
@@ -1551,6 +1554,17 @@ function loadLogo(){
  im.onload=function(){ST.logoImg=im};
  im.src=ST.logo;
 }
+function pubPage(id){
+ var list=(ST.pubPages||[]);
+ for(var i=0;i<list.length;i++){if(String(list[i].destination_id)===String(id))return list[i]}
+ return null;
+}
+function publishWarn(id){
+ var el=q('#pbw');if(!el)return;
+ var p=pubPage(id);
+ el.textContent=(p&&!p.connected)?('الوجهة دي مش هتنشر دلوقتي: '+(p.reason||'السبب غير معروف')+' — تقدر تكتب، لكن النشر هيتوقف على الصفحة دي.'):'';
+ var btn=q('[data-act="publish"]');if(btn)btn.disabled=!!(p&&!p.connected);
+}
 function searchGo(v){
  var t=String(v||'').trim();
  if(!t)return;
@@ -2524,6 +2538,8 @@ document.addEventListener('click',function(ev){
    .catch(function(e){b.disabled=false;toast('تعذّر الرفض: '+e.message,1)});return}
  if(act==='publish'){var sel=q('#pbd');var st2=q('#pbs');
   if(!sel||!sel.value){toast('اختار وجهة أول',1);return}
+  var pg=pubPage(sel.value);
+  if(pg&&!pg.connected){if(st2)st2.textContent='مش هينشر: '+(pg.reason||'الوجهة مش جاهزة');toast('الوجهة مش جاهزة للنشر',1);return}
   b.disabled=true;if(st2)st2.textContent='جاري النشر...';
   api('/api/items/'+id+'/publish',{method:'POST',body:{destinationId:Number(sel.value)}})
    .then(function(r){var m=r.external?('اتنشر على فيسبوك: '+r.url):(r.note||'اتسجّل النشر جوه المنصة');
