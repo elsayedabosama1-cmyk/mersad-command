@@ -2217,11 +2217,23 @@ export default {
           await audit(env, me.email, 'diag.fb_unschedule', 'platform', dest.id, pid + ' ' + (dr.ok ? 'ok' : 'fail'));
           return json({ ok: dr.ok && !(dj && dj.error), result: dj, status: dr.status });
         }
-        const lr = await fetch(FB_API + '/' + target.pid + '/promotable_posts?is_published=false&fields=id,message,scheduled_publish_time,is_published&limit=50&access_token=' + encodeURIComponent(tok));
-        const lj = await lr.json().catch(() => ({}));
-        if (!lr.ok || lj.error) return json({ error: String((lj.error && lj.error.message) || ('HTTP ' + lr.status)) }, 502);
-        const posts = (lj.data || []).map((x) => ({ id: x.id, at: x.scheduled_publish_time ? new Date(x.scheduled_publish_time * 1000).toISOString() : null, message: String(x.message || '').slice(0, 80) }));
-        return json({ ok: true, count: posts.length, posts });
+        // فيسبوك غيّر أسماء الحواف عبر الإصدارات، فبنجرب أكتر من حافة ونرجّع اللي بتشتغل
+        const edges = [
+          'posts?is_published=false&fields=id,message,scheduled_publish_time,is_published',
+          'scheduled_posts?fields=id,message,scheduled_publish_time',
+          'feed?fields=id,message,is_published,scheduled_publish_time',
+        ];
+        const tried = [];
+        for (const e of edges) {
+          const lr = await fetch(FB_API + '/' + target.pid + '/' + e + '&limit=50&access_token=' + encodeURIComponent(tok));
+          const lj = await lr.json().catch(() => ({}));
+          if (!lr.ok || lj.error) { tried.push(e.split('?')[0] + ': ' + String((lj.error && lj.error.message) || ('HTTP ' + lr.status))); continue; }
+          const posts = (lj.data || [])
+            .filter((x) => x.is_published === false || x.scheduled_publish_time)
+            .map((x) => ({ id: x.id, at: x.scheduled_publish_time ? new Date(x.scheduled_publish_time * 1000).toISOString() : null, message: String(x.message || '').slice(0, 80) }));
+          return json({ ok: true, edge: e.split('?')[0], count: posts.length, posts, tried });
+        }
+        return json({ ok: false, tried }, 502);
       }
 
       if (path === '/api/publish/schedule-fb' && method === 'POST') {
