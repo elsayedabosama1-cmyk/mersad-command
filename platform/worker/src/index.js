@@ -1265,12 +1265,90 @@ async function runNews(env, maxSources) {
 }
 
 // ---------- تجميع المواد المتشابهة في خيوط ----------
+// ===== تقييم التجميع: بيقيس الخيوط المخلوطة والمكررة على نفس النافذة، بالمنطق القديم والجديد =====
+// الخيط «مخلوط» لو فيه مادة مالهاش ولا كلمة مميزة مشتركة مع أي مادة تانية في نفس الخيط.
+// «مكرر» لو فيه مادتين بنفس العنوان بعد التطبيع.
+const CLUSTER_BOILER = new Set(['طلب', 'اطلاع', 'إحاطة', 'بشأن', 'استمرار', 'أزمة', 'مطالب', 'تنفيذ', 'قرارات', 'جديد', 'اليوم', 'الثلاثاء', 'الاثنين', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد', 'ديسمبر', 'نوفمبر', 'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'مصر', 'المصرية', 'عاجل', 'فيديو', 'صور', 'تفاصيل', 'بيان', 'وزير', 'وزارة']);
+function clusterTokens(title) {
+  return tokensOf(title).filter((w) => !CLUSTER_BOILER.has(w));
+}
+function normTitleKey(title) {
+  return normAr(String(title || '')).replace(/[^\u0621-\u064A0-9]+/g, ' ').trim().slice(0, 120);
+}
+function clusterEval(items, mode) {
+  const clusters = [];
+  for (const it of items) {
+    // القديم كان بيستخدم tokensOf زي ما هي؛ الجديد بيشيل كلمات الحشو
+    const tk = mode === 'old' ? tokensOf(it.title) : clusterTokens(it.title);
+    if (tk.length < 2) { continue; }
+    const at = parseTs(it.published_at || it.fetched_at) || 0;
+    let best = null;
+    let bestScore = 0;
+    for (const c of clusters) {
+      const other = c.tokens;
+      const shared = other.filter((x) => tk.indexOf(x) >= 0).length;
+      if (!shared) continue;
+      const sc = jaccard(tk, other);
+      const ratio = shared / Math.min(tk.length, other.length || 1);
+      let score = 0;
+      if (mode === 'old') {
+        score = sc >= 0.4 || (shared >= 3 && ratio >= 0.4) || (shared >= 2 && ratio >= 0.6) ? Math.max(sc, ratio) : 0;
+      } else {
+        // الجديد: عتبة أعلى + شرط قرب زمني (٣ أيام) عشان مادة قديمة ما تدخلش خيط الأسبوع
+        const near = Math.abs(at - c.lastAt) <= 3 * 86400000;
+        score = near && (sc >= 0.35 || (shared >= 3 && ratio >= 0.5)) ? Math.max(sc, ratio) : 0;
+      }
+      if (score > bestScore) { bestScore = score; best = c; }
+    }
+    if (best) {
+      best.items.push(it);
+      if (at > best.lastAt) best.lastAt = at;
+      if (mode !== 'old') best.tokens = best.tokens.concat(tk.filter((x) => best.tokens.indexOf(x) < 0)).slice(0, 24);
+    } else {
+      clusters.push({ tokens: tk.slice(0, 14), items: [it], lastAt: at });
+    }
+  }
+  let mixed = 0;
+  let dup = 0;
+  const samples = [];
+  for (const c of clusters) {
+    if (c.items.length < 2) continue;
+    const toks = c.items.map((x) => clusterTokens(x.title));
+    let outlier = null;
+    for (let i = 0; i < toks.length; i++) {
+      let mx = 0;
+      for (let j = 0; j < toks.length; j++) {
+        if (i === j) continue;
+        const shared = toks[i].filter((x) => toks[j].indexOf(x) >= 0).length;
+        if (shared > mx) mx = shared;
+      }
+      if (mx === 0) { outlier = c.items[i].title; break; }
+    }
+    if (outlier) { mixed++; if (samples.length < 5) samples.push({ why: 'مادة مالهاش كلمة مشتركة', title: c.items[0].title, outlier: outlier }); }
+    const keys = c.items.map((x) => normTitleKey(x.title));
+    if (new Set(keys).size < keys.length) dup++;
+  }
+  const multi = clusters.filter((c) => c.items.length >= 2).length;
+  return {
+    clusters: clusters.length, multi: multi,
+    mixed: mixed, mixed_rate: multi ? Math.round((mixed / multi) * 1000) / 10 : null,
+    dup_clusters: dup, dup_rate: multi ? Math.round((dup / multi) * 1000) / 10 : null,
+    samples: samples,
+  };
+}
+
 async function runClusters(env) {
   await ensureTrack(env);
   const items = await safeAll(env,
     "SELECT id, source_name, title, link, published_at, fetched_at, thread_id FROM news_items WHERE fetched_at >= datetime('now','-2 days') ORDER BY id DESC LIMIT 300");
   const threads = await safeAll(env,
-    "SELECT id, tokens, title FROM threads WHERE last_seen >= datetime('now','-7 days') ORDER BY id DESC LIMIT 250");
+    "SELECT id, tokens, title, last_seen FROM threads WHERE last_seen >= datetime('now','-7 days') ORDER BY id DESC LIMIT 250");
+  // عناوين موجودة في الخيوط، عشان الصف المكرر لنفس الحدث ما يتسجلش مرتين
+  const seenTitles = {};
+  try {
+    const rows = await safeAll(env, "SELECT thread_id, title FROM thread_items WHERE added_at >= datetime('now','-10 days') LIMIT 3000");
+    for (const r of rows) { (seenTitles[r.thread_id] = seenTitles[r.thread_id] || {})[normTitleKey(r.title)] = 1; }
+  } catch (_) { /* القياس مش هيوقف الدورة */ }
   const tok = {};
   for (const t of threads) {
     try { tok[t.id] = JSON.parse(t.tokens || '[]'); } catch (_) { tok[t.id] = []; }
@@ -1284,7 +1362,7 @@ async function runClusters(env) {
     if (it.thread_id) continue;
     // لو الميزانية خلصت: المادة تتسيب من غير خيط وتتجمّع في الدورة الجاية، أحسن من إن الدورة كلها تتقطع
     if (Date.now() > deadline) { skippedTime++; continue; }
-    const tk = tokensOf(it.title);
+    const tk = clusterTokens(it.title);
     if (tk.length < 2) continue;
     let best = null;
     let bestScore = 0;
@@ -1293,7 +1371,10 @@ async function runClusters(env) {
       const sc = jaccard(tk, other);
       const shared = other.filter((x) => tk.indexOf(x) >= 0).length;
       const ratio = shared / Math.min(tk.length, other.length || 1);
-      const score = sc >= 0.4 || (shared >= 3 && ratio >= 0.4) || (shared >= 2 && ratio >= 0.6) ? Math.max(sc, ratio) : 0;
+      // عتبة أعلى من الأول + شرط إن المادة قريبة زمنيًا من آخر مادة في الخيط (٣ أيام)
+      const at = parseTs(it.published_at || it.fetched_at) || 0;
+      const near = Math.abs(at - (parseTs(t.last_seen) || at)) <= 3 * 86400000;
+      const score = near && (sc >= 0.35 || (shared >= 3 && ratio >= 0.5)) ? Math.max(sc, ratio) : 0;
       if (score > bestScore) { bestScore = score; best = t; }
     }
     let tid = null;
@@ -1308,6 +1389,10 @@ async function runClusters(env) {
     }
     it.thread_id = tid;
     if (tid > 0) {
+      const tkey = normTitleKey(it.title);
+      const have = seenTitles[tid] || (seenTitles[tid] = {});
+      if (have[tkey]) { stmts.push(env.DB.prepare('UPDATE news_items SET thread_id = ? WHERE id = ?').bind(tid, it.id)); continue; }
+      have[tkey] = 1;
       stmts.push(env.DB.prepare('INSERT OR IGNORE INTO thread_items (thread_id, ref, source_name, source_url, title, published_at, added_at) VALUES (?,?,?,?,?,?,?)')
         .bind(tid, 'news:' + it.id, it.source_name, it.link, it.title, it.published_at, now()));
       stmts.push(env.DB.prepare('UPDATE news_items SET thread_id = ? WHERE id = ?').bind(tid, it.id));
@@ -1401,19 +1486,40 @@ async function runForecasts(env, limit) {
     const lines = items.map((x, i) => (i + 1) + ') «' + String(x.title).slice(0, 160) + '» — ' + (x.source_name || 'مصدر') + ' — ' + String(x.published_at || '').slice(0, 10)).join('\n');
     const prompt = 'المواد دي كلها من مصادر مختلفة وبتتكلم عن نفس الموضوع:\n' + lines +
       '\n\nاكتب توقع واحد قابل للفحص عن اللي ممكن يحصل في الموضوع ده، بحيث يتحسم من الأخبار نفسها بعد مدة.\n' +
+      'قواعد إلزامية: (١) السيناريو يقول حاجة لسه ما حصلتش وامتى هتحصل، مش إعادة صياغة لعنوان موجود. ' +
+      '(٢) العلامات لازم تكون حاجات تتشاف في الأخبار بتاريخ. (٣) شرط الإبطال حادثة قابلة للرصد، مش كلام عام. ' +
+      '(٤) ممنوع أي رقم مش مكتوب في المواد اللي فوق.\n' +
       'رد بـ JSON بالشكل ده بالظبط:\n' +
       '{"scenario_ar":"جملة أو جملتين بالعامية المصرية","horizon_days":7,"indicators_ar":"العلامات اللي تتراقب","refute_ar":"اللي لو حصل يبقى التوقع غلط"}\n' +
       'شروط: horizon_days رقم صحيح من 3 لـ 14. ممنوع أي نسبة ثقة. ممنوع أي رقم مش موجود في المواد. متكتبش أي كلام بره الـJSON.';
-    const ai = await aiJson(env, prompt, 600);
-    if (!ai.ok) return { ok: false, reason: ai.reason, created: made.length, raw: ai.raw || null };
-    const j = ai.json || {};
-    const scenario = String(j.scenario_ar || '').trim();
-    const indicators = String(j.indicators_ar || '').trim();
-    const refute = String(j.refute_ar || '').trim();
-    let horizon = Number(j.horizon_days);
-    if (!isFinite(horizon)) horizon = 7;
-    horizon = Math.max(3, Math.min(14, Math.round(horizon)));
-    if (!scenario || !indicators || !refute) return { ok: false, reason: 'الموديل رجّع توقع ناقص (سيناريو أو علامات أو شرط إبطال فاضي)', created: made.length };
+    // محاولتين كحد أقصى: لو التوقع رجّع إعادة صياغة للخبر أو رقم مش في المواد، بنطلب تاني بسبب الرفض
+    let scenario = '';
+    let indicators = '';
+    let refute = '';
+    let horizon = 7;
+    let rejected = null;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      const ai = await aiJson(env, attempt === 1 ? prompt : prompt + '\n\nالمحاولة اللي فاتت اترفضت بسبب: ' + rejected + '. اكتب توقع مختلف فعلاً.', 600);
+      if (!ai.ok) return { ok: false, reason: ai.reason, created: made.length, raw: ai.raw || null };
+      const j = ai.json || {};
+      scenario = String(j.scenario_ar || '').trim();
+      indicators = String(j.indicators_ar || '').trim();
+      refute = String(j.refute_ar || '').trim();
+      horizon = Number(j.horizon_days);
+      if (!isFinite(horizon)) horizon = 7;
+      horizon = Math.max(3, Math.min(14, Math.round(horizon)));
+      if (!scenario || !indicators || !refute) { rejected = 'سيناريو أو علامات أو شرط إبطال فاضي'; continue; }
+      // إعادة صياغة للعنوان مش توقع
+      if (jaccard(clusterTokens(scenario), clusterTokens(t.title)) >= 0.6) { rejected = 'السيناريو ده إعادة صياغة لعنوان الخبر، مش توقع'; continue; }
+      // أي رقم في السيناريو لازم يكون موجود في مواد الخيط
+      const srcText = items.map((x) => String(x.title || '')).join(' ') + ' ' + lines;
+      const nums = scenario.match(/[0-9\u0660-\u0669]+/g) || [];
+      const badNum = nums.find((n) => srcText.indexOf(n) < 0);
+      if (badNum) { rejected = 'رقم مش موجود في المواد: ' + badNum; continue; }
+      rejected = null;
+      break;
+    }
+    if (rejected) return { ok: false, reason: 'اترفض بعد محاولتين: ' + rejected, created: made.length };
     const horizonAt = new Date(Date.now() + horizon * 86400000).toISOString();
     const evidence = items.map((x) => ({ title: String(x.title).slice(0, 160), source: x.source_name || null, url: x.source_url || null, at: x.published_at || null }));
     const ins = await env.DB.prepare('INSERT INTO forecasts (thread_id, scenario_ar, horizon_days, horizon_at, evidence, indicators_ar, refute_ar, model, created_at, status) VALUES (?,?,?,?,?,?,?,?,?,?)')
@@ -4213,6 +4319,16 @@ export default {
       }
 
       // تشخيص الخلاصات من العامل نفسه: الحالة والجسم الحقيقي اللي رجع، مش تخمين من برّه.
+      if (path === '/api/diag/clusters' && method === 'GET') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureTrack(env);
+        const items = await safeAll(env,
+          "SELECT id, source_name, title, published_at, fetched_at FROM news_items WHERE fetched_at >= datetime('now','-2 days') ORDER BY id DESC LIMIT 300");
+        const oldEval = clusterEval(items, 'old');
+        const newEval = clusterEval(items, 'new');
+        return json({ ok: true, window_items: items.length, at: now(), old: oldEval, new: newEval });
+      }
+
       if (path === '/api/diag/feed' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
         const u = String(body.url || '');
