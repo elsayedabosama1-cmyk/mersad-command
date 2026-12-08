@@ -580,6 +580,8 @@ const AI_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const NEWS_PER_RUN = 10;
 // ميزانية مرحلة الأخبار: لو خلصت، الدورة تكمل بمراحلها التانية والمصادر الباقية تتأجل
 const NEWS_BUDGET_MS = 60000;
+// ميزانية التجميع: المقارنة بين كل مادة وكل خيط هي اللي بتاكل الوقت، فبنقف ونسيب الباقي للدورة الجاية
+const CLUSTER_BUDGET_MS = 20000;
 const POSTS_PER_RUN = 15;
 
 let TRACK_READY = false;
@@ -1100,7 +1102,7 @@ async function runClusters(env) {
   const items = await safeAll(env,
     "SELECT id, source_name, title, link, published_at, fetched_at, thread_id FROM news_items WHERE fetched_at >= datetime('now','-2 days') ORDER BY id DESC LIMIT 300");
   const threads = await safeAll(env,
-    "SELECT id, tokens, title FROM threads WHERE last_seen >= datetime('now','-7 days') ORDER BY id DESC LIMIT 300");
+    "SELECT id, tokens, title FROM threads WHERE last_seen >= datetime('now','-7 days') ORDER BY id DESC LIMIT 250");
   const tok = {};
   for (const t of threads) {
     try { tok[t.id] = JSON.parse(t.tokens || '[]'); } catch (_) { tok[t.id] = []; }
@@ -1108,8 +1110,12 @@ async function runClusters(env) {
   const stmts = [];
   let created = 0;
   let linked = 0;
+  let skippedTime = 0;
+  const deadline = Date.now() + CLUSTER_BUDGET_MS;
   for (const it of items) {
     if (it.thread_id) continue;
+    // لو الميزانية خلصت: المادة تتسيب من غير خيط وتتجمّع في الدورة الجاية، أحسن من إن الدورة كلها تتقطع
+    if (Date.now() > deadline) { skippedTime++; continue; }
     const tk = tokensOf(it.title);
     if (tk.length < 2) continue;
     let best = null;
@@ -1179,7 +1185,7 @@ async function runClusters(env) {
       .bind(n, src, a.last || null, a.first || null, imp.score, imp.reason, a.thread_id));
   }
   for (let i = 0; i < upd.length; i += 30) await env.DB.batch(upd.slice(i, i + 30));
-  return { items: items.length, threads: threads.length, created, linked };
+  return { items: items.length, threads: threads.length, created, linked, skipped_time: skippedTime };
 }
 
 // ---------- Workers AI ----------
@@ -1375,7 +1381,8 @@ async function runAllJobs(env, reason) {
         ' ms_track=' + ms.track + ' ms_news=' + ms.news + ' ms_clusters=' + ms.clusters +
         ' ms_forecasts=' + ms.forecasts + ' ms_scoring=' + ms.scoring + ' ms_total=' + (ms.track + ms.news + ms.clusters + ms.forecasts + ms.scoring) +
         ' news_ok=' + ((news && news.ok) || 0) + ' news_failed=' + ((news && news.failed) || 0) +
-        ' news_cut=' + ((news && news.cut) || 0) + ' cut_names=' + (((news && news.cut_names) || []).join(',') || '-');
+        ' news_cut=' + ((news && news.cut) || 0) + ' cut_names=' + (((news && news.cut_names) || []).join(',') || '-') +
+        ' clusters_skipped=' + ((clusters && clusters.skipped_time) || 0) + ' clusters_created=' + ((clusters && clusters.created) || 0);
       const det = lastRun.detail ? String(lastRun.detail) + ' | ' + note : note;
       await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-900), lastRun.id).run();
     }
