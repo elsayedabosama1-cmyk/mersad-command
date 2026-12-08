@@ -1270,7 +1270,8 @@ async function runNews(env, maxSources) {
 // «مكرر» لو فيه مادتين بنفس العنوان بعد التطبيع.
 const CLUSTER_BOILER = new Set(['طلب', 'اطلاع', 'إحاطة', 'بشأن', 'استمرار', 'أزمة', 'مطالب', 'تنفيذ', 'قرارات', 'جديد', 'اليوم', 'الثلاثاء', 'الاثنين', 'الأربعاء', 'الخميس', 'الجمعة', 'السبت', 'الأحد', 'ديسمبر', 'نوفمبر', 'يناير', 'فبراير', 'مارس', 'أبريل', 'مايو', 'يونيو', 'يوليو', 'أغسطس', 'سبتمبر', 'أكتوبر', 'مصر', 'المصرية', 'عاجل', 'فيديو', 'صور', 'تفاصيل', 'بيان', 'وزير', 'وزارة', 'المحلة', 'الكبرى', 'الغربية', 'القاهرة', 'الإسكندرية', 'الجيزة', 'الدلتا', 'الصعيد', 'مدينة', 'محافظة', 'مركز', 'أهالي']);
 function clusterTokens(title) {
-  return tokensOf(title).filter((w) => !CLUSTER_BOILER.has(w));
+  // الأرقام (زي 2026) مش موضوع، وكانت بتلزق عناوين مالهاش علاقة ببعض
+  return tokensOf(title).filter((w) => !CLUSTER_BOILER.has(w) && !/^[0-9\u0660-\u0669]+$/.test(w));
 }
 function normTitleKey(title) {
   return normAr(String(title || '')).replace(/[^\u0621-\u064A0-9]+/g, ' ').trim().slice(0, 120);
@@ -1388,6 +1389,12 @@ async function repairThreads(env, dry) {
       mixedOut.push(pool.splice(found, 1)[0]);
     }
     const tsOf = (r) => parseTs(r.published_at || r.added_at) || 0;
+    // خيط من مادتين وبينهم صفر كلمات مشتركة: مش موضوع واحد
+    if (pool.length === 2 && jaccard(clusterTokens(pool[0].title), clusterTokens(pool[1].title)) === 0) {
+      const older = tsOf(pool[0]) <= tsOf(pool[1]) ? pool[0] : pool[1];
+      mixedOut.push(older);
+      pool.splice(pool.indexOf(older), 1);
+    }
     const maxTs = pool.length ? Math.max.apply(null, pool.map(tsOf)) : 0;
     // (ب) مادة قديمة في خيط هذا الأسبوع. الخيط اللي كله قديم ما بيتفكش تاني (مافيش تكرار لا نهائي)
     const recent = maxTs >= Date.now() - 7 * 86400000;
@@ -1577,17 +1584,38 @@ async function aiJson(env, prompt, maxTokens) {
 // ---------- توليد التوقعات من الخيوط ----------
 // علامات إن الجملة بتقول حدث هيحصل، مش وصف عام
 const EVENT_VERB = /(هيعلن|هيتم|هيتحسم|هيرفض|هيوافق|هيتقدم|هيصدر|هيبدأ|هيوقف|هينتهي|هيتعاقد|هيتقرر|هيقرر|هيزور|هيتوجه|هيفتتح|هيستقيل|هيتعين|هيحسم|هيرد|هيدخل|هيخرج|هيمدد|هيلغي|هيطرح|هيتحول|هيتغير|هينخفض|هيرتفع|هيغلق|هيفتح|هيوصل|هيتوقف|هيستأنف|هيعقد|هيشمل|هيستهدف)/;
-async function runForecasts(env, limit) {
+
+function arDigitsToAscii(t) {
+  return String(t || '').replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660));
+}
+
+// بيرجّع سبب الرفض، أو null لو التوقع مقبول
+function validateForecast(t, items, lines, scenario, indicators, refute) {
+  if (!scenario || !indicators || !refute) return 'سيناريو أو علامات أو شرط إبطال فاضي';
+  if (jaccard(clusterTokens(scenario), clusterTokens(t.title)) >= 0.6) return 'السيناريو ده إعادة صياغة لعنوان الخبر، مش توقع';
+  if (!EVENT_VERB.test(scenario)) return 'السيناريو كلام عام من غير حدث واضح هيحصل';
+  if (clusterTokens(refute).length < 4) return 'شرط الإبطال قصير وعام، لازم حادثة تتشاف';
+  // أي رقم في السيناريو لازم يكون في المواد. مدة التوقع نفسها (خلال ٧ أيام) مش رقم خبر
+  const srcText = items.map((x) => String(x.title || '')).join(' ') + ' ' + lines;
+  const nums = arDigitsToAscii(scenario).replace(/(خلال|بعد|في)\s*[0-9]+\s*(يوم|أيام|أسبوع|أسابيع)/g, ' ').match(/[0-9]+/g) || [];
+  const badNum = nums.find((n) => srcText.indexOf(n) < 0);
+  if (badNum) return 'رقم مش موجود في المواد: ' + badNum;
+  return null;
+}
+
+async function runForecasts(env, limit, opts) {
+  const o = opts || {};
   await ensureTrack(env);
   if (!env.AI) return { ok: false, reason: 'مفيش Workers AI binding على العامل', created: 0 };
   const lim = Number(limit) || 3;
+  const skipOpen = o.ignoreOpen ? '' : "AND NOT EXISTS (SELECT 1 FROM forecasts f WHERE f.thread_id = t.id AND f.status = 'open')";
   const cands = await safeAll(env,
     `SELECT t.id, t.title, t.item_count, t.source_count, t.importance FROM threads t
-      WHERE t.item_count >= 2 AND t.source_count >= 2
-        AND NOT EXISTS (SELECT 1 FROM forecasts f WHERE f.thread_id = t.id AND f.status = 'open')
+      WHERE t.item_count >= 2 AND t.source_count >= 2 ` + skipOpen + `
       ORDER BY t.importance DESC, t.last_seen DESC LIMIT ?`, lim);
   const made = [];
   const rejectedList = [];
+  const tried = [];
   for (const t of cands) {
     const items = await safeAll(env, 'SELECT title, source_name, source_url, published_at FROM thread_items WHERE thread_id = ? ORDER BY added_at DESC LIMIT 8', t.id);
     if (items.length < 2) continue;
@@ -1600,13 +1628,13 @@ async function runForecasts(env, limit) {
       'رد بـ JSON بالشكل ده بالظبط:\n' +
       '{"scenario_ar":"جملة أو جملتين بالعامية المصرية","horizon_days":7,"indicators_ar":"العلامات اللي تتراقب","refute_ar":"اللي لو حصل يبقى التوقع غلط"}\n' +
       'شروط: horizon_days رقم صحيح من 3 لـ 14. ممنوع أي نسبة ثقة. ممنوع أي رقم مش موجود في المواد. متكتبش أي كلام بره الـJSON.';
-    // محاولتين كحد أقصى: لو التوقع رجّع إعادة صياغة للخبر أو رقم مش في المواد، بنطلب تاني بسبب الرفض
     let scenario = '';
     let indicators = '';
     let refute = '';
     let horizon = 7;
     let rejected = null;
     let aiModel = '';
+    const attempts = [];
     for (let attempt = 1; attempt <= 2; attempt++) {
       const ai = await aiJson(env, attempt === 1 ? prompt : prompt + '\n\nالمحاولة اللي فاتت اترفضت بسبب: ' + rejected + '. اكتب توقع مختلف فعلاً.', 600);
       if (!ai.ok) return { ok: false, reason: ai.reason, created: made.length, raw: ai.raw || null };
@@ -1618,27 +1646,22 @@ async function runForecasts(env, limit) {
       horizon = Number(j.horizon_days);
       if (!isFinite(horizon)) horizon = 7;
       horizon = Math.max(3, Math.min(14, Math.round(horizon)));
-      if (!scenario || !indicators || !refute) { rejected = 'سيناريو أو علامات أو شرط إبطال فاضي'; continue; }
-      // إعادة صياغة للعنوان مش توقع
-      if (jaccard(clusterTokens(scenario), clusterTokens(t.title)) >= 0.6) { rejected = 'السيناريو ده إعادة صياغة لعنوان الخبر، مش توقع'; continue; }
-      if (!EVENT_VERB.test(scenario)) { rejected = 'السيناريو كلام عام من غير حدث واضح هيحصل (زي: هيعلن/هيتم/هيرفض/هيتحسم)'; continue; }
-      if (clusterTokens(refute).length < 4) { rejected = 'شرط الإبطال قصير وعام، لازم حادثة تتشاف'; continue; }
-      // أي رقم في السيناريو لازم يكون موجود في مواد الخيط
-      const srcText = items.map((x) => String(x.title || '')).join(' ') + ' ' + lines;
-      const nums = scenario.match(/[0-9\u0660-\u0669]+/g) || [];
-      const badNum = nums.find((n) => srcText.indexOf(n) < 0);
-      if (badNum) { rejected = 'رقم مش موجود في المواد: ' + badNum; continue; }
-      rejected = null;
-      break;
+      rejected = validateForecast(t, items, lines, scenario, indicators, refute);
+      attempts.push({ attempt: attempt, scenario: scenario.slice(0, 140), verdict: rejected || 'مقبول' });
+      if (!rejected) break;
     }
+    tried.push({ thread: t.title, accepted: !rejected, scenario: scenario.slice(0, 160), attempts: attempts });
     if (rejected) { rejectedList.push({ thread: t.title, why: rejected }); continue; }
+    if (o.dry) continue;
     const horizonAt = new Date(Date.now() + horizon * 86400000).toISOString();
     const evidence = items.map((x) => ({ title: String(x.title).slice(0, 160), source: x.source_name || null, url: x.source_url || null, at: x.published_at || null }));
     const ins = await env.DB.prepare('INSERT INTO forecasts (thread_id, scenario_ar, horizon_days, horizon_at, evidence, indicators_ar, refute_ar, model, created_at, status) VALUES (?,?,?,?,?,?,?,?,?,?)')
       .bind(t.id, scenario, horizon, horizonAt, JSON.stringify(evidence), indicators, refute, aiModel, now(), 'open').run();
     made.push({ id: (ins.meta && ins.meta.last_row_id) || null, thread: t.title, scenario, horizon });
   }
-  return { ok: true, created: made.length, forecasts: made, candidates: cands.length, rejected: rejectedList };
+  const out = { ok: true, created: made.length, forecasts: made, candidates: cands.length, rejected: rejectedList };
+  if (o.dry) out.tried = tried;
+  return out;
 }
 
 // ---------- تصحيح التوقعات عند ميعادها ----------
@@ -4461,6 +4484,12 @@ export default {
           };
         } catch (e) { prod = { error: String((e && e.message) || e) }; }
         return json({ ok: true, window_items: items.length, at: now(), old: oldEval, new: newEval, prod: prod });
+      }
+
+      if (path === '/api/diag/forecast-test' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const r = await runForecasts(env, Number(body.limit) || 3, { dry: true, ignoreOpen: true });
+        return json(r);
       }
 
       if (path === '/api/diag/repair' && (method === 'GET' || method === 'POST')) {
