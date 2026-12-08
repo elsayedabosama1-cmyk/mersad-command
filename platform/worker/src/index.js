@@ -2969,13 +2969,14 @@ export default {
       // ===== فحص صحة توكنات الصفحات: بيقول مين عنده توكن شغال ومين لأ، من غير ما يرجّع أي توكن =====
       if (path === '/api/diag/fb' && method === 'GET') {
         const acct = await fbAccounts(env, true);
-        const dests = await safeAll(env, 'SELECT id, key, name, page_id, active FROM destinations ORDER BY id');
+        const dests = await safeAll(env, 'SELECT id, key, name, url, active FROM destinations ORDER BY id');
+        const pidOf = (u) => { try { return pageIdOf(String(u || '')) || null; } catch (e) { return null; } };
         const lastChecks = await safeAll(env,
           "SELECT ref, page, ok, reason, checked_at FROM item_checks WHERE scope = 'page' AND checked_at = (SELECT max(checked_at) FROM item_checks c2 WHERE c2.scope = 'page' AND c2.ref = item_checks.ref) ORDER BY checked_at DESC LIMIT 60");
         const checkByRef = {};
         lastChecks.forEach((c) => { checkByRef[String(c.ref)] = c; });
         const destByPage = {};
-        dests.forEach((d) => { if (d.page_id) destByPage[String(d.page_id)] = d; });
+        dests.forEach((d) => { const pid = pidOf(d.url); if (pid) destByPage[String(pid)] = d; });
         return json({
           ok: acct.ok,
           reason: acct.reason || null,
@@ -2991,11 +2992,16 @@ export default {
               last_check_at: c ? c.checked_at : null, last_check_ok: c ? !!c.ok : null, last_check_reason: c ? c.reason : null,
             };
           }),
-          destinations: dests.map((d) => ({
-            id: d.id, key: d.key, name: d.name, page_id: d.page_id, active: !!d.active,
-            found_in_facebook: d.page_id ? acct.pages.some((p) => p.id === String(d.page_id)) : false,
-            has_token: d.page_id ? acct.pages.some((p) => p.id === String(d.page_id) && !!p.access_token) : false,
-          })),
+          destinations: dests.map((d) => {
+            const pid = pidOf(d.url);
+            return {
+              id: d.id, key: d.key, name: d.name, page_id: pid, active: !!d.active,
+              found_in_facebook: pid ? acct.pages.some((p) => p.id === String(pid)) : false,
+              has_token: pid ? acct.pages.some((p) => p.id === String(pid) && !!p.access_token) : false,
+            };
+          }),
+          recent_page_checks: await safeAll(env,
+            "SELECT ref, page, ok, reason, checked_at FROM item_checks WHERE scope = 'page' ORDER BY checked_at DESC LIMIT 40"),
           note: 'التوكنات بتتجاب من فيسبوك كل دورة وبتفضل في الذاكرة دقيقة، مش محفوظة في D1 ولا بترجع للمتصفح. الفحص هنا بيرجّع وجود التوكن وطوله بس.',
         });
       }
