@@ -898,9 +898,15 @@ async function runTrack(env, reason) {
     notes.push(String((e && e.message) || e));
   }
   if (runId) {
-    await env.DB.prepare('UPDATE track_runs SET finished_at = ?, ok = ?, checked = ?, failed = ?, detail = ?, error = ? WHERE id = ?')
-      .bind(now(), failed ? 0 : 1, checked, failed, notes.slice(0, 8).join(' | '),
-        notes.length ? notes.slice(0, 3).join(' | ').slice(0, 400) : null, runId).run();
+    const errTxt = notes.length ? notes.slice(0, 3).join(' | ').slice(0, 400) : null;
+    try {
+      await env.DB.prepare('UPDATE track_runs SET finished_at = ?, ok = ?, checked = ?, failed = ?, detail = ?, error = ? WHERE id = ?')
+        .bind(now(), failed ? 0 : 1, checked, failed, notes.slice(0, 8).join(' | '), errTxt, runId).run();
+    } catch (_) {
+      // لو العمود لسه مش موجود، نسجّل من غير نص الخطأ بدل ما نوقف الدورة
+      await env.DB.prepare('UPDATE track_runs SET finished_at = ?, ok = ?, checked = ?, failed = ?, detail = ? WHERE id = ?')
+        .bind(now(), failed ? 0 : 1, checked, failed, notes.slice(0, 8).join(' | '), runId).run();
+    }
   }
   return { ok: failed === 0, checked, failed, notes };
 }
@@ -2962,6 +2968,7 @@ export default {
 
       // ===== تصدير التقارير: CSV من نفس الأرقام اللي على الشاشة، مش حساب تاني =====
       if (path === '/api/export' && method === 'GET') {
+        await ensureModules(env);
         const what = String(url.searchParams.get('what') || 'week');
         const cell = (v) => {
           const t = v == null ? '' : String(v);
@@ -3029,6 +3036,7 @@ export default {
 
       // ===== سجل العمليات: كل تشغيلة أتمتة بأرقامها الحقيقية، مع المهام المعلّقة =====
       if (path === '/api/ops' && method === 'GET') {
+        await ensureModules(env);
         const lim = Math.min(Math.max(Number(url.searchParams.get('limit') || 24) || 24, 5), 100);
         const runs = await safeAll(env,
           'SELECT id, reason, started_at, finished_at, ok, checked, failed, detail, error FROM track_runs ORDER BY id DESC LIMIT ' + lim);
