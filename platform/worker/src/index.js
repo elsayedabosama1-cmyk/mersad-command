@@ -3380,6 +3380,12 @@ export default {
             queries: kv.queries == null ? null : Number(kv.queries),
             parts: { track: Number(kv.w_track || 0), news: Number(kv.w_news || 0), clusters: Number(kv.w_clusters || 0), forecasts: Number(kv.w_forecasts || 0) },
             skipped: { threads: Number(kv.skipped_threads || 0), posts: Number(kv.skipped_posts || 0), prices: Number(kv.skipped_prices || 0) },
+            // ثواني كل مرحلة، عشان نعرف مين اللي بياكل الوقت
+            ms: {
+              track: Number(kv.ms_track || 0), news: Number(kv.ms_news || 0), clusters: Number(kv.ms_clusters || 0),
+              forecasts: Number(kv.ms_forecasts || 0), scoring: Number(kv.ms_scoring || 0), total: Number(kv.ms_total || 0),
+            },
+            detail: r.detail || null,
             error: r.error || null,
           };
         });
