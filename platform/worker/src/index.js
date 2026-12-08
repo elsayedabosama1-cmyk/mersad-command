@@ -1309,32 +1309,43 @@ function clusterEval(items, mode) {
       clusters.push({ tokens: tk.slice(0, 14), items: [it], lastAt: at });
     }
   }
-  let mixed = 0;
-  let dup = 0;
-  const samples = [];
-  for (const c of clusters) {
-    if (c.items.length < 2) continue;
-    const toks = c.items.map((x) => clusterTokens(x.title));
-    let outlier = null;
-    for (let i = 0; i < toks.length; i++) {
-      let mx = 0;
-      for (let j = 0; j < toks.length; j++) {
-        if (i === j) continue;
-        const shared = toks[i].filter((x) => toks[j].indexOf(x) >= 0).length;
-        if (shared > mx) mx = shared;
-      }
-      if (mx < 2) { outlier = c.items[i].title; break; }
-    }
-    if (outlier) { mixed++; if (samples.length < 5) samples.push({ why: 'مادة مالهاش كلمة مشتركة', title: c.items[0].title, outlier: outlier }); }
-    const keys = c.items.map((x) => normTitleKey(x.title));
-    if (new Set(keys).size < keys.length) dup++;
-  }
-  const multi = clusters.filter((c) => c.items.length >= 2).length;
+  const multiList = clusters.filter((c) => c.items.length >= 2);
+  const scored = multiList.map((c) => scoreCluster(c.items));
+  const multi = multiList.length;
+  const mixed = scored.filter((x) => x.mixed).length;
+  const stale = scored.filter((x) => x.stale).length;
+  const dup = scored.filter((x) => x.dup).length;
+  const samples = scored.filter((x) => x.mixed).slice(0, 5).map((x) => ({ why: x.why, title: x.titles[0], outlier: x.outlier }));
   return {
     clusters: clusters.length, multi: multi,
     mixed: mixed, mixed_rate: multi ? Math.round((mixed / multi) * 1000) / 10 : null,
+    stale: stale, stale_rate: multi ? Math.round((stale / multi) * 1000) / 10 : null,
     dup_clusters: dup, dup_rate: multi ? Math.round((dup / multi) * 1000) / 10 : null,
     samples: samples,
+  };
+}
+
+// قياس الخيط: مختلط = فيه مادة أقرب حاجة ليها في الخيط أقل من ٠٫٢ تشابه،
+// قديم = فرق أكتر من ٧ أيام بين أقدم مادة وأحدثها، مكرر = نفس العنوان مرتين
+function scoreCluster(items) {
+  const toks = items.map((x) => clusterTokens(x.title));
+  let outlier = null;
+  for (let i = 0; i < toks.length; i++) {
+    let mx = 0;
+    for (let j = 0; j < toks.length; j++) {
+      if (i === j) continue;
+      const sc = jaccard(toks[i], toks[j]);
+      if (sc > mx) mx = sc;
+    }
+    if (mx < 0.2) { outlier = items[i].title; break; }
+  }
+  const ts = items.map((x) => parseTs(x.published_at || x.fetched_at) || 0).filter((x) => x > 0);
+  const span = ts.length ? Math.max(...ts) - Math.min(...ts) : 0;
+  const keys = items.map((x) => normTitleKey(x.title));
+  return {
+    mixed: !!outlier, outlier: outlier, why: outlier ? 'أقرب مادة في الخيط أقل من ٠٫٢ تشابه' : null,
+    stale: span > 7 * 86400000, span_days: Math.round(span / 86400000),
+    dup: new Set(keys).size < keys.length, titles: items.map((x) => x.title),
   };
 }
 
@@ -4327,7 +4338,29 @@ export default {
           "SELECT id, source_name, title, published_at, fetched_at FROM news_items WHERE fetched_at >= datetime('now','-2 days') ORDER BY id DESC LIMIT 300");
         const oldEval = clusterEval(items, 'old');
         const newEval = clusterEval(items, 'new');
-        return json({ ok: true, window_items: items.length, at: now(), old: oldEval, new: newEval });
+        // ونفس القياس على الخيوط الحقيقية اللي المستخدم شايفها، مش على محاكاة
+        let prod = null;
+        try {
+          const rows = await safeAll(env,
+            "SELECT t.id AS thread_id, ti.title, ti.published_at, ti.added_at FROM threads t JOIN thread_items ti ON ti.thread_id = t.id WHERE t.last_seen >= datetime('now','-7 days') ORDER BY ti.thread_id, ti.id LIMIT 6000");
+          const byT = {};
+          for (const r of rows) (byT[r.thread_id] = byT[r.thread_id] || []).push(r);
+          const list = Object.values(byT).filter((x) => x.length >= 2);
+          const sc = list.map((x) => scoreCluster(x));
+          const m = list.length;
+          prod = {
+            threads_multi: m,
+            items: rows.length,
+            mixed: sc.filter((x) => x.mixed).length,
+            mixed_rate: m ? Math.round((sc.filter((x) => x.mixed).length / m) * 1000) / 10 : null,
+            stale: sc.filter((x) => x.stale).length,
+            stale_rate: m ? Math.round((sc.filter((x) => x.stale).length / m) * 1000) / 10 : null,
+            dup: sc.filter((x) => x.dup).length,
+            dup_rate: m ? Math.round((sc.filter((x) => x.dup).length / m) * 1000) / 10 : null,
+            samples: sc.filter((x) => x.mixed || x.stale).slice(0, 6).map((x) => ({ mixed: x.mixed, stale: x.stale, span_days: x.span_days, title: x.titles[0], outlier: x.outlier })),
+          };
+        } catch (e) { prod = { error: String((e && e.message) || e) }; }
+        return json({ ok: true, window_items: items.length, at: now(), old: oldEval, new: newEval, prod: prod });
       }
 
       if (path === '/api/diag/feed' && method === 'POST') {
