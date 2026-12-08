@@ -478,6 +478,7 @@ function content(){
   var s='<div class="stat"><div><b>'+ar(d.total)+'</b><span>عنصر محتوى</span></div><div><b>'+ar(d.drafts)+'</b><span>مسودة</span></div></div>';
   s+='<div class="card"><label>ابحث في المحتوى</label><input id="q" value="'+esc(ST.q)+'" placeholder="عنوان أو نص">'+
    '<div class="btns"><button class="ghost" data-act="search">بحث</button>'+
+   '<button class="ghost" data-act="content-csv">تصدير المحتوى (CSV)</button>'+
    (ST.offset>0?'<button class="ghost" data-act="prev">السابق</button>':'')+
    (d.offset+20<d.total?'<button class="ghost" data-act="more">التالي</button>':'')+'</div></div>';
   if(!d.items.length)s+='<div class="card empty">لا نتائج مطابقة.</div>';
@@ -823,9 +824,21 @@ function runReason(r){
  if(t.indexOf('manual')===0)return 'تشغيل يدوي';
  return t||'غير معروف';
 }
+function exportCsv(what){
+ fetch('/api/export?what='+encodeURIComponent(what),{headers:{Authorization:'Bearer '+token()}}).then(function(r){
+  if(!r.ok)throw new Error('HTTP '+r.status);
+  return r.blob();
+ }).then(function(b){
+  var a=document.createElement('a');var u=URL.createObjectURL(b);
+  a.href=u;a.download='mersad-'+what+'-'+new Date().toISOString().slice(0,10)+'.csv';
+  document.body.appendChild(a);a.click();a.remove();
+  setTimeout(function(){URL.revokeObjectURL(u)},5000);
+ }).catch(function(e){alert('تعذّر التصدير: '+e.message)});
+}
 function opsBlock(o){
  var st=o.stats||{},runs=o.runs||[];
- var s='<div class="sec" style="margin-top:0">سجل العمليات</div><div class="card">';
+ var s='<div class="sec" style="margin-top:0">سجل العمليات</div><div class="card">'+
+  '<div class="btns" style="margin-bottom:6px"><button class="ghost" data-act="ops-csv">تصدير سجل العمليات (CSV)</button></div>';
  if(!runs.length)return s+'<div class="empty">مفيش تشغيلات مسجّلة لسه.</div></div>';
  s+='<div class="sub">آخر ٢٤ ساعة: '+ar(st.runs_24h||0)+' تشغيلة'+
   (st.failed_24h?' · <span style="color:#ff8a8a">'+ar(st.failed_24h)+' فشل</span>':'')+
@@ -847,6 +860,8 @@ function opsBlock(o){
    (r.queries!=null?' · '+ar(r.queries)+' استعلام':'')+
    ' · صفحات مفحوصة '+ar(r.checked)+
    (r.failed?' · <span style="color:#ff8a8a">فشل '+ar(r.failed)+'</span>':'')+
+   (r.error?'<div style="color:#ff8a8a;margin-top:3px" title="'+esc(r.error)+'">الخطأ: '+esc(String(r.error).slice(0,90))+(String(r.error).length>90?'…':'')+
+     (String(r.error).length>90?'<details style="display:inline"><summary style="cursor:pointer;color:var(--mut)"> (النص الكامل)</summary><div style="white-space:pre-wrap;color:var(--mut)">'+esc(r.error)+'</div></details>':'')+'</div>':'')+
    (parts.length?'<br><span style="color:var(--mut)">كتب: '+esc(parts.join(' · '))+'</span>':'')+'</div>';
  });
  return s+'</div>';
@@ -1947,6 +1962,7 @@ function weekView(part){
    '<button class="chipbtn '+(idle?'warn':'ok')+'" data-act="wk-idle" aria-expanded="false">صفحات بدون نشر: '+ar(idle)+'</button>'+
    '<button class="chipbtn" data-act="wk-queue" aria-expanded="false">مجدول: '+ar(queue.length)+'</button>'+
    '<button class="chipbtn '+(waiting.length?'warn':'')+'" data-act="wk-wait" aria-expanded="false">ينتظر موافقة: '+ar(waiting.length)+'</button>'+
+   '<button class="chipbtn" data-act="wk-csv">تصدير التقرير (CSV)</button>'+
    '</div><div id="wkpanel"></div></div>';
   if(part!=='report'){
    s+='<div class="sec">خطة الأسبوع — اللي اتنشر فعلاً يوم بيوم</div>';
@@ -2494,6 +2510,9 @@ document.addEventListener('click',function(ev){
  if(act==='studio-video'){studioRender();return}
  if(act==='studio-logo-reset'){studioLogoReset();return}
  if(act==='search-run'){searchRun((q('#sq')||{}).value||'');return}
+ if(act==='ops-csv'){exportCsv('ops');return}
+ if(act==='wk-csv'){exportCsv('week');return}
+ if(act==='content-csv'){exportCsv('content');return}
  if(act==='go'){var hh=b.getAttribute('data-href');if(hh)location.hash=hh;return}
  if(act==='reels-shorten'){reelsShorten();return}
  if(act==='reels-check'){reelsCheck();return}

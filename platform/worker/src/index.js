@@ -479,6 +479,9 @@ async function ensureModules(env) {
   await env.DB.batch(t.map((x) => env.DB.prepare(x)));
   try { await env.DB.prepare('ALTER TABLE posts ADD COLUMN deleted_at TEXT').run(); } catch (e) {}
   try { await env.DB.prepare('ALTER TABLE content_items ADD COLUMN client_key TEXT').run(); } catch (e) {}
+  try { await env.DB.prepare('ALTER TABLE track_runs ADD COLUMN error TEXT').run(); } catch (e) {}
+  // تعبئة رجعية للتشغيلات القديمة اللي فشلت: النص موجود أصلاً في detail، فمنخترعش حاجة
+  try { await env.DB.prepare("UPDATE track_runs SET error = detail WHERE error IS NULL AND ok = 0 AND detail IS NOT NULL AND detail <> ''").run(); } catch (e) {}
   MODULES_READY = true;
 }
 
@@ -895,8 +898,9 @@ async function runTrack(env, reason) {
     notes.push(String((e && e.message) || e));
   }
   if (runId) {
-    await env.DB.prepare('UPDATE track_runs SET finished_at = ?, ok = ?, checked = ?, failed = ?, detail = ? WHERE id = ?')
-      .bind(now(), failed ? 0 : 1, checked, failed, notes.slice(0, 8).join(' | '), runId).run();
+    await env.DB.prepare('UPDATE track_runs SET finished_at = ?, ok = ?, checked = ?, failed = ?, detail = ?, error = ? WHERE id = ?')
+      .bind(now(), failed ? 0 : 1, checked, failed, notes.slice(0, 8).join(' | '),
+        notes.length ? notes.slice(0, 3).join(' | ').slice(0, 400) : null, runId).run();
   }
   return { ok: failed === 0, checked, failed, notes };
 }
@@ -2956,11 +2960,78 @@ export default {
         return json({ ok: true, checks, failed: failed.length, passed: checks.filter((c) => !c.advisory && c.ok).length, ready: failed.length === 0 });
       }
 
+      // ===== تصدير التقارير: CSV من نفس الأرقام اللي على الشاشة، مش حساب تاني =====
+      if (path === '/api/export' && method === 'GET') {
+        const what = String(url.searchParams.get('what') || 'week');
+        const cell = (v) => {
+          const t = v == null ? '' : String(v);
+          return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t;
+        };
+        const csv = (rows) => '\uFEFF' + rows.map((r) => r.map(cell).join(',')).join('\r\n') + '\r\n';
+        let rows = [];
+        let name = 'export';
+        if (what === 'week') {
+          const assets = await safeAll(env, 'SELECT key, name, kind, followers, eng28, views28, posts14, last_post_at, checked_at, health FROM assets ORDER BY id');
+          const rows7 = await safeAll(env,
+            "SELECT source_name AS page, " + CAIRO_DAY + ' AS day, count(*) AS n FROM content_items WHERE kind IN (\'post\',\'video\',\'reel\') AND ' + CAIRO_DAY + " >= date('now', '+2 hours', '-6 days') GROUP BY 1, 2");
+          const byPage = {};
+          rows7.forEach((r) => { byPage[r.page] = byPage[r.page] || {}; byPage[r.page][r.day] = (byPage[r.page][r.day] || 0) + Number(r.n || 0); });
+          const days = [];
+          for (let i = 6; i >= 0; i--) days.push(new Date(Date.now() - i * 86400000 + 2 * 3600000).toISOString().slice(0, 10));
+          rows = [['الصفحة', 'النوع', 'إجمالي آخر ٧ أيام', 'المتوسط اليومي'].concat(days).concat(['متابعين', 'تفاعلات ٢٨ يوم', 'مشاهدات', 'منشورات ١٤ يوم', 'آخر منشور', 'آخر فحص', 'الحالة'])];
+          assets.forEach((a) => {
+            const m = byPage[a.name] || {};
+            const series = days.map((d) => Number(m[d] || 0));
+            const total = series.reduce((x, y) => x + y, 0);
+            rows.push([a.name, a.kind, total, Math.round((total / 7) * 10) / 10].concat(series).concat([
+              a.followers == null ? 'غير متاح' : a.followers,
+              a.eng28 == null ? 'غير متاح' : a.eng28,
+              a.views28 == null ? 'غير متاح' : a.views28,
+              a.posts14 == null ? 'غير متاح' : a.posts14,
+              a.last_post_at || 'غير متاح', a.checked_at || 'غير متاح', a.health || 'غير متاح',
+            ]));
+          });
+          name = 'mersad-week-' + new Date().toISOString().slice(0, 10);
+        } else if (what === 'ops') {
+          const runs = await safeAll(env, 'SELECT id, reason, started_at, finished_at, ok, checked, failed, detail, error FROM track_runs ORDER BY id DESC LIMIT 500');
+          rows = [['رقم التشغيلة', 'الوقت', 'النوع', 'النتيجة', 'المدة (ثانية)', 'كتابات', 'استعلامات', 'صفحات مفحوصة', 'فشل', 'نص الخطأ', 'رصد', 'أخبار', 'خيوط', 'تنبؤات']];
+          runs.forEach((r) => {
+            const kv = {};
+            String(r.detail || '').split(/\s+/).forEach((t) => { const i = t.indexOf('='); if (i > 0) kv[t.slice(0, i)] = t.slice(i + 1); });
+            const secs = (r.finished_at && r.started_at) ? Math.round((Date.parse(r.finished_at) - Date.parse(r.started_at)) / 1000) : '';
+            rows.push([r.id, r.started_at, r.reason, r.ok == null ? 'ما خلصتش' : (r.ok ? 'نجحت' : 'فشلت'), secs,
+              kv.writes == null ? '' : kv.writes, kv.queries == null ? '' : kv.queries, r.checked || 0, r.failed || 0, r.error || '',
+              kv.w_track || 0, kv.w_news || 0, kv.w_clusters || 0, kv.w_forecasts || 0]);
+          });
+          name = 'mersad-ops-' + new Date().toISOString().slice(0, 10);
+        } else if (what === 'tasks') {
+          const ts = await safeAll(env, 'SELECT id, kind, body, reason, due_on, status, created_at, closed_at FROM tasks ORDER BY id DESC LIMIT 500');
+          rows = [['رقم المهمة', 'النوع', 'المهمة', 'السبب', 'الاستحقاق', 'الحالة', 'أُنشئت', 'أُغلقت']];
+          ts.forEach((t) => rows.push([t.id, t.kind || '', t.body || '', t.reason || '', t.due_on || '', t.status || '', t.created_at || '', t.closed_at || '']));
+          name = 'mersad-tasks-' + new Date().toISOString().slice(0, 10);
+        } else if (what === 'content') {
+          const cs = await safeAll(env, 'SELECT id, title, kind, source_name, status, created_at, updated_at FROM content_items ORDER BY id DESC LIMIT 1000');
+          rows = [['رقم المحتوى', 'العنوان', 'النوع', 'الصفحة', 'الحالة', 'أُنشئ', 'آخر تحديث']];
+          cs.forEach((c) => rows.push([c.id, c.title || '', c.kind || '', c.source_name || '', c.status || '', c.created_at || '', c.updated_at || '']));
+          name = 'mersad-content-' + new Date().toISOString().slice(0, 10);
+        } else {
+          return json({ ok: false, reason: 'نوع التصدير غير معروف: week / ops / tasks / content' }, 400);
+        }
+        return new Response(csv(rows), {
+          status: 200,
+          headers: {
+            'content-type': 'text/csv; charset=utf-8',
+            'content-disposition': 'attachment; filename="' + name + '.csv"',
+            'cache-control': 'no-store',
+          },
+        });
+      }
+
       // ===== سجل العمليات: كل تشغيلة أتمتة بأرقامها الحقيقية، مع المهام المعلّقة =====
       if (path === '/api/ops' && method === 'GET') {
         const lim = Math.min(Math.max(Number(url.searchParams.get('limit') || 24) || 24, 5), 100);
         const runs = await safeAll(env,
-          'SELECT id, reason, started_at, finished_at, ok, checked, failed, detail FROM track_runs ORDER BY id DESC LIMIT ' + lim);
+          'SELECT id, reason, started_at, finished_at, ok, checked, failed, detail, error FROM track_runs ORDER BY id DESC LIMIT ' + lim);
         const parsed = runs.map((r) => {
           const kv = {};
           String(r.detail || '').split(/\s+/).forEach((tok) => {
@@ -2977,6 +3048,7 @@ export default {
             queries: kv.queries == null ? null : Number(kv.queries),
             parts: { track: Number(kv.w_track || 0), news: Number(kv.w_news || 0), clusters: Number(kv.w_clusters || 0), forecasts: Number(kv.w_forecasts || 0) },
             skipped: { threads: Number(kv.skipped_threads || 0), posts: Number(kv.skipped_posts || 0), prices: Number(kv.skipped_prices || 0) },
+            error: r.error || null,
           };
         });
         // الإحصاءات بتتحسب من الجدول كله، مش من الصفحة المعروضة، عشان «آخر ٢٤ ساعة» تبقى صح مهما كان الـ limit
