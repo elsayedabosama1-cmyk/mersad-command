@@ -1088,7 +1088,8 @@ async function runNews(env, maxSources) {
           const timer = setTimeout(() => ctl.abort(), 15000);
           const r = await fetch(feed, {
             signal: ctl.signal,
-            headers: { 'user-agent': 'MersadBot/1.0', accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
+            // بعض الخلاصات بترفض أي وكيل مش متصفح وترجع 403 (زي الشرق للأعمال)، فبنبعت وكيل متصفح
+            headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
           });
           clearTimeout(timer);
           if (!r.ok) err = 'HTTP ' + r.status;
