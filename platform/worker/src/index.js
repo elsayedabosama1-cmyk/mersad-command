@@ -997,6 +997,14 @@ async function runTrack(env, reason) {
 }
 
 // ---------- رصد الأخبار من برّه: خلاصات حقيقية من قائمة المصادر ----------
+let NEWS_COLS_READY = false;
+// عمود وسم «مستبعد» للأخبار: بنحتفظ بالصفوف بس مش بنحسبها في القاعدة الحقيقية.
+async function ensureNewsCols(env) {
+  if (NEWS_COLS_READY) return;
+  try { await env.DB.prepare('ALTER TABLE news_items ADD COLUMN excluded TEXT').run(); } catch (_) { /* موجود */ }
+  NEWS_COLS_READY = true;
+}
+
 async function runNews(env, maxSources) {
   await ensureTrack(env);
   const lim = Number(maxSources) || NEWS_PER_RUN;
@@ -2989,8 +2997,9 @@ export default {
         const interactionsPrev = inter(postPrev[0]);
         const followersPrev = sumF(pagePrev);
         const published = await safeFirst(env, 'SELECT count(*) AS n FROM posts');
-        const newsToday = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE fetched_at >= datetime('now','-1 day')");
-        const newsPrev = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE fetched_at >= datetime('now','-2 days') AND fetched_at < datetime('now','-1 day')");
+        await ensureNewsCols(env);
+        const newsToday = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE excluded IS NULL AND fetched_at >= datetime('now','-1 day')");
+        const newsPrev = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE excluded IS NULL AND fetched_at >= datetime('now','-2 days') AND fetched_at < datetime('now','-1 day')");
         const delta = (now, prev) => (prev == null || !isFinite(prev) || prev <= 0 || now == null) ? null : Math.round(((now - prev) / prev) * 100);
 
         // سلسلة يومية حقيقية: المنشورات المنشورة في اليوم ده
@@ -3387,11 +3396,13 @@ export default {
       // ===== صحة جمع الأخبار: كام خبر اتخزن بنصه الكامل وكام لعنوانه بس =====
       if (path === '/api/diag/news' && method === 'GET') {
         await ensureTrack(env);
-        const tot = await safeFirst(env, 'SELECT count(*) AS n FROM news_items');
-        const withBody = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE body IS NOT NULL AND length(body) > 40");
-        const avg = await safeFirst(env, "SELECT avg(length(body)) AS a FROM news_items WHERE body IS NOT NULL AND length(body) > 40");
+        await ensureNewsCols(env);
+        const tot = await safeFirst(env, 'SELECT count(*) AS n FROM news_items WHERE excluded IS NULL');
+        const flagged = await safeFirst(env, 'SELECT count(*) AS n FROM news_items WHERE excluded IS NOT NULL');
+        const withBody = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE excluded IS NULL AND body IS NOT NULL AND length(body) > 40");
+        const avg = await safeFirst(env, "SELECT avg(length(body)) AS a FROM news_items WHERE excluded IS NULL AND body IS NOT NULL AND length(body) > 40");
         const bySource = await safeAll(env,
-          "SELECT source_name, count(*) AS n, sum(CASE WHEN body IS NOT NULL AND length(body) > 40 THEN 1 ELSE 0 END) AS with_body FROM news_items GROUP BY source_name ORDER BY n DESC LIMIT 200");
+          "SELECT source_name, count(*) AS n, sum(CASE WHEN body IS NOT NULL AND length(body) > 40 THEN 1 ELSE 0 END) AS with_body FROM news_items WHERE excluded IS NULL GROUP BY source_name ORDER BY n DESC LIMIT 200");
         const sample = await safeAll(env,
           "SELECT id, source_name, title, length(body) AS body_len FROM news_items WHERE body IS NOT NULL AND length(body) > 40 ORDER BY id DESC LIMIT 8");
         return json({
@@ -4007,20 +4018,41 @@ export default {
         return json({ item_id: id, item: item || null, intake: intake || null, checks });
       }
 
+      // وسم صفوف جوجل نيوز ويوتيوب كـ«عنوان بدون نص»: بتتشال من العدّ، وبتفضل في القاعدة.
+      if (path === '/api/news/flag-padding' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureNewsCols(env);
+        const g = await env.DB.prepare("UPDATE news_items SET excluded = 'جوجل نيوز: عنوان بدون نص' WHERE excluded IS NULL AND source_id IN (SELECT id FROM sources WHERE url LIKE '%news.google.com%')").run();
+        const y = await env.DB.prepare("UPDATE news_items SET excluded = 'يوتيوب: عنوان بدون نص' WHERE excluded IS NULL AND source_id IN (SELECT id FROM sources WHERE url LIKE '%youtube.com/feeds/videos.xml%')").run();
+        const kept = await env.DB.prepare('SELECT count(*) AS n FROM news_items WHERE excluded IS NULL').first();
+        const keptBody = await env.DB.prepare('SELECT count(*) AS n FROM news_items WHERE excluded IS NULL AND body IS NOT NULL AND length(body) > 40').first();
+        const flagged = await env.DB.prepare('SELECT excluded, count(*) AS n FROM news_items WHERE excluded IS NOT NULL GROUP BY excluded').all();
+        await audit(env, me.email, 'news.flag_padding', 'platform', null, 'google ' + ((g.meta && g.meta.changes) || 0) + ' youtube ' + ((y.meta && y.meta.changes) || 0));
+        return json({
+          ok: true,
+          flagged_google: (g.meta && g.meta.changes) || 0,
+          flagged_youtube: (y.meta && y.meta.changes) || 0,
+          kept: kept ? Number(kept.n) : 0,
+          kept_with_body: keptBody ? Number(keptBody.n) : 0,
+          flagged: (flagged.results || []),
+        });
+      }
+
       // ===== رصد الأخبار من برّه =====
       if (path === '/api/news' && method === 'GET') {
         await ensureTrack(env);
+        await ensureNewsCols(env);
         const sources = await safeAll(env,
           `SELECT s.id, s.name, s.url, n.last_fetch_at, n.last_ok_at, n.last_count, n.last_error,
                   (SELECT count(*) FROM news_items ni WHERE ni.source_id = s.id) AS items,
                   (SELECT count(*) FROM news_items ni WHERE ni.source_id = s.id AND ni.body IS NOT NULL AND ni.body <> '') AS items_with_body
              FROM sources s LEFT JOIN news_sources n ON n.feed_url = s.url WHERE s.active = 1 ORDER BY s.name`);
-        const items = await safeAll(env, "SELECT id, source_name, title, link, published_at, fetched_at, thread_id FROM news_items ORDER BY COALESCE(published_at, fetched_at) DESC LIMIT 60");
+        const items = await safeAll(env, "SELECT id, source_name, title, link, published_at, fetched_at, thread_id FROM news_items WHERE excluded IS NULL ORDER BY COALESCE(published_at, fetched_at) DESC LIMIT 60");
         const threads = await safeAll(env, "SELECT id, title, item_count, source_count, importance, importance_reason, first_seen, last_seen FROM threads WHERE item_count >= 2 ORDER BY importance DESC, last_seen DESC LIMIT 25");
         for (const t of threads) {
           t.items = await safeAll(env, 'SELECT source_name, source_url, title, published_at FROM thread_items WHERE thread_id = ? ORDER BY added_at DESC LIMIT 8', t.id);
         }
-        const counts = await env.DB.prepare("SELECT (SELECT count(*) FROM news_items) AS items, (SELECT count(*) FROM news_items WHERE fetched_at >= datetime('now','-1 day')) AS today, (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM news_sources WHERE last_error IS NULL) AS sources_ok, (SELECT count(*) FROM news_sources WHERE last_error IS NOT NULL) AS sources_bad").first();
+        const counts = await env.DB.prepare("SELECT (SELECT count(*) FROM news_items WHERE excluded IS NULL) AS items, (SELECT count(*) FROM news_items WHERE excluded IS NULL AND fetched_at >= datetime('now','-1 day')) AS today, (SELECT count(*) FROM news_items WHERE excluded IS NOT NULL) AS excluded, (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM news_sources WHERE last_error IS NULL) AS sources_ok, (SELECT count(*) FROM news_sources WHERE last_error IS NOT NULL) AS sources_bad").first();
         return json({ generated_at: now(), counts, sources, items, threads });
       }
 
