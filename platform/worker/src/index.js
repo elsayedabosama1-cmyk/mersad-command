@@ -3000,6 +3000,10 @@ export default {
               has_token: pid ? acct.pages.some((p) => p.id === String(pid) && !!p.access_token) : false,
             };
           }),
+          page_refs: await safeAll(env,
+            "SELECT ref, page, count(*) AS n, min(checked_at) AS first_at, max(checked_at) AS last_at, sum(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS fails FROM item_checks WHERE scope = 'page' GROUP BY ref ORDER BY last_at DESC LIMIT 40"),
+          page_hours: await safeAll(env,
+            "SELECT substr(checked_at,1,13) AS h, count(*) AS n, count(DISTINCT ref) AS refs, sum(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS fails FROM item_checks WHERE scope = 'page' GROUP BY h ORDER BY h DESC LIMIT 12"),
           recent_page_checks: await safeAll(env,
             "SELECT ref, page, ok, reason, checked_at FROM item_checks WHERE scope = 'page' ORDER BY checked_at DESC LIMIT 40"),
           note: 'التوكنات بتتجاب من فيسبوك كل دورة وبتفضل في الذاكرة دقيقة، مش محفوظة في D1 ولا بترجع للمتصفح. الفحص هنا بيرجّع وجود التوكن وطوله بس.',
