@@ -4011,7 +4011,10 @@ export default {
       if (path === '/api/news' && method === 'GET') {
         await ensureTrack(env);
         const sources = await safeAll(env,
-          "SELECT s.id, s.name, s.url, n.last_fetch_at, n.last_ok_at, n.last_count, n.last_error FROM sources s LEFT JOIN news_sources n ON n.feed_url = s.url WHERE s.active = 1 ORDER BY s.name");
+          `SELECT s.id, s.name, s.url, n.last_fetch_at, n.last_ok_at, n.last_count, n.last_error,
+                  (SELECT count(*) FROM news_items ni WHERE ni.source_id = s.id) AS items,
+                  (SELECT count(*) FROM news_items ni WHERE ni.source_id = s.id AND ni.body IS NOT NULL AND ni.body <> '') AS items_with_body
+             FROM sources s LEFT JOIN news_sources n ON n.feed_url = s.url WHERE s.active = 1 ORDER BY s.name`);
         const items = await safeAll(env, "SELECT id, source_name, title, link, published_at, fetched_at, thread_id FROM news_items ORDER BY COALESCE(published_at, fetched_at) DESC LIMIT 60");
         const threads = await safeAll(env, "SELECT id, title, item_count, source_count, importance, importance_reason, first_seen, last_seen FROM threads WHERE item_count >= 2 ORDER BY importance DESC, last_seen DESC LIMIT 25");
         for (const t of threads) {
