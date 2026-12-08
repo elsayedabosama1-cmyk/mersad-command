@@ -117,6 +117,21 @@ const CAIRO_TODAY = CAIRO_DAY + " = date('now', '+2 hours')";
 const safeAll = async (env, sql, ...args) => {
   try { return (await env.DB.prepare(sql).bind(...args).all()).results || []; } catch (e) { return []; }
 };
+// بنود الخيوط: استعلام واحد لكل الخيوط بدل استعلام لكل خيط (كان لحد ٢٥ قراءة لفتح الصفحة).
+async function attachThreadItems(env, threads, per) {
+  const n = per || 8;
+  for (const t of threads) t.items = [];
+  if (!threads.length) return threads;
+  const ids = threads.map((t) => t.id);
+  const ph = ids.map(() => '?').join(',');
+  const rows = await safeAll(env,
+    `SELECT thread_id, source_name, source_url, title, published_at, added_at
+       FROM thread_items WHERE thread_id IN (${ph}) ORDER BY added_at DESC`, ...ids);
+  const by = {};
+  for (const r of rows) (by[r.thread_id] = by[r.thread_id] || []).push(r);
+  for (const t of threads) t.items = (by[t.id] || []).slice(0, n);
+  return threads;
+}
 const safeFirst = async (env, sql, ...args) => {
   try { return await env.DB.prepare(sql).bind(...args).first(); } catch (e) { return null; }
 };
@@ -572,6 +587,27 @@ const splitSql = (sql) => {
   if (cur.trim()) out.push(cur.trim());
   return out;
 };
+// تنفيذ المخطط على دفعات، ولو دفعة فيها عبارة واحدة قديمة (زي ALTER TABLE لعمود موجود)
+// ما نفشّلش التهيئة كلها: بنرجع ننفّذها واحدة واحدة ونتجاهل «الموجود بالفعل» بس.
+const runSchemaTolerant = async (env, stmts) => {
+  const skipped = [];
+  for (let i = 0; i < stmts.length; i += 40) {
+    const chunk = stmts.slice(i, i + 40);
+    try {
+      await env.DB.batch(chunk.map((s) => env.DB.prepare(s)));
+      continue;
+    } catch (_) { /* الدفعة فيها عبارة قديمة: نعيدها واحدة واحدة */ }
+    for (const st of chunk) {
+      try { await env.DB.prepare(st).run(); }
+      catch (e) {
+        const m = String((e && e.message) || e);
+        if (/duplicate column name|already exists/i.test(m)) { skipped.push(m); continue; }
+        throw e;
+      }
+    }
+  }
+  return skipped.length;
+};
 const applySchemaAndSeed = async (env) => {
   // D1 does not support CREATE TRIGGER (its parser reads the trigger body's BEGIN as a
   // transaction statement and refuses). The invariants those triggers express are enforced
@@ -579,16 +615,12 @@ const applySchemaAndSeed = async (env) => {
   const all = splitSql(await grabSql(env, '001_schema.sql'));
   const triggers = all.filter((s) => /^create\s+trigger/i.test(s));
   const schema = all.filter((s) => !/^create\s+trigger/i.test(s));
-  for (let i = 0; i < schema.length; i += 40) {
-    await env.DB.batch(schema.slice(i, i + 40).map((s) => env.DB.prepare(s)));
-  }
+  await runSchemaTolerant(env, schema);
   const have = await env.DB.prepare('SELECT count(*) AS n FROM content_items').first();
   let seeded = 0;
   if (!have || !have.n) {
     const seed = splitSql(await grabSql(env, '002_seed.sql'));
-    for (let i = 0; i < seed.length; i += 40) {
-      await env.DB.batch(seed.slice(i, i + 40).map((s) => env.DB.prepare(s)));
-    }
+    await runSchemaTolerant(env, seed);
     seeded = seed.length;
   }
   return { schema: schema.length, triggers_skipped: triggers.length, seeded };
@@ -600,7 +632,15 @@ async function ensureInit(env) {
     await env.DB.prepare('SELECT 1 AS ok FROM users LIMIT 1').first();
     INIT_DONE = true;
     return null;
-  } catch (_) {
+  } catch (e) {
+    const m = String((e && e.message) || e);
+    // «مفيش جدول» معناها قاعدة فاضية ونطبق المخطط. أي عطل تاني (حصة القراءة خلصت، شبكة، عمود)
+    // مش معناه إن المخطط ناقص: ما نعيدش تطبيقه، وبنرجع خطأ واضح بدل ما نلف في حلقة فشل.
+    if (!/no such table|no such column/i.test(m)) {
+      const err = new Error(m);
+      err.db_unavailable = true;
+      throw err;
+    }
     const r = await applySchemaAndSeed(env);
     INIT_DONE = true;
     return r;
@@ -1874,7 +1914,7 @@ export default {
         try { await ensureInit(env); await ensureModules(env); }
         catch (e) {
           const m = String((e && e.message) || e);
-          // «العمود موجود بالفعل» مش عطل: المخطط سليم، ومايصحّش يقفل كل المسارات ويقفل الدخول
+          if (e && e.db_unavailable) return json({ error: 'قاعدة البيانات مش متاحة دلوقتي، جرّب بعد شوية', detail: m }, 503);
           if (!/duplicate column name/i.test(m)) return json({ error: 'init failed', detail: m }, 500);
         }
       }
@@ -1913,17 +1953,20 @@ export default {
         body = await request.json().catch(() => ({}));
       }
 
+      // التهيئة بقت بتعمل لينك دخول للمالك بدل ما تحط باسورد. لازم SETUP_KEY يكون متظبط
+      // في العامل، وإلا المسار ده يبقى مقفول (ماينفعش أي حد يعمل لينك مالك لنفسه).
       if (path === '/api/setup' && method === 'POST') {
-        const expected = env.SETUP_KEY || '';
-        if (expected && String(body.key || '') !== expected) throw new Error('invalid setup key');
-        const email = String(body.email || '').trim().toLowerCase();
-        const owner = await env.DB.prepare("SELECT * FROM users WHERE lower(email) = ? AND role = 'owner'").bind(email).first();
-        if (!owner) throw new Error('owner not found');
-        if (owner.password_hash) throw new Error('owner already has a password');
-        const hash = await hashPassword(String(body.password || ''));
-        await env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(hash, owner.id).run();
-        await audit(env, owner.email, 'auth.setup', 'users', owner.id);
-        return json({ ok: true });
+        const expected = String(env.SETUP_KEY || '');
+        if (!expected) return json({ error: 'setup مقفول: ظبط SETUP_KEY في العامل الأول' }, 403);
+        if (String(body.key || '') !== expected) return json({ error: 'invalid setup key' }, 403);
+        const owner = await env.DB.prepare("SELECT id, email, name, role FROM users WHERE role = 'owner' AND active = 1 ORDER BY id LIMIT 1").first();
+        if (!owner) return json({ error: 'owner not found' }, 404);
+        await ensureLinksTable(env);
+        const raw = 'ml_' + randHex(24);
+        const ins = await env.DB.prepare('INSERT INTO login_links (token_hash, user_id, label, created_at) VALUES (?,?,?,?)')
+          .bind(await sha256hex(raw), owner.id, 'setup link', now()).run();
+        await audit(env, owner.email, 'auth.link_create', 'login_links', ins.meta.last_row_id, 'setup');
+        return json({ ok: true, id: ins.meta.last_row_id, url: `${url.origin}/login?t=${raw}` }, 201);
       }
 
       // تبديل رمز الرابط بجلسة. آمن للتكرار: كل فتح يفتح جلسة سليمة، ولا يُستهلك الرمز.
@@ -1946,19 +1989,9 @@ export default {
         return json({ token: s.token, expires_at: s.expires_at, session_days: SESSION_DAYS, user: { id: user.id, email: user.email, name: user.name, role: user.role } });
       }
 
+      // الباسورد اتشال من المنصة نهائي (قرار صاحبها، 8 ديسمبر): الدخول بلينك مباشر بس.
       if (path === '/api/sessions' && method === 'POST') {
-        const email = String(body.email || '').trim().toLowerCase();
-        const user = await env.DB.prepare('SELECT * FROM users WHERE lower(email) = ?').bind(email).first();
-        if (!user || !user.active || !(await verifyPassword(user.password_hash, String(body.password || '')))) {
-          return json({ error: 'invalid credentials' }, 401);
-        }
-        const token = [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('');
-        const expires = new Date(Date.now() + SESSION_MS).toISOString();
-        await env.DB.prepare('INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?,?,?)')
-          .bind(await sha256hex(token), user.id, expires)
-          .run();
-        await audit(env, user.email, 'auth.login', 'users', user.id);
-        return json({ token, expires_at: expires, session_days: SESSION_DAYS, user: { id: user.id, email: user.email, name: user.name, role: user.role } });
+        return json({ error: 'الدخول على منصة مرصد بلينك مباشر بس. اطلب رابط جديد من المالك.' }, 410);
       }
 
       // كل ما يلي يتطلب جلسة
@@ -2006,14 +2039,7 @@ export default {
       }
 
       if (path === '/api/me/password' && method === 'POST') {
-        const current = String(body.current || '');
-        const next = String(body.next || '');
-        const full = await env.DB.prepare('SELECT id, email, password_hash FROM users WHERE id = ?').bind(me.id).first();
-        if (!full || !(await verifyPassword(full.password_hash, current))) return json({ error: 'current password is wrong' }, 403);
-        if (next.length < 10) return json({ error: 'new password must be at least 10 characters' }, 400);
-        await env.DB.prepare('UPDATE users SET password_hash = ? WHERE id = ?').bind(await hashPassword(next), me.id).run();
-        await audit(env, me.email, 'auth.password', 'users', me.id);
-        return json({ ok: true, sessions_kept: true });
+        return json({ error: 'المنصة مابقالهاش باسورد. الدخول برابط مباشر بس.' }, 410);
       }
 
       if (path === '/api/sessions' && method === 'DELETE') {
@@ -4477,9 +4503,7 @@ export default {
         }
         const items = await safeAll(env, "SELECT id, source_name, title, link, published_at, fetched_at, thread_id FROM news_items WHERE excluded IS NULL ORDER BY COALESCE(published_at, fetched_at) DESC LIMIT 60");
         const threads = await safeAll(env, "SELECT id, title, item_count, source_count, importance, importance_reason, first_seen, last_seen FROM threads WHERE item_count >= 2 ORDER BY importance DESC, last_seen DESC LIMIT 25");
-        for (const t of threads) {
-          t.items = await safeAll(env, 'SELECT source_name, source_url, title, published_at FROM thread_items WHERE thread_id = ? ORDER BY added_at DESC LIMIT 8', t.id);
-        }
+        await attachThreadItems(env, threads, 8);
         // الأرقام كانت بتتحسب بست قراءات كاملة لجدول الأخبار في كل نداء. قراءة واحدة بتمريرة واحدة،
         // ولو حصل أي خطأ في الصيغة بنرجع للاستعلام القديم بدل ما الصفحة تقع.
         let counts = null;
@@ -4656,9 +4680,7 @@ export default {
         stats.hit_rate = decided ? Math.round((stats.right / decided) * 1000) / 10 : null;
         const ready = await env.DB.prepare("SELECT count(*) AS n FROM threads t WHERE t.item_count >= 3 AND t.source_count >= 2 AND NOT EXISTS (SELECT 1 FROM forecasts f WHERE f.thread_id = t.id AND f.status = 'open')").first();
         const threads = await safeAll(env, 'SELECT id, title, item_count, source_count, importance, importance_reason FROM threads WHERE item_count >= 2 ORDER BY importance DESC, last_seen DESC LIMIT 20');
-        for (const t of threads) {
-          t.items = await safeAll(env, 'SELECT source_name, source_url, title, published_at FROM thread_items WHERE thread_id = ? ORDER BY added_at DESC LIMIT 8', t.id);
-        }
+        await attachThreadItems(env, threads, 8);
         return json({ generated_at: now(), ai: { bound: !!env.AI, model: AI_MODEL }, stats, ready_threads: (ready && ready.n) || 0, forecasts: rows, threads });
       }
 
@@ -4729,7 +4751,7 @@ async function me(tok){try{var r=await fetch('/api/me',{headers:{authorization:'
 (async function(){
   var cur=localStorage.getItem(K);
   if(cur&&await me(cur)){strip();say('أنت داخل بالفعل…');location.replace('/');return}
-  if(!t){stop();say('الرابط غير مكتمل: الرمز ناقص.');document.getElementById('act').innerHTML='<a href="/">فتح صفحة الدخول</a>';return}
+  if(!t){stop();say('الرابط ناقص أو انتهى — اطلب رابط جديد من المالك.');document.getElementById('act').innerHTML='<a href="/">رجوع للمنصة</a>';return}
   try{
     var r=await fetch('/api/auth/login-link',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({t:t})});
     var j=await r.json().catch(function(){return{}});
@@ -4738,8 +4760,8 @@ async function me(tok){try{var r=await fetch('/api/me',{headers:{authorization:'
     say('تم الدخول: '+(j.user&&j.user.role==='owner'?'المالك':(j.user&&j.user.name)||''));
     location.replace('/');
   }catch(e){
-    stop();say('تعذّر الدخول من هذا الرابط: '+e.message);
-    document.getElementById('act').innerHTML='<a href="/">فتح صفحة الدخول بكلمة السر</a>';
+    stop();say('الرابط انتهى أو مش صالح — اطلب رابط جديد من المالك.');
+    document.getElementById('act').innerHTML='<span style="color:#9aa8c6;font-size:12px">'+String(e.message||"").slice(0,80)+'</span>';
   }
 })();
 </script></body></html>`;

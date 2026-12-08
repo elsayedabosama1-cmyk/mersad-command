@@ -297,16 +297,14 @@ function uploadWithTimeout(url,opts,ms){
 }
 var ST={tab:null,q:'',offset:0,at:0,acc:null,proj:null,scenes:[],sel:0,dirty:false,vurl:null};
 
+// الدخول على المنصة بلينك مباشر بس، مفيش شاشة باسورد (قرار صاحب المنصة، 8 ديسمبر).
 function loginView(msg){
  q('#nav').innerHTML='';q('#who').innerHTML='';
- q('#app').innerHTML='<div class="card"><h3>دخول المالك</h3><p class="sub">سجّل الدخول للوصول إلى مركز القيادة.</p>'+
- '<label>البريد الإلكتروني</label><input id="em" type="email" dir="ltr" autocomplete="username">'+
- '<label>كلمة السر</label><input id="pw" type="password" autocomplete="current-password">'+
- '<div class="btns"><button class="act" id="go">دخول</button></div><div class="err" id="err">'+esc(msg||'')+'</div></div>';
- q('#go').onclick=function(){q('#err').textContent='';
-  api('/api/sessions',{method:'POST',body:{email:q('#em').value.trim(),password:q('#pw').value}})
-  .then(function(r){localStorage.setItem(K,r.token);boot()})
-  .catch(function(e){q('#err').textContent='تعذّر الدخول: '+e.message})};
+ var m=msg?String(msg):'';
+ q('#app').innerHTML='<div class="card"><h3>الدخول على المنصة</h3>'+
+  '<p class="sub">الدخول على منصة مرصد بلينك مباشر بس، مفيش باسورد.</p>'+
+  (m?'<div class="err">'+esc(m)+'</div>':'')+
+  '<p class="sub">لو اللينك انتهى أو مش صالح، اطلب من المالك لينك جديد.</p></div>';
 }
 var NCOL={
  home:['#ff9a6b','#a8330f'], studio:['#a78bfa','#4c1d95'], week:['#2dd4bf','#0f766e'],
