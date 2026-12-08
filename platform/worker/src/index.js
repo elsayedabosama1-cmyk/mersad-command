@@ -1030,18 +1030,22 @@ async function runNews(env, maxSources) {
     if (!/^https?:\/\//.test(feed)) {
       err = 'المصدر مالوش رابط خلاصة';
     } else {
-      try {
-        const ctl = new AbortController();
-        const timer = setTimeout(() => ctl.abort(), 6000);
-        const r = await fetch(feed, {
-          signal: ctl.signal,
-          headers: { 'user-agent': 'MersadBot/1.0', accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
-        });
-        clearTimeout(timer);
-        if (!r.ok) err = 'HTTP ' + r.status;
-        else xml = await r.text();
-      } catch (e) {
-        err = String((e && e.message) || e);
+      // مهلة أطول ومحاولة تانية: خلاصات جوجل نيوز كانت بتتقطع عند ٦ ثواني
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        err = null;
+        try {
+          const ctl = new AbortController();
+          const timer = setTimeout(() => ctl.abort(), 15000);
+          const r = await fetch(feed, {
+            signal: ctl.signal,
+            headers: { 'user-agent': 'MersadBot/1.0', accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
+          });
+          clearTimeout(timer);
+          if (!r.ok) err = 'HTTP ' + r.status;
+          else { xml = await r.text(); err = null; break; }
+        } catch (e) {
+          err = String((e && e.message) || e);
+        }
       }
     }
     const items = xml ? parseFeed(xml) : [];
@@ -2618,6 +2622,50 @@ export default {
           .bind(id, JSON.stringify({}), now()).run();
         await audit(env, me.email, 'source.delete', 'sources', id, row.name);
         return json({ ok: true, deleted: id });
+      }
+      // تعبئة أرشيف بحث ووردبريس مرة واحدة: بيمشي على الصفحات كلها لحد ما تخلص
+      if (path === '/api/news/backfill-wp' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const sid = Number(body.source_id || 0);
+        const term = String(body.term || '').trim();
+        const perPage = Math.min(Math.max(Number(body.per_page) || 100, 1), 100);
+        const maxPages = Math.min(Math.max(Number(body.max_pages) || 6, 1), 20);
+        if (!sid || !term) return json({ error: 'source_id و term مطلوبين' }, 400);
+        const src = await env.DB.prepare('SELECT id, name, url FROM sources WHERE id = ?').bind(sid).first();
+        if (!src) return json({ error: 'المصدر غير موجود' }, 404);
+        let stored = 0, pages = 0, total = null, err = null;
+        for (let page = 1; page <= maxPages; page++) {
+          const u = String(src.url) + (String(src.url).indexOf('?') < 0 ? '?' : '&') + 'search=' + encodeURIComponent(term) +
+            '&per_page=' + perPage + '&page=' + page + '&orderby=date&order=desc&_fields=id,link,title,date,content';
+          try {
+            const ctl = new AbortController();
+            const timer = setTimeout(() => ctl.abort(), 15000);
+            const r = await fetch(u, { signal: ctl.signal, headers: { 'user-agent': 'MersadBot/1.0', accept: 'application/json' } });
+            clearTimeout(timer);
+            if (r.headers.get('x-wp-total')) total = Number(r.headers.get('x-wp-total')) || total;
+            if (!r.ok) { err = 'HTTP ' + r.status; break; }
+            const arr = await r.json().catch(() => null);
+            if (!Array.isArray(arr) || !arr.length) break;
+            pages++;
+            const stmts = [];
+            for (const po of arr) {
+              const title = stripHtml((po.title && po.title.rendered) || '');
+              if (!title) continue;
+              const ref = src.id + ':wp:' + String(po.id || '');
+              stmts.push(env.DB.prepare('INSERT INTO news_items (ref, source_id, source_name, title, link, published_at, fetched_at, body) VALUES (?,?,?,?,?,?,?,?) ' +
+                'ON CONFLICT(ref) DO UPDATE SET body = CASE WHEN news_items.body IS NULL OR news_items.body = \'\' THEN excluded.body ELSE news_items.body END')
+                .bind(ref, src.id, src.name, title.slice(0, 300), po.link || null, po.date ? new Date(po.date).toISOString() : null, now(),
+                  stripHtml((po.content && po.content.rendered) || '').slice(0, 4000) || null));
+            }
+            for (let i = 0; i < stmts.length; i += 25) {
+              const res = await env.DB.batch(stmts.slice(i, i + 25));
+              for (const x of res) stored += (x.meta && x.meta.changes) || 0;
+            }
+            if (arr.length < perPage) break;
+          } catch (e) { err = String((e && e.message) || e); break; }
+        }
+        await audit(env, me.email, 'news.backfill', 'sources', sid, term + ' stored ' + stored);
+        return json({ ok: !err, source_id: sid, term, pages, stored, total_from_site: total, error: err });
       }
       if ((m = path.match(/^\/api\/news\/purge-source\/(\d+)$/)) && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
