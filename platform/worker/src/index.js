@@ -4507,7 +4507,7 @@ export default {
       if (path === '/api/diag/forecast-archive' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
         const id = Number(body.id) || 0;
-        if (!id) return json({ error: 'محتاج id' }, 400);
+        if (!id && body.all !== true) return json({ error: 'محتاج id أو all:true' }, 400);
         if (body.all === true) {
           const noteAll = String(body.note || 'اتأرشف: اتعمل قبل ما يبقى فيه فحص للتوقعات، ومش قابل للفحص').slice(0, 300);
           const before = await env.DB.prepare("SELECT count(*) AS n, max(created_at) AS last FROM forecasts WHERE status = 'open'").first();
