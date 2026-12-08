@@ -3785,13 +3785,21 @@ export default {
             avg_news_s: avgOf(d.news), max_news_s: d.news.length ? Math.round(Math.max.apply(null, d.news)) : null,
           };
         });
+        // حدود فيسبوك على قراءة الأرقام: بنعدّها لكل صفحة من سجل الفحوص نفسها، مش من الذاكرة
+        let insightLimits = [];
+        try {
+          insightLimits = await safeAll(env,
+            "SELECT page, count(*) AS n, min(checked_at) AS first_at, max(checked_at) AS last_at FROM item_checks " +
+            "WHERE scope = 'page' AND ok = 0 AND reason LIKE '%rate limit%' AND checked_at >= datetime('now','-7 days') " +
+            "GROUP BY page ORDER BY n DESC LIMIT 20");
+        } catch (_) { insightLimits = []; }
         let queue = null;
         try {
           await ensureJobRequests(env);
           const q = await env.DB.prepare('SELECT id, status, requested_at, started_at, finished_at, wait_s, run_s, note FROM job_requests ORDER BY id DESC LIMIT 1').first();
           queue = q || null;
         } catch (_) { queue = null; }
-        return json({ ok: true, stats, runs: parsed, tasks_open: open ? Number(open.n) || 0 : 0, daily, queue });
+        return json({ ok: true, stats, runs: parsed, tasks_open: open ? Number(open.n) || 0 : 0, daily, queue, insight_limits: insightLimits });
       }
 
       // ===== بحث في المنصة كلها: من نفس الجداول اللي فيها الشغل الحقيقي =====
