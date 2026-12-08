@@ -1005,6 +1005,22 @@ async function ensureNewsCols(env) {
   NEWS_COLS_READY = true;
 }
 
+// وكيل متصفح: بعض المواقع بترفض الوكلاء الغريبة (الشرق للأعمال ردّت 403 على MersadBot)
+const NEWS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+// بنحوّل أي مصدر مش RSS (API أو صفحة HTML) لخلاصة مؤقتة، عشان مسار الحفظ والتجميع يفضل واحد لكل المصادر
+function toRssXml(name, rows) {
+  const c = (t) => '<![CDATA[' + String(t == null ? '' : t).replace(/]]>/g, ']]]]><![CDATA[>') + ']]>';
+  return '<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>' + c(name) + '</title>' +
+    rows.map((r) => '<item><title>' + c(r.t) + '</title><link>' + c(r.l) + '</link><pubDate>' + c(r.d) + '</pubDate><description>' + c(r.b) + '</description></item>').join('') +
+    '</channel></rss>';
+}
+// نص الخبر الكامل من JSON-LD في صفحة المقال (مواقع مش ووردبريس بتحط articleBody هناك)
+function jsonLdBody(html) {
+  const m = String(html || '').match(/"articleBody"\s*:\s*"((?:[^"\\]|\\.)*)"/);
+  if (!m) return null;
+  try { return stripHtml(JSON.parse('"' + m[1] + '"')).slice(0, 4000) || null; } catch (_) { return null; }
+}
+const ALMAL_MAX_NEW = 10;
 async function runNews(env, maxSources) {
   await ensureTrack(env);
   const lim = Number(maxSources) || NEWS_PER_RUN;
@@ -1022,6 +1038,7 @@ async function runNews(env, maxSources) {
     const feed = String(s.url || '');
     let xml = '';
     let err = null;
+    let okNoNew = false;
     // مصدر من نوع بحث ووردبريس: بنقرأ الـ REST API بدل الخلاصة، لأن خلاصة الموقع العام بتشيل حاجات مالهاش علاقة
     // جدول المصادر بيقبل أنواع محددة بس، فبنعرف مصدر بحث ووردبريس من رابطه بدل ما نغيّر قيد الجدول
     if (String(s.kind || '') === 'wp_search' || /\/wp-json\/wp\/v2\/posts/.test(feed)) {
@@ -1077,6 +1094,74 @@ async function runNews(env, maxSources) {
         .bind(feed, s.id, s.name, now(), err ? null : now(), wpItems.length, err || null).run();
       continue;
     }
+    // الشرق للأعمال: خلاصتهم واقفة ورا تحدي Cloudflare، والـ API العام بيرد من المنصة، فبنقرا الـ API
+    if (/api-business\.asharqbusiness\.com/.test(feed)) {
+      try {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 15000);
+        const r = await fetch(feed, { signal: ctl.signal, headers: { 'user-agent': NEWS_UA, accept: 'application/json' } });
+        clearTimeout(timer);
+        if (!r.ok) err = 'HTTP ' + r.status;
+        else {
+          const j = await r.json().catch(() => null);
+          const arr = (j && j.data && j.data.articles) || [];
+          const rr = arr.map((a) => ({
+            t: String(a.title || '').trim(),
+            l: a.slug ? 'https://www.asharqbusiness.com' + String(a.slug) : '',
+            d: a.publishedAt || '',
+            b: String(a.description || '').trim(),
+          })).filter((x) => x.t);
+          if (!rr.length) err = 'الـ API رجع من غير مقالات';
+          else xml = toRssXml(s.name, rr);
+        }
+      } catch (e) { err = String((e && e.message) || e); }
+    } else if (/^https?:\/\/(www\.)?almalnews\.com\/?$/.test(feed)) {
+      // المال: مفيش خلاصة خالص، فبنقرا الرئيسية مرة كل دورة، وبناخد الروابط الجديدة بس، والنص الكامل من JSON-LD
+      try {
+        const ctl = new AbortController();
+        const timer = setTimeout(() => ctl.abort(), 15000);
+        const r = await fetch(feed, { signal: ctl.signal, headers: { 'user-agent': NEWS_UA, accept: 'text/html' } });
+        clearTimeout(timer);
+        if (!r.ok) err = 'HTTP ' + r.status;
+        else {
+          const html = await r.text();
+          const cand = [];
+          const seenLink = {};
+          const re = /href="\/(\d{6,8})\/([^"#?]*)"/g;
+          let m;
+          while ((m = re.exec(html))) {
+            const id = m[1];
+            if (seenLink[id]) continue;
+            seenLink[id] = 1;
+            cand.push({ id: id, link: 'https://www.almalnews.com/' + id + '/' });
+          }
+          const known = await safeAll(env, 'SELECT link FROM news_items WHERE source_id = ?', s.id);
+          const have = {};
+          known.forEach((k) => { have[String(k.link || '')] = 1; });
+          const fresh = cand.filter((c) => !have[c.link]).slice(0, ALMAL_MAX_NEW);
+          const rr = [];
+          for (const c of fresh) {
+            if (Date.now() > deadline) break;
+            try {
+              const c2 = new AbortController();
+              const t2 = setTimeout(() => c2.abort(), 12000);
+              const r2 = await fetch(c.link, { signal: c2.signal, headers: { 'user-agent': NEWS_UA, accept: 'text/html' } });
+              clearTimeout(t2);
+              if (!r2.ok) continue;
+              const page = await r2.text();
+              const tm = page.match(/<meta[^>]+property="og:title"[^>]+content="([^"]*)"/) || page.match(/<title>([^<]*)<\/title>/);
+              const dm = page.match(/"(?:datePublished|dateCreated)"\s*:\s*"([^"]+)"/);
+              const title = stripHtml(tm ? tm[1] : '').trim();
+              if (!title) continue;
+              rr.push({ t: title, l: c.link, d: dm ? dm[1] : '', b: jsonLdBody(page) || '' });
+            } catch (_) { /* مقال واحد فشل مش بيوقف المصدر */ }
+          }
+          if (!rr.length && !fresh.length) okNoNew = true;
+          else if (!rr.length) err = 'الروابط الجديدة ما اتقريتش';
+          else xml = toRssXml(s.name, rr);
+        }
+      } catch (e) { err = String((e && e.message) || e); }
+    }
     if (!/^https?:\/\//.test(feed)) {
       err = 'المصدر مالوش رابط خلاصة';
     } else {
@@ -1089,7 +1174,7 @@ async function runNews(env, maxSources) {
           const r = await fetch(feed, {
             signal: ctl.signal,
             // بعض الخلاصات بترفض أي وكيل مش متصفح وترجع 403 (زي الشرق للأعمال)، فبنبعت وكيل متصفح
-            headers: { 'user-agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
+            headers: { 'user-agent': NEWS_UA, accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
           });
           clearTimeout(timer);
           if (!r.ok) err = 'HTTP ' + r.status;
@@ -1102,7 +1187,7 @@ async function runNews(env, maxSources) {
       }
     }
     const items = xml ? parseFeed(xml) : [];
-    if (!err && !items.length) err = 'الخلاصة رجعت من غير أي مادة';
+    if (!err && !items.length && !okNoNew) err = 'الخلاصة رجعت من غير أي مادة';
     const stmts = [];
     for (const it of items) {
       const ref = s.id + ':' + String(it.link || it.title).slice(0, 180);
@@ -4055,7 +4140,7 @@ export default {
         for (const t of threads) {
           t.items = await safeAll(env, 'SELECT source_name, source_url, title, published_at FROM thread_items WHERE thread_id = ? ORDER BY added_at DESC LIMIT 8', t.id);
         }
-        const counts = await env.DB.prepare("SELECT (SELECT count(*) FROM news_items WHERE excluded IS NULL) AS items, (SELECT count(*) FROM news_items WHERE excluded IS NULL AND fetched_at >= datetime('now','-1 day')) AS today, (SELECT count(*) FROM news_items WHERE excluded IS NOT NULL) AS excluded, (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM news_sources WHERE last_error IS NULL) AS sources_ok, (SELECT count(*) FROM news_sources WHERE last_error IS NOT NULL) AS sources_bad").first();
+        const counts = await env.DB.prepare("SELECT (SELECT count(*) FROM news_items WHERE excluded IS NULL) AS items, (SELECT count(*) FROM news_items WHERE excluded IS NULL AND fetched_at >= datetime('now','-1 day')) AS today, (SELECT count(*) FROM news_items WHERE excluded IS NOT NULL) AS excluded, (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM news_sources WHERE last_error IS NULL) AS sources_ok, (SELECT count(*) FROM news_sources WHERE last_error IS NOT NULL) AS sources_bad, (SELECT count(*) FROM news_items WHERE excluded IS NULL AND body IS NOT NULL AND length(body) > 40) AS with_body, (SELECT round(100.0 * sum(CASE WHEN excluded IS NULL AND body IS NOT NULL AND length(body) > 40 THEN 1 ELSE 0 END) / max(1, sum(CASE WHEN excluded IS NULL THEN 1 ELSE 0 END)), 1) FROM news_items) AS body_pct").first();
         return json({ generated_at: now(), counts, sources, items, threads });
       }
 
