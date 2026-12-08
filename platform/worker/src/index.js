@@ -4508,6 +4508,13 @@ export default {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
         const id = Number(body.id) || 0;
         if (!id) return json({ error: 'محتاج id' }, 400);
+        if (body.all === true) {
+          const noteAll = String(body.note || 'اتأرشف: اتعمل قبل ما يبقى فيه فحص للتوقعات، ومش قابل للفحص').slice(0, 300);
+          const before = await env.DB.prepare("SELECT count(*) AS n, max(created_at) AS last FROM forecasts WHERE status = 'open'").first();
+          const r = await env.DB.prepare("UPDATE forecasts SET status = 'archived', score_note = ? WHERE status = 'open'").bind(noteAll).run();
+          await audit(env, me.email, 'forecast.archive_all', 'forecasts', null, 'archived ' + ((r.meta && r.meta.changes) || 0));
+          return json({ ok: true, all: true, archived: (r.meta && r.meta.changes) || 0, open_before: (before && before.n) || 0, newest_created_at: (before && before.last) || null, note: noteAll });
+        }
         const f = await env.DB.prepare('SELECT id, status, scenario_ar FROM forecasts WHERE id = ?').bind(id).first();
         if (!f) return json({ error: 'مفيش توقع بالرقم ده' }, 404);
         const note = String(body.note || 'اتأرشف: اتعمل قبل ما يبقى فيه فحص للتوقعات، ومش قابل للفحص').slice(0, 300);

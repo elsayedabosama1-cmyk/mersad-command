@@ -2300,7 +2300,9 @@ function forecastView(){
   var open=d.forecasts.filter(function(f){return f.status==='open'});
   var scored=d.forecasts.filter(function(f){return f.status!=='open'});
   s+='<div class="sec">توقعات مفتوحة ('+ar(open.length)+')</div>';
-  if(!open.length)s+='<div class="card empty">مفيش توقعات مفتوحة دلوقتي. اضغط «ولّد توقعات» لو فيه خيوط جاهزة.</div>';
+  if(!open.length)s+='<div class="card empty"><b>مفيش توقع عدّى الفحص لسه.</b><br>'+
+   'القاعدة اللي بيمشي عليها الموديل: التوقع لازم يقول حدث هيحصل، ومكتوب فيه ميعاد، وعلامات تثبته بميعاد، وشرط يبطله بميعاد، ومن غير كلام مطاط زي «بشكل كبير» أو «الأيام الجاية». '+
+   'أي توقع مش كامل كده بيترفض وما بيتسجلش، فالصفحة فاضية عن قصد — ده معيار، مش عطل.</div>';
   open.forEach(function(f){s+=forecastCard(f,false)});
   s+='<div class="sec">توقعات اتصححت ('+ar(scored.length)+')</div>';
   if(!scored.length)s+='<div class="card empty">لسه مفيش توقع وصل ميعاده.</div>';
