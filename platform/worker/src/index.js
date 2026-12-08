@@ -763,7 +763,7 @@ async function fbPageDaily(env, page) {
   if (!t) return { ok: false, reason: 'مفيش توكن للصفحة دي' };
   try {
     const u = FB_API + '/' + page.id + '/insights?metric=page_post_engagements,page_views_total,page_follows&period=day&date_preset=last_2d&access_token=' + encodeURIComponent(t);
-    const r = await fetch(u);
+    const r = await cfetch(u);
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.error) return { ok: false, reason: String((j.error && j.error.message) || ('HTTP ' + r.status)) };
     const pick = (name) => {
@@ -813,7 +813,7 @@ async function fbPostCounts(env, page, postId) {
   try {
     const u = FB_API + '/' + encodeURIComponent(postId) +
       '?fields=reactions.summary(total_count).limit(0),comments.summary(true).limit(0),shares,insights.metric(post_clicks)&access_token=' + encodeURIComponent(t);
-    const r = await fetch(u);
+    const r = await cfetch(u);
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.error) return { ok: false, reason: String((j.error && j.error.message) || ('HTTP ' + r.status)) };
     const ins = (j.insights && j.insights.data) || [];
@@ -1005,6 +1005,19 @@ async function ensureNewsCols(env) {
   NEWS_COLS_READY = true;
 }
 
+// سقف طلبات الشبكة في التشغيلة الواحدة عند Cloudflare هو ٥٠، وده القيد الحقيقي مش الـ٦٠ ثانية.
+// بنحجز جزء للمراحل اللي بعد الأخبار، وبنسجّل اللي اتصرف فعلاً كل دورة.
+const SUBREQ_CAP = 50;
+const SUBREQ_RESERVE = 10;
+const SUBREQ_TRACK_LIMIT = SUBREQ_CAP - SUBREQ_RESERVE - 10; // ٣٠: سقف مرحلة الرصد، والباقي للأخبار
+const SUB = { n: 0, limit: SUBREQ_CAP, skipped: 0 };
+// كل طلب شبكة في الدورة بيعدي من هنا، فلما نوصل للسقف بنرجع رد فاشل بدل ما نكسر التشغيلة
+async function cfetch(u, o) {
+  if (SUB.n >= SUB.limit) { SUB.skipped++; return new Response('{"error":"subreq_limit"}', { status: 599, headers: { 'content-type': 'application/json' } }); }
+  SUB.n++;
+  return fetch(u, o);
+}
+
 // وكيل متصفح: بعض المواقع بترفض الوكلاء الغريبة (الشرق للأعمال ردّت 403 على MersadBot)
 const NEWS_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 // بنحوّل أي مصدر مش RSS (API أو صفحة HTML) لخلاصة مؤقتة، عشان مسار الحفظ والتجميع يفضل واحد لكل المصادر
@@ -1035,7 +1048,7 @@ async function runNews(env, maxSources) {
   const cut = [];
   const deadline = Date.now() + NEWS_BUDGET_MS;
   for (const s of sources) {
-    if (Date.now() > deadline) { cut.push({ name: s.name, feed: String(s.url || ''), id: s.id }); continue; }
+    if (Date.now() > deadline || SUB.n >= SUB.limit) { cut.push({ name: s.name, feed: String(s.url || ''), id: s.id }); continue; }
     const feed = String(s.url || '');
     let xml = '';
     let err = null;
@@ -1050,7 +1063,7 @@ async function runNews(env, maxSources) {
           const u = feed + (feed.indexOf('?') < 0 ? '?' : '&') + 'search=' + encodeURIComponent(term) + '&per_page=20&orderby=date&_fields=id,link,title,date,content';
           const ctl = new AbortController();
           const timer = setTimeout(() => ctl.abort(), 8000);
-          const r = await fetch(u, { signal: ctl.signal, headers: { 'user-agent': 'MersadBot/1.0', accept: 'application/json' } });
+          const r = await cfetch(u, { signal: ctl.signal, headers: { 'user-agent': 'MersadBot/1.0', accept: 'application/json' } });
           clearTimeout(timer);
           if (!r.ok) { err = 'HTTP ' + r.status; continue; }
           const arr = await r.json().catch(() => null);
@@ -1101,7 +1114,7 @@ async function runNews(env, maxSources) {
       try {
         const ctl = new AbortController();
         const timer = setTimeout(() => ctl.abort(), 15000);
-        const r = await fetch(feed, { signal: ctl.signal, headers: { 'user-agent': NEWS_UA, accept: 'application/json' } });
+        const r = await cfetch(feed, { signal: ctl.signal, headers: { 'user-agent': NEWS_UA, accept: 'application/json' } });
         clearTimeout(timer);
         if (!r.ok) err = 'HTTP ' + r.status;
         else {
@@ -1122,7 +1135,7 @@ async function runNews(env, maxSources) {
       try {
         const ctl = new AbortController();
         const timer = setTimeout(() => ctl.abort(), 15000);
-        const r = await fetch(feed, { signal: ctl.signal, headers: { 'user-agent': NEWS_UA, accept: 'text/html' } });
+        const r = await cfetch(feed, { signal: ctl.signal, headers: { 'user-agent': NEWS_UA, accept: 'text/html' } });
         clearTimeout(timer);
         if (!r.ok) err = 'HTTP ' + r.status;
         else {
@@ -1143,11 +1156,11 @@ async function runNews(env, maxSources) {
           const fresh = cand.filter((c) => !have[c.link]).slice(0, ALMAL_MAX_NEW);
           const rr = [];
           for (const c of fresh) {
-            if (Date.now() > deadline) break;
+            if (Date.now() > deadline || SUB.n >= SUB.limit) break;
             try {
               const c2 = new AbortController();
               const t2 = setTimeout(() => c2.abort(), 12000);
-              const r2 = await fetch(c.link, { signal: c2.signal, headers: { 'user-agent': NEWS_UA, accept: 'text/html' } });
+              const r2 = await cfetch(c.link, { signal: c2.signal, headers: { 'user-agent': NEWS_UA, accept: 'text/html' } });
               clearTimeout(t2);
               if (!r2.ok) continue;
               const page = await r2.text();
@@ -1175,7 +1188,7 @@ async function runNews(env, maxSources) {
         try {
           const ctl = new AbortController();
           const timer = setTimeout(() => ctl.abort(), 15000);
-          const r = await fetch(feed, {
+          const r = await cfetch(feed, {
             signal: ctl.signal,
             // بعض الخلاصات بترفض أي وكيل مش متصفح وترجع 403 (زي الشرق للأعمال)، فبنبعت وكيل متصفح
             headers: { 'user-agent': NEWS_UA, accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
@@ -1513,6 +1526,7 @@ async function runAllJobs(env, reason) {
       return { skipped: 'لسه فيه فحص شغال أو خلص قبل أقل من ٢٠ دقيقة' };
     }
   }
+  SUB.n = 0; SUB.skipped = 0; SUB.limit = SUBREQ_TRACK_LIMIT;
   const meter = meteredDb(env.DB);
   const env2 = Object.assign({}, env, { DB: meter });
   env2.skip = { posts: 0, prices: 0, threads: 0 };
@@ -1526,10 +1540,14 @@ async function runAllJobs(env, reason) {
   const track = await runTrack(env2, reason);
   tOf('track', t);
   const b1 = wOf();
+  const sTrack = SUB.n;
+  SUB.limit = SUBREQ_CAP - SUBREQ_RESERVE;
   t = Date.now();
   const news = await runNews(env2);
   tOf('news', t);
   const b2 = wOf();
+  const sNews = SUB.n;
+  SUB.limit = SUBREQ_CAP;
   t = Date.now();
   const clusters = await runClusters(env2);
   tOf('clusters', t);
@@ -1542,6 +1560,7 @@ async function runAllJobs(env, reason) {
   const scoring = await runForecastScore(env2, 5);
   tOf('scoring', t);
   const b5 = wOf();
+  const sAll = SUB.n;
   const parts = { track: b1 - b0, news: b2 - b1, clusters: b3 - b2, forecasts: b4 - b3, scoring: b5 - b4 };
   // نسجّل المقاس على صف الدورة نفسه عشان يبان من غير أدوات Cloudflare.
   try {
@@ -1560,7 +1579,8 @@ async function runAllJobs(env, reason) {
         ' ms_forecasts=' + ms.forecasts + ' ms_scoring=' + ms.scoring + ' ms_total=' + (ms.track + ms.news + ms.clusters + ms.forecasts + ms.scoring) +
         ' news_ok=' + ((news && news.ok) || 0) + ' news_failed=' + ((news && news.failed) || 0) +
         ' news_cut=' + ((news && news.cut) || 0) + ' cut_names=' + (((news && news.cut_names) || []).join(',') || '-') +
-        ' clusters_skipped=' + ((clusters && clusters.skipped_time) || 0) + ' clusters_created=' + ((clusters && clusters.created) || 0);
+        ' clusters_skipped=' + ((clusters && clusters.skipped_time) || 0) + ' clusters_created=' + ((clusters && clusters.created) || 0) +
+        ' subreq_track=' + sTrack + ' subreq_news=' + (sNews - sTrack) + ' subreq_total=' + sAll + ' subreq_cap=' + SUBREQ_CAP + ' subreq_skipped=' + SUB.skipped;
       const det = lastRun.detail ? String(lastRun.detail) + ' | ' + note : note;
       await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-900), lastRun.id).run();
     }
@@ -3703,12 +3723,15 @@ export default {
             const i = tok.indexOf('=');
             if (i > 0) kv[tok.slice(0, i)] = tok.slice(i + 1);
           });
-          const secs = (r.finished_at && r.started_at)
+          // finished_at في الصف بيخص مرحلة الرصد بس، فمدة الدورة الكاملة بتتجاب من ms_total
+          const trackSecs = (r.finished_at && r.started_at)
             ? Math.max(0, Math.round((Date.parse(r.finished_at) - Date.parse(r.started_at)) / 1000)) : null;
+          const secs = kv.ms_total ? Math.round(Number(kv.ms_total) / 1000) : trackSecs;
           return {
             id: r.id, reason: r.reason, started_at: r.started_at, finished_at: r.finished_at,
             ok: r.ok == null ? null : !!r.ok, checked: Number(r.checked) || 0, failed: Number(r.failed) || 0,
             seconds: secs,
+            track_seconds: trackSecs,
             writes: kv.writes == null ? null : Number(kv.writes),
             queries: kv.queries == null ? null : Number(kv.queries),
             parts: { track: Number(kv.w_track || 0), news: Number(kv.w_news || 0), clusters: Number(kv.w_clusters || 0), forecasts: Number(kv.w_forecasts || 0) },
