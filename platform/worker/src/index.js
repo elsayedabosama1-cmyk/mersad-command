@@ -1562,6 +1562,7 @@ async function runForecasts(env, limit) {
         AND NOT EXISTS (SELECT 1 FROM forecasts f WHERE f.thread_id = t.id AND f.status = 'open')
       ORDER BY t.importance DESC, t.last_seen DESC LIMIT ?`, lim);
   const made = [];
+  const rejectedList = [];
   for (const t of cands) {
     const items = await safeAll(env, 'SELECT title, source_name, source_url, published_at FROM thread_items WHERE thread_id = ? ORDER BY added_at DESC LIMIT 8', t.id);
     if (items.length < 2) continue;
@@ -1580,9 +1581,11 @@ async function runForecasts(env, limit) {
     let refute = '';
     let horizon = 7;
     let rejected = null;
+    let aiModel = '';
     for (let attempt = 1; attempt <= 2; attempt++) {
       const ai = await aiJson(env, attempt === 1 ? prompt : prompt + '\n\nالمحاولة اللي فاتت اترفضت بسبب: ' + rejected + '. اكتب توقع مختلف فعلاً.', 600);
       if (!ai.ok) return { ok: false, reason: ai.reason, created: made.length, raw: ai.raw || null };
+      aiModel = ai.model || '';
       const j = ai.json || {};
       scenario = String(j.scenario_ar || '').trim();
       indicators = String(j.indicators_ar || '').trim();
@@ -1601,14 +1604,14 @@ async function runForecasts(env, limit) {
       rejected = null;
       break;
     }
-    if (rejected) return { ok: false, reason: 'اترفض بعد محاولتين: ' + rejected, created: made.length };
+    if (rejected) { rejectedList.push({ thread: t.title, why: rejected }); continue; }
     const horizonAt = new Date(Date.now() + horizon * 86400000).toISOString();
     const evidence = items.map((x) => ({ title: String(x.title).slice(0, 160), source: x.source_name || null, url: x.source_url || null, at: x.published_at || null }));
     const ins = await env.DB.prepare('INSERT INTO forecasts (thread_id, scenario_ar, horizon_days, horizon_at, evidence, indicators_ar, refute_ar, model, created_at, status) VALUES (?,?,?,?,?,?,?,?,?,?)')
-      .bind(t.id, scenario, horizon, horizonAt, JSON.stringify(evidence), indicators, refute, ai.model, now(), 'open').run();
+      .bind(t.id, scenario, horizon, horizonAt, JSON.stringify(evidence), indicators, refute, aiModel, now(), 'open').run();
     made.push({ id: (ins.meta && ins.meta.last_row_id) || null, thread: t.title, scenario, horizon });
   }
-  return { ok: true, created: made.length, forecasts: made, candidates: cands.length };
+  return { ok: true, created: made.length, forecasts: made, candidates: cands.length, rejected: rejectedList };
 }
 
 // ---------- تصحيح التوقعات عند ميعادها ----------
