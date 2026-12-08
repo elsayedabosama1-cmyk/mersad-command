@@ -230,6 +230,7 @@ body.light .ctg{background:#eef2fa}
 <button class="menu" id="menu" aria-label="القائمة" title="القائمة">☰</button>
 <div class="brand"><svg viewBox="0 0 28 28" width="22" height="22" aria-hidden="true"><g fill="none" stroke="#d9a93a" stroke-width="1.6"><circle cx="14" cy="14" r="9.5" opacity=".5"/><circle cx="14" cy="14" r="5.5" opacity=".8"/></g><g class="sweep"><path d="M14 14 L14 4.5" stroke="#d9a93a" stroke-width="2" stroke-linecap="round"/></g><circle cx="14" cy="14" r="1.6" fill="#d9a93a"/></svg><span>مرصد<em>منصة إعلامية ذكية متكاملة</em></span></div>
 <div class="topr">
+<input id="hq" placeholder="ابحث في المنصة…" aria-label="بحث في المنصة" onkeydown="if(event.key==='Enter'){searchGo(this.value)}" style="max-width:190px;min-height:34px;padding:6px 14px;border-radius:999px;margin-inline-start:auto;background:rgba(255,255,255,.06);border:1px solid rgba(217,169,58,.35);color:inherit">
 <button class="icobtn" id="bell" title="التنبيهات" aria-label="التنبيهات"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6.5 9.5a5.5 5.5 0 0 1 11 0c0 4 1.5 5.5 1.5 5.5H5s1.5-1.5 1.5-5.5Z"/><path d="M10 18.5a2.2 2.2 0 0 0 4 0"/></svg><i class="bcount" id="bellc" style="display:none"></i></button>
 <button class="icobtn" id="themebtn" title="تبديل الوضع" aria-label="تبديل الوضع"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4.6"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></svg></button>
 <div class="who" id="who"></div>
@@ -1464,6 +1465,41 @@ function loadLogo(){
  im.onload=function(){ST.logoImg=im};
  im.src=ST.logo;
 }
+function searchGo(v){
+ var t=String(v||'').trim();
+ if(!t)return;
+ location.hash='#/search/'+encodeURIComponent(t);
+}
+function searchView(term){
+ setTab('search');loading();
+ var s='<div class="card"><h3>البحث في المنصة</h3>'+
+  '<div class="sub">بيدور في المحتوى والأخبار والخيوط والادعاءات والمهام والصفحات، من نفس البيانات الحقيقية في D1.</div>'+
+  '<input id="sq" value="'+esc(term||'')+'" placeholder="اكتب كلمتين على الأقل…" onkeydown="if(event.key===\'Enter\'){searchGo(this.value)}">'+
+  '<div class="btns"><button class="act" data-act="search-run">ابحث</button></div>'+
+  '<div id="sres">'+(term?'<div class="sub">بيدور…</div>':'<div class="sub">اكتب كلمة وابدأ.</div>')+'</div></div>';
+ q('#app').innerHTML=s;
+ if(term)searchRun(term);
+}
+function searchRun(term){
+ var out=q('#sres');if(!out)return;
+ var t=String(term||'').trim();
+ if(t.length<2){out.innerHTML='<div class="sub">اكتب حرفين على الأقل.</div>';return}
+ out.innerHTML='<div class="sub">بيدور…</div>';
+ api('/api/search?q='+encodeURIComponent(t)).then(function(d){
+  if(!d.ok){out.innerHTML='<div class="sub">'+esc(d.reason||'تعذّر البحث')+'</div>';return}
+  if(!d.total){out.innerHTML='<div class="empty">مفيش نتائج لـ «'+esc(d.q)+'» في أي قسم.</div>';return}
+  var html='<div class="sub">'+ar(d.total)+' نتيجة لـ «'+esc(d.q)+'»</div>';
+  d.groups.filter(function(g){return g.count>0}).forEach(function(g){
+   html+='<div class="sec">'+esc(g.label)+' — '+ar(g.count)+'</div>';
+   g.rows.forEach(function(r){
+    html+='<button class="row" data-act="go" data-href="'+esc(r.route||'')+'"><span class="t">'+esc(r.label||'')+'</span>'+
+     '<span class="m"><span class="chip">'+esc(r.sub||'')+'</span></span></button>';
+   });
+   if(g.count>g.rows.length)html+='<div class="sub">بيّنا أول '+ar(g.rows.length)+' من '+ar(g.count)+'.</div>';
+  });
+  out.innerHTML=html;
+ }).catch(function(e){out.innerHTML='<div class="sub">تعذّر البحث: '+esc(e.message)+'</div>'});
+}
 function reelsCap(v){
  ST.rcap=v;
  var el=q('#rcnt');if(!el)return;
@@ -2279,6 +2315,7 @@ function route(){
  if(t==='prices')return prices();
  if(t==='videos')return videos();
  if(t==='rights')return rights();
+ if(t==='search')return searchView(decodeURIComponent(p[1]||''));
  if(t==='tasks')return p[1]?taskDetail(p[1]):tasks();
  if(t==='settings')return settings();
  dash();
@@ -2420,6 +2457,8 @@ document.addEventListener('click',function(ev){
  if(act==='studio-play'){studioPlay();return}
  if(act==='studio-video'){studioRender();return}
  if(act==='studio-logo-reset'){studioLogoReset();return}
+ if(act==='search-run'){searchRun((q('#sq')||{}).value||'');return}
+ if(act==='go'){var hh=b.getAttribute('data-href');if(hh)location.hash=hh;return}
  if(act==='reels-shorten'){reelsShorten();return}
  if(act==='reels-check'){reelsCheck();return}
  if(act==='studio-delproj'){if(!ST.proj)return;if(!confirm('حذف المشروع من D1؟'))return;

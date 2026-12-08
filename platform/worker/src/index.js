@@ -2956,6 +2956,38 @@ export default {
         return json({ ok: true, checks, failed: failed.length, passed: checks.filter((c) => !c.advisory && c.ok).length, ready: failed.length === 0 });
       }
 
+      // ===== بحث في المنصة كلها: من نفس الجداول اللي فيها الشغل الحقيقي =====
+      if (path === '/api/search' && method === 'GET') {
+        const q = String(url.searchParams.get('q') || '').trim().slice(0, 80);
+        if (q.length < 2) return json({ ok: false, reason: 'اكتب حرفين على الأقل.' }, 400);
+        const like = '%' + q + '%';
+        const LIM = 8;
+        const groups = [];
+        const push = (key, label, count, rows, route) => {
+          groups.push({ key, label, count: Number(count) || 0, rows: (rows || []).map((r) => Object.assign({ route }, r)) });
+        };
+        const content = await safeAll(env, 'SELECT id, title, status, created_at FROM content_items WHERE title LIKE ? OR body LIKE ? ORDER BY updated_at DESC LIMIT ' + LIM, [like, like]);
+        const contentN = await safeFirst(env, 'SELECT count(*) AS n FROM content_items WHERE title LIKE ? OR body LIKE ?', [like, like]);
+        push('content', 'المحتوى', contentN && contentN.n, content.map((r) => ({ id: r.id, label: r.title || ('محتوى #' + r.id), sub: String(r.status || '') + ' · ' + String(r.created_at || '').slice(0, 10), route: '#/content/' + r.id })), null);
+        const news = await safeAll(env, 'SELECT id, title, source_name, published_at FROM news_items WHERE title LIKE ? ORDER BY fetched_at DESC LIMIT ' + LIM, [like]);
+        const newsN = await safeFirst(env, 'SELECT count(*) AS n FROM news_items WHERE title LIKE ?', [like]);
+        push('news', 'الأخبار', newsN && newsN.n, news.map((r) => ({ id: r.id, label: r.title, sub: String(r.source_name || '') + ' · ' + String(r.published_at || '').slice(0, 16), route: '#/news' })), null);
+        const th = await safeAll(env, 'SELECT id, title, item_count, importance FROM threads WHERE title LIKE ? ORDER BY importance DESC LIMIT ' + LIM, [like]);
+        const thN = await safeFirst(env, 'SELECT count(*) AS n FROM threads WHERE title LIKE ?', [like]);
+        push('threads', 'الخيوط', thN && thN.n, th.map((r) => ({ id: r.id, label: r.title, sub: (r.item_count || 0) + ' مادة · أهمية ' + (r.importance || 0), route: '#/radar/' + r.id })), null);
+        const cl = await safeAll(env, 'SELECT id, text, status FROM claims WHERE text LIKE ? ORDER BY id DESC LIMIT ' + LIM, [like]);
+        const clN = await safeFirst(env, 'SELECT count(*) AS n FROM claims WHERE text LIKE ?', [like]);
+        push('claims', 'الادعاءات', clN && clN.n, cl.map((r) => ({ id: r.id, label: String(r.text || '').slice(0, 120), sub: String(r.status || ''), route: '#/claims/' + r.id })), null);
+        const tk = await safeAll(env, 'SELECT id, body, status, due_on FROM tasks WHERE body LIKE ? ORDER BY id DESC LIMIT ' + LIM, [like]);
+        const tkN = await safeFirst(env, 'SELECT count(*) AS n FROM tasks WHERE body LIKE ?', [like]);
+        push('tasks', 'المهام', tkN && tkN.n, tk.map((r) => ({ id: r.id, label: String(r.body || '').slice(0, 120), sub: String(r.status || '') + (r.due_on ? ' · ' + String(r.due_on).slice(0, 10) : ''), route: '#/tasks/' + r.id })), null);
+        const as = await safeAll(env, 'SELECT key, name, kind FROM assets WHERE name LIKE ? OR key LIKE ? LIMIT ' + LIM, [like, like]);
+        const asN = await safeFirst(env, 'SELECT count(*) AS n FROM assets WHERE name LIKE ? OR key LIKE ?', [like, like]);
+        push('assets', 'الصفحات والأصول', asN && asN.n, as.map((r) => ({ id: r.key, label: r.name, sub: String(r.kind || ''), route: '#/assets' })), null);
+        const total = groups.reduce((a, g) => a + g.count, 0);
+        return json({ ok: true, q, total, groups });
+      }
+
       if (path === '/api/ai/ask' && method === 'POST') {
         const question = String(body.question || '').trim().slice(0, 2000);
         if (!question) return json({ ok: false, reason: 'اكتب السؤال الأول.' }, 400);
