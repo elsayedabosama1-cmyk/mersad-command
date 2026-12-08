@@ -3013,6 +3013,26 @@ export default {
         return json({ ok: true, checks, failed: failed.length, passed: checks.filter((c) => !c.advisory && c.ok).length, ready: failed.length === 0 });
       }
 
+      // ===== صحة جمع الأخبار: كام خبر اتخزن بنصه الكامل وكام لعنوانه بس =====
+      if (path === '/api/diag/news' && method === 'GET') {
+        await ensureTrack(env);
+        const tot = await safeFirst(env, 'SELECT count(*) AS n FROM news_items');
+        const withBody = await safeFirst(env, "SELECT count(*) AS n FROM news_items WHERE body IS NOT NULL AND length(body) > 40");
+        const avg = await safeFirst(env, "SELECT avg(length(body)) AS a FROM news_items WHERE body IS NOT NULL AND length(body) > 40");
+        const bySource = await safeAll(env,
+          "SELECT source_name, count(*) AS n, sum(CASE WHEN body IS NOT NULL AND length(body) > 40 THEN 1 ELSE 0 END) AS with_body FROM news_items GROUP BY source_name ORDER BY n DESC LIMIT 25");
+        const sample = await safeAll(env,
+          "SELECT id, source_name, title, length(body) AS body_len FROM news_items WHERE body IS NOT NULL AND length(body) > 40 ORDER BY id DESC LIMIT 8");
+        return json({
+          ok: true,
+          items: tot ? Number(tot.n) : 0,
+          with_body: withBody ? Number(withBody.n) : 0,
+          avg_body_length: avg && avg.a != null ? Math.round(Number(avg.a)) : null,
+          by_source: bySource.map((r) => ({ source: r.source_name, items: Number(r.n) || 0, with_body: Number(r.with_body) || 0 })),
+          sample,
+        });
+      }
+
       // ===== فحص صحة توكنات الصفحات: بيقول مين عنده توكن شغال ومين لأ، من غير ما يرجّع أي توكن =====
       if (path === '/api/diag/fb' && method === 'GET') {
         const acct = await fbAccounts(env, true);
