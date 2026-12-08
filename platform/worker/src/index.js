@@ -176,7 +176,7 @@ async function fbAccounts(env, force) {
   if (!token) return { ok: false, reason: 'مفيش رمز فيسبوك مضبوط على الخادم (FB_USER_TOKEN)', pages: [] };
   if (!force && FB_CACHE.data && Date.now() - FB_CACHE.at < FB_TTL_MS) return FB_CACHE.data;
   try {
-    const r = await fetch(FB_API + '/me/accounts?fields=id,name,tasks,verification_status,picture.type(large){url},cover{source}&limit=100&access_token=' + encodeURIComponent(token));
+    const r = await fetch(FB_API + '/me/accounts?fields=id,name,access_token,tasks,verification_status,picture.type(large){url},cover{source}&limit=100&access_token=' + encodeURIComponent(token));
     const j = await r.json().catch(() => ({}));
     if (!r.ok || j.error) {
       const res = { ok: false, reason: 'فيسبوك رفض الطلب: ' + String((j.error && j.error.message) || r.status), pages: [] };
