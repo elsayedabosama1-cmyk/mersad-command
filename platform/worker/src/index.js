@@ -2979,16 +2979,22 @@ export default {
             skipped: { threads: Number(kv.skipped_threads || 0), posts: Number(kv.skipped_posts || 0), prices: Number(kv.skipped_prices || 0) },
           };
         });
+        // الإحصاءات بتتحسب من الجدول كله، مش من الصفحة المعروضة، عشان «آخر ٢٤ ساعة» تبقى صح مهما كان الـ limit
         const dayAgo = new Date(Date.now() - 86400000).toISOString();
-        const day = parsed.filter((r) => String(r.started_at || '') >= dayAgo);
-        const okRuns = parsed.filter((r) => r.ok === true);
+        const agg = await safeFirst(env,
+          'SELECT count(*) AS n, sum(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS f FROM track_runs WHERE started_at >= ?', dayAgo);
+        const avg = await safeFirst(env,
+          'SELECT avg((julianday(finished_at) - julianday(started_at)) * 86400) AS s FROM track_runs WHERE ok = 1 AND started_at >= ?', dayAgo);
+        const lastOk = await safeFirst(env, 'SELECT max(finished_at) AS t FROM track_runs WHERE ok = 1');
+        const lastAny = await safeFirst(env, 'SELECT max(COALESCE(finished_at, started_at)) AS t FROM track_runs');
+        const totalAll = await safeFirst(env, 'SELECT count(*) AS n FROM track_runs');
         const stats = {
-          runs_24h: day.length,
-          failed_24h: day.filter((r) => r.ok === false).length,
-          last_ok_at: okRuns.length ? okRuns[0].finished_at : null,
-          last_run_at: parsed.length ? parsed[0].finished_at || parsed[0].started_at : null,
-          avg_seconds: okRuns.length ? Math.round(okRuns.reduce((a, r) => a + (r.seconds || 0), 0) / okRuns.length) : null,
-          total_runs: parsed.length,
+          runs_24h: agg ? Number(agg.n) || 0 : 0,
+          failed_24h: agg ? Number(agg.f) || 0 : 0,
+          last_ok_at: lastOk ? lastOk.t : null,
+          last_run_at: lastAny ? lastAny.t : null,
+          avg_seconds: (avg && avg.s != null) ? Math.round(Number(avg.s)) : null,
+          total_runs: totalAll ? Number(totalAll.n) || 0 : 0,
         };
         const open = await safeFirst(env, "SELECT count(*) AS n FROM tasks WHERE status = 'open'");
         return json({ ok: true, stats, runs: parsed, tasks_open: open ? Number(open.n) || 0 : 0 });
