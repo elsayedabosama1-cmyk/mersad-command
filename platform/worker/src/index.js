@@ -4903,3 +4903,5 @@ async function me(tok){try{var r=await fetch('/api/me',{headers:{authorization:'
 </script></body></html>`;
 
 // token rotation check 2026-12-09
+
+// deploy smoke test 2026-12-09 (no behavior change)
