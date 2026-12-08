@@ -1449,8 +1449,11 @@ function studioExport(){
 }
 
 /* ---------- إخراج فيديو من المتصفح: كانفس + MediaRecorder ---------- */
-function pickVideoMime(){
- var c=['video/mp4;codecs=avc1.42E01E','video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm'];
+function pickVideoMime(withAudio){
+ // مع الصوت بنطلب AAC جوه MP4. الصوت بصيغة opus جوه MP4 كان بيطلّع ملف
+ // بيتقطع بعد ثانية تقريبًا، وAAC هو اللي بيشتغل صح في نفس الحاوية.
+ var c=(withAudio?['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4;codecs=avc1,mp4a.40.2']:[])
+  .concat(['video/mp4;codecs=avc1.42E01E','video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm']);
  if(!window.MediaRecorder||!MediaRecorder.isTypeSupported)return '';
  for(var i=0;i<c.length;i++){try{if(MediaRecorder.isTypeSupported(c[i]))return c[i]}catch(e){}}
  return '';
@@ -1469,7 +1472,7 @@ function studioRender(){
  var vst=q('#vst'),btn=q('[data-act="studio-video"]');
  if(!vst)return;
  if(!window.MediaRecorder||!HTMLCanvasElement.prototype.captureStream){vst.textContent='المتصفح ده مش بيدعم التسجيل من كانفس، فمش ممكن نعمل فيديو من غير خادم.';return}
- var mime=pickVideoMime();
+ var mime=pickVideoMime(ST.audio!=='mute');
  if(!mime){vst.textContent='المتصفح مش بيقول إنه يقدر يسجّل فيديو من كانفس.';return}
  var plan=(ST.scenes||[]).map(function(sc){
   var a=parseFloat(sc.clip_start),b=parseFloat(sc.clip_end);
