@@ -894,7 +894,8 @@ function opsBlock(o){
   '<div class="sub">الزرار بيسجل طلب، والدورة بتشتغل خلال ٥ دقايق على الأكثر. نتيجتها بتظهر تحت في نفس السجل.</div>'+
   qline+
   (dy?'<div class="sub">متوسط الدورة النهاردة '+ar(dy.avg_total_s||0)+' ثانية · أطول أخبار '+ar(dy.max_news_s||0)+' ثانية · عدد التشغيلات '+ar(dy.runs||0)+'</div>':'')+
-  ((o.insight_limits&&o.insight_limits.length)?'<div class="sub" style="color:var(--gold)">حد فيسبوك على قراءة الأرقام (٧ أيام): '+o.insight_limits.map(function(x){return esc(String(x.page||'غير محدد'))+' ('+ar(x.n)+')';}).join(' · ')+'</div>':'');
+  ((o.insight_limits&&o.insight_limits.length)?'<div class="sub" style="color:var(--gold)">حد فيسبوك على قراءة الأرقام (٧ أيام): '+o.insight_limits.map(function(x){return esc(String(x.page||'غير محدد'))+' ('+ar(x.n)+')';}).join(' · ')+'</div>':'')+
+  (function(){var lr=(o.runs&&o.runs[0])||null,sr=lr&&lr.subreq;if(!sr||!sr.total)return '';return '<div class="sub">طلبات الشبكة في آخر دورة: الرصد '+ar(sr.track)+' · الأخبار '+ar(sr.news)+' · الإجمالي '+ar(sr.total)+' من '+ar(sr.cap||50)+(sr.skipped?' · اتخطى '+ar(sr.skipped):'')+(lr.pages_alt?' · صفحات اتقرت كل دورة تانية: '+ar(lr.pages_alt):'')+'</div>';})();
  if(!runs.length)return s+'<div class="empty">مفيش تشغيلات مسجّلة لسه.</div></div>';
  s+='<div class="sub">آخر ٢٤ ساعة: '+ar(st.runs_24h||0)+' تشغيلة'+
   (st.failed_24h?' · <span style="color:#ff8a8a">'+ar(st.failed_24h)+' فشل</span>':'')+

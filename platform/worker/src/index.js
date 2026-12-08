@@ -921,8 +921,18 @@ async function refreshTrackStates(env) {
 }
 
 // ---------- الفحص الدوري: فيسبوك + الأسعار ----------
+// الصفحات اللي فيسبوك حدّ قراءة أرقامها في دورتين ورا بعض: بنقراها كل دورة تانية بس
+const INSIGHT_ALTERNATE = ['أحمد بلال البرلسي - عضو مجلس النواب المصري', 'By the way'];
+let INSIGHT_ALT_READY = false;
+async function ensureInsightSkip(env) {
+  if (INSIGHT_ALT_READY) return;
+  try { await env.DB.prepare('CREATE TABLE IF NOT EXISTS insight_skip (page TEXT PRIMARY KEY, skip_next INTEGER, updated_at TEXT)').run(); } catch (_) { /* موجود */ }
+  INSIGHT_ALT_READY = true;
+}
+
 async function runTrack(env, reason) {
   await ensureTrack(env);
+  await ensureInsightSkip(env);
   const started = now();
   let runId = null;
   try {
@@ -931,6 +941,7 @@ async function runTrack(env, reason) {
   } catch (_) { /* لو الجدول لسه بيتبني */ }
   let checked = 0;
   let failed = 0;
+  let altSkipped = 0;
   const notes = [];
   try {
     const acct = await fbAccounts(env, true);
@@ -944,6 +955,16 @@ async function runTrack(env, reason) {
       for (const p of acct.pages) {
         const at = seen[p.id] ? Date.parse(String(seen[p.id]).replace(' ', 'T') + 'Z') : 0;
         if (at && Date.now() - at < 50 * 60000) continue;
+        const pName = String(p.name || '').trim();
+        if (INSIGHT_ALTERNATE.indexOf(pName) >= 0) {
+          const sk = await safeFirst(env, 'SELECT skip_next FROM insight_skip WHERE page = ?', pName);
+          const skipNow = sk && Number(sk.skip_next) === 1;
+          try {
+            await env.DB.prepare("INSERT INTO insight_skip (page, skip_next, updated_at) VALUES (?,?,?) ON CONFLICT(page) DO UPDATE SET skip_next = excluded.skip_next, updated_at = excluded.updated_at")
+              .bind(pName, skipNow ? 0 : 1, now()).run();
+          } catch (_) { /* لو الجدول مش جاهز منوقفش الرصد */ }
+          if (skipNow) { altSkipped++; continue; }
+        }
         const d = await fbPageDaily(env, p);
         await env.DB.prepare('INSERT INTO item_checks (scope, ref, page, platform, engagements, views, followers, ok, reason, source, checked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
           .bind('page', p.id, p.name, 'facebook', d.engagements == null ? null : d.engagements, d.views == null ? null : d.views, d.followers == null ? null : d.followers, d.ok ? 1 : 0, d.reason || null, 'facebook_insights', now()).run();
@@ -993,7 +1014,7 @@ async function runTrack(env, reason) {
         .bind(now(), failed ? 0 : 1, checked, failed, notes.slice(0, 8).join(' | '), runId).run();
     }
   }
-  return { ok: failed === 0, checked, failed, notes, run_id: runId };
+  return { ok: failed === 0, checked, failed, notes, run_id: runId, alt: altSkipped };
 }
 
 // ---------- رصد الأخبار من برّه: خلاصات حقيقية من قائمة المصادر ----------
@@ -1580,7 +1601,7 @@ async function runAllJobs(env, reason) {
         ' news_ok=' + ((news && news.ok) || 0) + ' news_failed=' + ((news && news.failed) || 0) +
         ' news_cut=' + ((news && news.cut) || 0) + ' cut_names=' + (((news && news.cut_names) || []).join(',') || '-') +
         ' clusters_skipped=' + ((clusters && clusters.skipped_time) || 0) + ' clusters_created=' + ((clusters && clusters.created) || 0) +
-        ' subreq_track=' + sTrack + ' subreq_news=' + (sNews - sTrack) + ' subreq_total=' + sAll + ' subreq_cap=' + SUBREQ_CAP + ' subreq_skipped=' + SUB.skipped;
+        ' pages_alt=' + ((track && track.alt) || 0) + ' subreq_track=' + sTrack + ' subreq_news=' + (sNews - sTrack) + ' subreq_total=' + sAll + ' subreq_cap=' + SUBREQ_CAP + ' subreq_skipped=' + SUB.skipped;
       const det = lastRun.detail ? String(lastRun.detail) + ' | ' + note : note;
       await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-900), lastRun.id).run();
     }
@@ -3736,6 +3757,13 @@ export default {
             queries: kv.queries == null ? null : Number(kv.queries),
             parts: { track: Number(kv.w_track || 0), news: Number(kv.w_news || 0), clusters: Number(kv.w_clusters || 0), forecasts: Number(kv.w_forecasts || 0) },
             skipped: { threads: Number(kv.skipped_threads || 0), posts: Number(kv.skipped_posts || 0), prices: Number(kv.skipped_prices || 0) },
+            // طلبات الشبكة اللي الدورة صرفتها فعلاً، عشان نعرف لو التخفيف رجّعنا لتحت
+            subreq: {
+              track: Number(kv.subreq_track || 0), news: Number(kv.subreq_news || 0),
+              total: Number(kv.subreq_total || 0), cap: Number(kv.subreq_cap || 0),
+              skipped: Number(kv.subreq_skipped || 0),
+            },
+            pages_alt: Number(kv.pages_alt || 0),
             // ثواني كل مرحلة، عشان نعرف مين اللي بياكل الوقت
             ms: {
               track: Number(kv.ms_track || 0), news: Number(kv.ms_news || 0), clusters: Number(kv.ms_clusters || 0),
