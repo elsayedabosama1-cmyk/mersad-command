@@ -4021,6 +4021,37 @@ export default {
         return json({ generated_at: now(), counts, sources, items, threads });
       }
 
+      // تشخيص الخلاصات من العامل نفسه: الحالة والجسم الحقيقي اللي رجع، مش تخمين من برّه.
+      if (path === '/api/diag/feed' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const u = String(body.url || '');
+        if (!/^https?:\/\//.test(u)) return json({ error: 'محتاج رابط http(s)' }, 400);
+        const ua = String(body.ua || 'MersadBot/1.0');
+        const t0 = Date.now();
+        const out = { url: u, ua: ua, at: now() };
+        try {
+          const ctl = new AbortController();
+          const timer = setTimeout(() => ctl.abort(), 15000);
+          const r = await fetch(u, {
+            signal: ctl.signal, redirect: 'follow',
+            headers: { 'user-agent': ua, accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
+          });
+          clearTimeout(timer);
+          const txt = await r.text().catch(() => '');
+          out.status = r.status;
+          out.ok = r.ok;
+          out.content_type = r.headers.get('content-type');
+          out.bytes = txt.length;
+          out.ms = Date.now() - t0;
+          out.body_prefix = txt.slice(0, 700);
+          out.looks_xml = /^\s*<\?xml|^\s*<(rss|feed)/i.test(txt.slice(0, 200));
+        } catch (e) {
+          out.error = String((e && e.message) || e);
+          out.ms = Date.now() - t0;
+        }
+        return json(out);
+      }
+
       if (path === '/api/jobs/run' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
         // الدورة بتاخد حوالي ٨٠ ثانية، وطلب الويب بيتقطع قبل ما تسجل نتيجتها.
