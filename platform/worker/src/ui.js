@@ -1312,7 +1312,7 @@ function studioOpen(id){
   ST.proj=d.project;
   ST.scenes=(d.scenes||[]).map(function(x){return {title:x.title,text:x.text,clip_start:(x.clip_start==null?null:Number(x.clip_start)),clip_end:(x.clip_end==null?null:Number(x.clip_end))}});
   ST.sel=0;ST.dirty=false;ST.size=d.project.size||'auto';ST.audio=d.project.audio||'mute';
-  ST.pageId=d.project.page_id||'';ST.pageName=d.project.page_name||'';ST.wm=Number(d.project.watermark||0)===1;ST.logo=null;ST.logoSource=null;ST.logoNote='';loadLogo();
+  ST.pageId=d.project.page_id||'';ST.pageName=d.project.page_name||'';ST.wm=Number(d.project.watermark||0)===1;ST.subs=Number(d.project.subtitles||0)===1;ST.logo=null;ST.logoSource=null;ST.logoNote='';loadLogo();
   var s='<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px">'+
    '<h3 style="margin:0;color:var(--gold)">'+esc(ST.proj.name)+'</h3><span class="chip">مشروع #'+ar(ST.proj.id)+'</span></div>'+
    '<label>اسم المشروع</label><input id="pn" value="'+esc(ST.proj.name)+'" oninput="ST.dirty=true">'+
@@ -1344,6 +1344,7 @@ function studioOpen(id){
    '<label>الصفحة (اللوجو بيتبعها)</label><select id="vpg" onchange="studioPage(this.value)"></select>'+
    '<div class="sub" id="lgs" style="margin-top:6px">اللوجو: بيتحدد من الصفحة المختارة.</div>'+
    '<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="vwm" style="width:auto;min-height:0" onchange="studioWm(this.checked)"> حط لوجو الصفحة على الفيديو (مقفول افتراضيًا — ميتا بتحسب العلامة المائية ضد وصول الريلز)</label>'+
+   '<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="vsb" style="width:auto;min-height:0" onchange="studioSubs(this.checked)"> ترجمة على الفيديو (نص المشهد بيتقسم بوقت ويظهر تحت)</label>'+
    '<label>ارفع لوجو أنضف للصفحة دي (يغلب صورة الصفحة)</label>'+
    '<input type="file" id="lg" accept="image/*" onchange="studioLogo(this)">'+
    '<div class="btns"><button class="ghost" data-act="studio-logo-reset">رجوع لصورة الصفحة</button></div>'+
@@ -1366,6 +1367,7 @@ function syncStudioOpts(){
  var sz=q('#vsz');if(sz)sz.value=ST.size||'auto';
  var au=q('#vau');if(au)au.value=ST.audio||'mute';
  var wm=q('#vwm');if(wm)wm.checked=!!ST.wm;
+ var sb=q('#vsb');if(sb)sb.checked=!!ST.subs;
 }
 function studioOpt(k,v){
  if(k==='size')ST.size=v;else ST.audio=v;
@@ -1388,6 +1390,25 @@ function studioPages(){
   sel.value=ST.pageId||'';
   if(ST.pageId)studioPageLogo(ST.pageId);
  }).catch(function(e){var l=q('#lgs');if(l)l.textContent='تعذّر تحميل الصفحات: '+e.message});
+}
+function studioSubs(on){
+ ST.subs=!!on;ST.dirty=true;
+ toast(on?'الترجمة اتفعّلت: نص المشهد بيتقسم على مدة المشهد.':'الترجمة اتقفلت: النص بيرجع زي الأول.');
+}
+function subChunks(text){
+ var clean=String(text||'').replace(/\s+/g,' ').trim();
+ if(!clean)return [];
+ var parts=clean.split(/(?<=[.!؟?،])\s+/).filter(function(x){return x});
+ var out=[];
+ parts.forEach(function(p){
+  var words=p.split(' '),cur='';
+  words.forEach(function(w){
+   var t=cur?cur+' '+w:w;
+   if(t.length>42&&cur){out.push(cur);cur=w}else cur=t;
+  });
+  if(cur)out.push(cur);
+ });
+ return out.length?out:[clean];
 }
 function studioWm(on){
  ST.wm=!!on;ST.dirty=true;
@@ -1580,7 +1601,7 @@ function studioPlay(){var v=q('#prev video');if(!v){toast('حمّل ملف في�
 function studioSave(){
  var id=ST.proj&&ST.proj.id;if(!id)return;
  var st=q('#sts');st.textContent='جاري الحفظ في D1...';
- api('/api/studio/projects/'+id,{method:'POST',body:{name:(q('#pn')||{}).value||ST.proj.name,scenes:ST.scenes,preview_name:(q('#vf')&&q('#vf').files&&q('#vf').files[0])?q('#vf').files[0].name:null,size:ST.size||'auto',audio:ST.audio||'mute',page_id:ST.pageId||null,page_name:ST.pageName||null,watermark:ST.wm?1:0}})
+ api('/api/studio/projects/'+id,{method:'POST',body:{name:(q('#pn')||{}).value||ST.proj.name,scenes:ST.scenes,preview_name:(q('#vf')&&q('#vf').files&&q('#vf').files[0])?q('#vf').files[0].name:null,size:ST.size||'auto',audio:ST.audio||'mute',page_id:ST.pageId||null,page_name:ST.pageName||null,watermark:ST.wm?1:0,subtitles:ST.subs?1:0}})
  .then(function(r){ST.dirty=false;toast('اتحفظ في D1 · '+ar(r.scenes)+' مشهد');st.textContent='آخر حفظ: '+fmt(r.saved_at);studioView(id)})
  .catch(function(e){st.textContent='تعذّر الحفظ: '+e.message});
 }
@@ -1650,7 +1671,7 @@ function studioRender(){
  else if(ST.vurl&&srcEl&&srcEl.videoWidth){var kk=Math.min(1,720/Math.max(srcEl.videoWidth,srcEl.videoHeight));W=Math.round(srcEl.videoWidth*kk/2)*2;H=Math.round(srcEl.videoHeight*kk/2)*2}
  var cv=document.createElement('canvas');cv.width=W;cv.height=H;
  var ctx=cv.getContext('2d');
- function draw(sc,img){
+ function draw(sc,img,tSec,durSec){
   ctx.fillStyle='#0a1428';ctx.fillRect(0,0,W,H);
   if(img){try{
    var iw=img.videoWidth||img.width,ih=img.videoHeight||img.height;
@@ -1664,12 +1685,30 @@ function studioRender(){
   ctx.fillStyle=g;ctx.fillRect(0,H-band,W,band);
   ctx.direction='rtl';ctx.textAlign='center';
   var fs=Math.round(W*0.052);
-  ctx.font='700 '+fs+'px "IBM Plex Sans Arabic","Noto Sans Arabic",system-ui,sans-serif';
-  var lines=wrapAr(ctx,String(sc.text||sc.title||''),W*0.86).slice(0,4);
-  var lh=Math.round(fs*1.45);
-  var y=H-Math.round(H*0.075)-lh*(lines.length-1);
-  ctx.fillStyle='#ffffff';
-  for(var i2=0;i2<lines.length;i2++)ctx.fillText(lines[i2],W/2,y+i2*lh);
+  if(ST.subs){
+   // ترجمة موقوتة: النص بيتقسم لقطع، وكل قطعة بتظهر في وقتها جوه مدة المشهد.
+   var chs=subChunks(sc.text);
+   if(chs.length){
+    var tt=Math.max(0,Number(tSec)||0),dd=Math.max(0.2,Number(durSec)||1);
+    var idx=Math.min(chs.length-1,Math.floor((tt/dd)*chs.length));
+    var line=chs[Math.max(0,idx)];
+    var sfs=Math.round(W*0.043);
+    ctx.font='600 '+sfs+'px "IBM Plex Sans Arabic","Noto Sans Arabic",system-ui,sans-serif';
+    var tw2=ctx.measureText(line).width;
+    var bx=W/2-tw2/2-16, by=H-Math.round(H*0.145);
+    ctx.fillStyle='rgba(0,0,0,.66)';
+    ctx.fillRect(bx,by-sfs*1.1,tw2+32,Math.round(sfs*1.7));
+    ctx.fillStyle='#ffffff';
+    ctx.fillText(line,W/2,by);
+   }
+  } else {
+   ctx.font='700 '+fs+'px "IBM Plex Sans Arabic","Noto Sans Arabic",system-ui,sans-serif';
+   var lines=wrapAr(ctx,String(sc.text||sc.title||''),W*0.86).slice(0,4);
+   var lh=Math.round(fs*1.45);
+   var y=H-Math.round(H*0.075)-lh*(lines.length-1);
+   ctx.fillStyle='#ffffff';
+   for(var i2=0;i2<lines.length;i2++)ctx.fillText(lines[i2],W/2,y+i2*lh);
+  }
   ctx.font='600 '+Math.round(fs*0.6)+'px "IBM Plex Sans Arabic",system-ui,sans-serif';
   ctx.fillStyle='#d9a93a';
   ctx.fillText(String(sc.title||''),W/2,H-Math.round(H*0.03));
@@ -1724,7 +1763,7 @@ function studioRender(){
    V=[mkVideo(),mkVideo()];
    await Promise.all([ready(V[0]),ready(V[1])]);
    await seek(V[0],plan[0].st);
-   draw(plan[0].sc,V[0]);push();
+   draw(plan[0].sc,V[0],0,plan[0].dur);push();
   }
   // المتصفح ممكن يقول إنه بيدعم صيغة وبعدين يرفض يبدأ التسجيل بيها،
   // فبنجرّب الصيغ واحدة واحدة لحد ما واحدة تشتغل فعلاً.
@@ -1777,7 +1816,7 @@ function studioRender(){
     await new Promise(function(res){
      var tw=Date.now();
      function loop(){
-      draw(p2.sc,a);push();
+      draw(p2.sc,a,(a.currentTime||0)-p2.st,(p2.en-p2.st));push();
       if(!a.paused&&a.currentTime>=p2.en-0.02)return res();
       if(a.ended)return res();
       if(Date.now()-tw>(p2.en-p2.st)*1000+4000)return res();
@@ -1790,7 +1829,7 @@ function studioRender(){
    } else {
     await new Promise(function(res){
      var t1=Date.now();
-     function loop(){draw(p2.sc,null);push();if(Date.now()-t1>=p2.dur*1000)return res();requestAnimationFrame(loop)}
+     function loop(){draw(p2.sc,null,(Date.now()-t1)/1000,p2.dur);push();if(Date.now()-t1>=p2.dur*1000)return res();requestAnimationFrame(loop)}
      loop();
     });
    }
