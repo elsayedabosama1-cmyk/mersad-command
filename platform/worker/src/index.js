@@ -319,6 +319,33 @@ function freeSuggest(rawText, pageName) {
 }
 
 // ---------- إنشاء منشور مباشر من الصفحة: نص / صور / فيديو ----------
+// عمودان جديدان لجدولة فيسبوك. بنضيفهم بهدوء عشان الجداول القديمة تكمل.
+async function ensureQueueCols(env) {
+  for (const sql of ['ALTER TABLE publish_queue ADD COLUMN fb_post_id TEXT', 'ALTER TABLE publish_queue ADD COLUMN mode TEXT']) {
+    try { await env.DB.prepare(sql).run(); } catch (_) { /* موجود بالفعل */ }
+  }
+}
+
+// «موعد القاهرة» (سنة-شهر-يومTساعة:دقيقة) -> ثواني يونكس. بنسأل Intl عن فرق القاهرة في اللحظة دي
+// بدل ما نفترض +٢، عشان التوقيت الصيفي المصري بيتغيّر.
+function cairoToUnix(local) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(String(local || '').trim());
+  if (!m) return null;
+  const naive = Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], 0);
+  const fmt = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'Africa/Cairo', hour12: false,
+    year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
+  });
+  let guess = naive;
+  for (let i = 0; i < 3; i++) {
+    const g = {};
+    for (const part of fmt.formatToParts(new Date(guess))) g[part.type] = part.value;
+    const asUtc = Date.UTC(+g.year, +g.month - 1, +g.day, (+g.hour) % 24, +g.minute, +g.second);
+    guess += naive - asUtc;
+  }
+  return Math.floor(guess / 1000);
+}
+
 async function fbTarget(env, dest) {
   const a = await safeFirst(env, 'SELECT url FROM assets WHERE key = ?', ASSET_LINK[dest.key] || '');
   const pid = pageIdOf(a && a.url) || pageIdOf(dest.url);
@@ -2125,8 +2152,9 @@ export default {
 
       // ===== النشر =====
       if (path === '/api/publish' && method === 'GET') {
+        await ensureQueueCols(env);
         const { results: queue } = await env.DB.prepare(
-          `SELECT q.id, q.item_id, q.destination_id, q.run_at, q.status, q.reason,
+          `SELECT q.id, q.item_id, q.destination_id, q.run_at, q.status, q.reason, q.mode, q.fb_post_id,
                   (SELECT title FROM content_items c WHERE c.id = q.item_id) AS title,
                   (SELECT name FROM destinations d WHERE d.id = q.destination_id) AS destination,
                   EXISTS(SELECT 1 FROM approvals a JOIN content_items c2 ON c2.id = a.item_id
@@ -2173,10 +2201,74 @@ export default {
         return json({ ok: true, id: r.meta.last_row_id, status, reason }, status === 'queued' ? 201 : 200);
       }
 
+      if (path === '/api/publish/schedule-fb' && method === 'POST') {
+        await ensureQueueCols(env);
+        const itemId = Number(body.item_id);
+        const destId = Number(body.destination_id);
+        const whenLocal = String(body.when_local || '');
+        const item = await env.DB.prepare('SELECT * FROM content_items WHERE id = ?').bind(itemId).first();
+        if (!item) return json({ error: 'العنصر غير موجود' }, 404);
+        const dest = await env.DB.prepare('SELECT * FROM destinations WHERE id = ?').bind(destId).first();
+        if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
+        if (!dest.active) return json({ error: 'الوجهة غير مفعّلة' }, 409);
+        if (item.status === 'frozen') return json({ error: 'العنصر مجمّد ولا يمكن جدولته' }, 409);
+        const ts = cairoToUnix(whenLocal);
+        if (!ts) return json({ error: 'الموعد غير صالح: اكتب التاريخ والوقت.' }, 400);
+        const diffMin = (ts * 1000 - Date.now()) / 60000;
+        if (diffMin < 10) return json({ error: 'فيسبوك بيطلب إن الموعد يبقى بعد ١٠ دقايق على الأقل من دلوقتي.' }, 400);
+        if (diffMin > 75 * 24 * 60) return json({ error: 'فيسبوك بيسمح بالجدولة لحد ٧٥ يوم بس من دلوقتي.' }, 400);
+        // نفس حارس النشر: حقوق مبرأة، وموافقة لو الوجهة بتحتاجها
+        const badRights = await env.DB.prepare("SELECT count(*) AS n FROM rights WHERE item_id = ? AND status <> 'cleared'").bind(itemId).first();
+        if (badRights && badRights.n > 0) return json({ error: 'الحقوق غير مبرأة: فيه مقطع غير مبرأ مرتبط بالعنصر ده' }, 409);
+        const ap = await env.DB.prepare("SELECT 1 AS ok FROM approvals WHERE item_id = ? AND version = ? AND decision = 'approved'")
+          .bind(itemId, item.current_version).first();
+        if (dest.approval_required === 1 && !ap) return json({ error: 'بانتظار الموافقة على الإصدار الحالي' }, 409);
+        if (dest.publish_mode === 'draft_only') return json({ error: 'الوجهة للمسودات فقط' }, 409);
+        const target = await fbTarget(env, dest);
+        if (target.error) return json({ error: target.error }, target.status || 409);
+        const text = String(item.body || item.title || '').trim();
+        if (!text) return json({ error: 'العنصر مفيش فيه نص ينشر' }, 400);
+        const fr = await fetch(FB_API + '/' + target.pid + '/feed', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            message: text, published: 'false', scheduled_publish_time: ts,
+            access_token: target.page.access_token,
+          }),
+        });
+        const fj = await fr.json().catch(() => ({}));
+        if (!fr.ok || fj.error || !fj.id) {
+          const why = String((fj.error && fj.error.message) || ('HTTP ' + fr.status));
+          await audit(env, me.email, 'publish.schedule_fb_failed', 'content_items', itemId, why.slice(0, 300));
+          return json({ error: 'فيسبوك رفض الجدولة: ' + why }, 502);
+        }
+        const at = new Date(ts * 1000).toISOString();
+        const r = await env.DB.prepare('INSERT INTO publish_queue (item_id, destination_id, run_at, status, reason, fb_post_id, mode) VALUES (?,?,?,?,?,?,?)')
+          .bind(itemId, destId, at, 'scheduled_fb', 'مجدول على فيسبوك — النشر من عند فيسبوك', String(fj.id), 'fb').run();
+        await env.DB.prepare("UPDATE content_items SET status = 'scheduled', updated_at = ? WHERE id = ?").bind(now(), itemId).run();
+        await audit(env, me.email, 'publish.schedule_fb', 'content_items', itemId, dest.key + ' ' + at);
+        return json({ ok: true, id: r.meta.last_row_id, fb_post_id: String(fj.id), at, when_local: whenLocal }, 201);
+      }
+
       if (path === '/api/publish/cancel' && method === 'POST') {
+        await ensureQueueCols(env);
         const id = Number(body.id);
         const row = await env.DB.prepare('SELECT * FROM publish_queue WHERE id = ?').bind(id).first();
         if (!row) return json({ error: 'الجدولة غير موجودة' }, 404);
+        // لو الجدولة على فيسبوك: لازم تتلغي هناك الأول، وإلا الصف يتمسك عشان ما نكدبش على المستخدم
+        if (row.fb_post_id) {
+          const dest = await env.DB.prepare('SELECT * FROM destinations WHERE id = ?').bind(row.destination_id).first();
+          const target = dest ? await fbTarget(env, dest) : { error: 'الوجهة مش موجودة', status: 409 };
+          if (target.error) return json({ error: 'مش ممكن نلغي على فيسبوك: ' + target.error + ' — الجدولة لسه قايمة على فيسبوك.' }, 409);
+          const dr = await fetch(FB_API + '/' + row.fb_post_id + '?access_token=' + encodeURIComponent(target.page.access_token), { method: 'DELETE' });
+          const dj = await dr.json().catch(() => ({}));
+          if (!dr.ok || (dj && dj.error)) {
+            const why = String((dj && dj.error && dj.error.message) || ('HTTP ' + dr.status));
+            await audit(env, me.email, 'publish.cancel_fb_failed', 'content_items', row.item_id, why.slice(0, 300));
+            return json({ error: 'فيسبوك رفض إلغاء الجدولة: ' + why + ' — الجدولة لسه قايمة.' }, 502);
+          }
+          await audit(env, me.email, 'publish.cancel_fb', 'content_items', row.item_id, String(row.fb_post_id));
+        }
         await env.DB.prepare('DELETE FROM publish_queue WHERE id = ?').bind(id).run();
         const still = await env.DB.prepare('SELECT count(*) AS n FROM publish_queue WHERE item_id = ?').bind(row.item_id).first();
         if (still && !still.n) {

@@ -462,13 +462,21 @@ function agenda(){
    '<label>الوجهة</label><select id="pd">'+d.dests.map(function(x){
      return '<option value="'+x.id+'">'+esc(x.name)+(x.approval_required?' — موافقة مطلوبة':'')+'</option>'}).join('')+'</select>'+
    '<label>الموعد</label><input id="pt" type="datetime-local">'+
-   '<div class="btns"><button class="act" data-act="schedule">جدولة</button></div>'+
+   '<div class="btns"><button class="ghost" data-act="schedule">تسجيل الموعد داخل المنصة</button></div>'+
+   '<div class="sub">التسجيل ده بيسجل العنصر والموعد في قاعدة البيانات بس، ومفيش نشر تلقائي منه.</div>'+
+   '<div class="sec">جدولة على فيسبوك (النشر في الميعاد نفسه)</div>'+
+   '<label>الموعد بتوقيت القاهرة</label><input id="pf" type="datetime-local">'+
+   '<div class="sub">فيسبوك بينشر بنفسه في الميعاد ده. المسموح من ١٠ دقايق لحد ٧٥ يوم من دلوقتي، والإلغاء بيلغي الجدولة على فيسبوك.</div>'+
+   '<div class="btns"><button class="act" data-act="schedule-fb">جدولة على فيسبوك</button></div>'+
    (d.waiting.length?'':'<div class="err">لا عناصر جاهزة للجدولة بعد.</div>')+'</div>';
   q('#app').innerHTML=s;
   var t=q('#pt');if(t){var n=new Date(Date.now()+3600e3);t.value=new Date(n.getTime()-n.getTimezoneOffset()*60000).toISOString().slice(0,16)}
+  var f=q('#pf');if(f){var lo=new Date(Date.now()+11*60000),hi=new Date(Date.now()+75*86400e3),def=new Date(Date.now()+2*3600e3);
+   var iso=function(x){return new Date(x.getTime()-x.getTimezoneOffset()*60000).toISOString().slice(0,16)};
+   f.min=iso(lo);f.max=iso(hi);f.value=iso(def)}
  }).catch(function(e){fail('النشر',e)});
 }
-function queueAr(s){return {queued:'في الانتظار',blocked:'موقوفة',sent:'اتبعت',failed:'فشلت'}[s]||s}
+function queueAr(s){return {queued:'في الانتظار',blocked:'موقوفة',sent:'اتبعت',failed:'فشلت',scheduled_fb:'مجدول على فيسبوك'}[s]||s}
 function statusAr(s){return {draft:'مسودة',pending_approval:'بانتظار الموافقة',approved:'معتمد',rejected:'مرفوض',scheduled:'مجدول',published:'منشور',frozen:'مجمّد'}[s]||s}
 
 /* ---------- ٣. المحتوى ---------- */
@@ -2610,6 +2618,16 @@ document.addEventListener('click',function(ev){
   b.disabled=true;
   api('/api/publish/schedule',{method:'POST',body:{item_id:+item,destination_id:+dest,run_at:new Date(when).toISOString()}})
    .then(function(r){toast(r.status==='blocked'?('لم تُجدول: '+r.reason):'تمت الجدولة');agenda()})
+   .catch(function(e){b.disabled=false;toast('تعذّرت الجدولة: '+e.message,1)});return}
+ if(act==='schedule-fb'){var fi=q('#pi')?q('#pi').value:'',fd=q('#pd')?q('#pd').value:'',fw=q('#pf')?q('#pf').value:'';
+  if(!fi){toast('لا عنصر جاهز للجدولة',1);return}
+  if(!fw){toast('اختر موعداً أولاً',1);return}
+  var dt=(new Date(fw).getTime()-Date.now())/60000;
+  if(dt<10){toast('الموعد لازم يبقى بعد ١٠ دقايق على الأقل من دلوقتي',1);return}
+  if(dt>75*24*60){toast('فيسبوك بيسمح بحد أقصى ٧٥ يوم من دلوقتي',1);return}
+  b.disabled=true;
+  api('/api/publish/schedule-fb',{method:'POST',body:{item_id:+fi,destination_id:+fd,when_local:fw}})
+   .then(function(r){toast('اتجدول على فيسبوك في '+fmt(r.at));agenda()})
    .catch(function(e){b.disabled=false;toast('تعذّرت الجدولة: '+e.message,1)});return}
  if(act==='cancel'){b.disabled=true;
   api('/api/publish/cancel',{method:'POST',body:{id:+id}})
