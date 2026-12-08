@@ -2253,7 +2253,8 @@ export default {
         if (!ts) return json({ error: 'الموعد غير صالح: اكتب التاريخ والوقت.' }, 400);
         const diffMin = (ts * 1000 - Date.now()) / 60000;
         if (diffMin < 10) return json({ error: 'فيسبوك بيطلب إن الموعد يبقى بعد ١٠ دقايق على الأقل من دلوقتي.' }, 400);
-        if (diffMin > 75 * 24 * 60) return json({ error: 'فيسبوك بيسمح بالجدولة لحد ٧٥ يوم بس من دلوقتي.' }, 400);
+        // فيسبوك في التوثيق بيقول ٧٥ يوم، لكن على الصفحة دي رفض ٣٠ يوم وقبل ٢٩ (اتجرّب فعلاً)، فالسقف ٣٠.
+        if (diffMin > 30 * 24 * 60) return json({ error: 'فيسبوك بيرفض أي موعد أبعد من ٣٠ يوم من دلوقتي.' }, 400);
         // نفس حارس النشر: حقوق مبرأة، وموافقة لو الوجهة بتحتاجها
         const badRights = await env.DB.prepare("SELECT count(*) AS n FROM rights WHERE item_id = ? AND status <> 'cleared'").bind(itemId).first();
         if (badRights && badRights.n > 0) return json({ error: 'الحقوق غير مبرأة: فيه مقطع غير مبرأ مرتبط بالعنصر ده' }, 409);
