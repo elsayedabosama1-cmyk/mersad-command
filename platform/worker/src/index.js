@@ -159,7 +159,7 @@ async function ensureStudio(env) {
     try { await env.DB.prepare('ALTER TABLE studio_scenes ADD COLUMN ' + col).run(); } catch (e) { /* موجود بالفعل */ }
   }
   // إعدادات الإخراج واللوجو بتتحفظ مع المشروع نفسه، مش في المتصفح.
-  for (const col of ['size TEXT', 'audio TEXT', 'logo TEXT', 'page_id TEXT', 'page_name TEXT']) {
+  for (const col of ['size TEXT', 'audio TEXT', 'logo TEXT', 'page_id TEXT', 'page_name TEXT', 'watermark INTEGER']) {
     try { await env.DB.prepare('ALTER TABLE studio_projects ADD COLUMN ' + col).run(); } catch (e) { /* موجود بالفعل */ }
   }
   // لوجو لكل صفحة: الافتراضي صورتها الحقيقية من فيسبوك، واللي يرفعه المستخدم يغلبها.
@@ -2837,10 +2837,11 @@ export default {
         const sz = ['auto', '916', '11', '169'].indexOf(String(body.size || '')) >= 0 ? String(body.size) : (p.size || 'auto');
         const au = ['video', 'mute'].indexOf(String(body.audio || '')) >= 0 ? String(body.audio) : (p.audio || 'video');
         const lg = body.logo === null ? null : (body.logo ? String(body.logo).slice(0, 220000) : p.logo);
+        const wmv = body.watermark === undefined ? Number(p.watermark || 0) : (Number(body.watermark) ? 1 : 0);
         const pgId = body.page_id === null ? null : (body.page_id ? String(body.page_id).slice(0, 40) : p.page_id);
         const pgNm = body.page_name === null ? null : (body.page_name ? String(body.page_name).slice(0, 120) : p.page_name);
-        await env.DB.prepare('UPDATE studio_projects SET name = ?, preview_name = ?, size = ?, audio = ?, logo = ?, page_id = ?, page_name = ?, updated_at = ? WHERE id = ?')
-          .bind(nm, body.preview_name ? String(body.preview_name).slice(0, 160) : p.preview_name, sz, au, lg, pgId, pgNm, t, id).run();
+        await env.DB.prepare('UPDATE studio_projects SET name = ?, preview_name = ?, size = ?, audio = ?, logo = ?, page_id = ?, page_name = ?, watermark = ?, updated_at = ? WHERE id = ?')
+          .bind(nm, body.preview_name ? String(body.preview_name).slice(0, 160) : p.preview_name, sz, au, lg, pgId, pgNm, wmv, t, id).run();
         await env.DB.prepare('DELETE FROM studio_scenes WHERE project_id = ?').bind(id).run();
         for (let i = 0; i < scenes.length; i++) {
           const sc = scenes[i] || {};

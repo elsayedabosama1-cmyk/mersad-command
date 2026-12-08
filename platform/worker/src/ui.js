@@ -1312,7 +1312,7 @@ function studioOpen(id){
   ST.proj=d.project;
   ST.scenes=(d.scenes||[]).map(function(x){return {title:x.title,text:x.text,clip_start:(x.clip_start==null?null:Number(x.clip_start)),clip_end:(x.clip_end==null?null:Number(x.clip_end))}});
   ST.sel=0;ST.dirty=false;ST.size=d.project.size||'auto';ST.audio=d.project.audio||'mute';
-  ST.pageId=d.project.page_id||'';ST.pageName=d.project.page_name||'';ST.logo=null;ST.logoSource=null;ST.logoNote='';loadLogo();
+  ST.pageId=d.project.page_id||'';ST.pageName=d.project.page_name||'';ST.wm=Number(d.project.watermark||0)===1;ST.logo=null;ST.logoSource=null;ST.logoNote='';loadLogo();
   var s='<div class="card"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px">'+
    '<h3 style="margin:0;color:var(--gold)">'+esc(ST.proj.name)+'</h3><span class="chip">مشروع #'+ar(ST.proj.id)+'</span></div>'+
    '<label>اسم المشروع</label><input id="pn" value="'+esc(ST.proj.name)+'" oninput="ST.dirty=true">'+
@@ -1343,6 +1343,7 @@ function studioOpen(id){
    '<option value="video">صوت الفيديو المحمّل (تحت التجربة — الملف بيطلع ناقص)</option></select></div></div>'+
    '<label>الصفحة (اللوجو بيتبعها)</label><select id="vpg" onchange="studioPage(this.value)"></select>'+
    '<div class="sub" id="lgs" style="margin-top:6px">اللوجو: بيتحدد من الصفحة المختارة.</div>'+
+   '<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="vwm" style="width:auto;min-height:0" onchange="studioWm(this.checked)"> حط لوجو الصفحة على الفيديو (مقفول افتراضيًا — ميتا بتحسب العلامة المائية ضد وصول الريلز)</label>'+
    '<label>ارفع لوجو أنضف للصفحة دي (يغلب صورة الصفحة)</label>'+
    '<input type="file" id="lg" accept="image/*" onchange="studioLogo(this)">'+
    '<div class="btns"><button class="ghost" data-act="studio-logo-reset">رجوع لصورة الصفحة</button></div>'+
@@ -1364,6 +1365,7 @@ function studioOpen(id){
 function syncStudioOpts(){
  var sz=q('#vsz');if(sz)sz.value=ST.size||'auto';
  var au=q('#vau');if(au)au.value=ST.audio||'mute';
+ var wm=q('#vwm');if(wm)wm.checked=!!ST.wm;
 }
 function studioOpt(k,v){
  if(k==='size')ST.size=v;else ST.audio=v;
@@ -1386,6 +1388,10 @@ function studioPages(){
   sel.value=ST.pageId||'';
   if(ST.pageId)studioPageLogo(ST.pageId);
  }).catch(function(e){var l=q('#lgs');if(l)l.textContent='تعذّر تحميل الصفحات: '+e.message});
+}
+function studioWm(on){
+ ST.wm=!!on;ST.dirty=true;
+ toast(on?'اللوجو هيتحط على الفيديو.':'اللوجو مقفول — الفيديو هيطلع من غيره.');
 }
 function studioPage(id){
  ST.pageId=String(id||'');ST.dirty=true;
@@ -1508,7 +1514,7 @@ function reelsCheck(){
  if(!lv||!lv.url){out.innerHTML='<div class="sub">اطلع الفيديو الأول من فوق، وبعدها افحصه.</div>';return}
  out.innerHTML='<div class="sub">بنقيس الملف نفسه…</div>';
  reelsMeasure(lv.url).then(function(m){
-  return api('/api/reels/check',{method:'POST',body:{description:(q('#rcap')||{}).value||'',file:m,watermark_on:!!ST.logo}});
+  return api('/api/reels/check',{method:'POST',body:{description:(q('#rcap')||{}).value||'',file:m,watermark_on:!!ST.wm}});
  }).then(function(d){
   if(!d.ok){out.innerHTML='<div class="sub">تعذّر الفحص.</div>';return}
   var head=d.ready?'<div class="sub" style="color:#79c98b">جاهز للنشر: كل النقاط عدّت.</div>'
@@ -1574,7 +1580,7 @@ function studioPlay(){var v=q('#prev video');if(!v){toast('حمّل ملف في�
 function studioSave(){
  var id=ST.proj&&ST.proj.id;if(!id)return;
  var st=q('#sts');st.textContent='جاري الحفظ في D1...';
- api('/api/studio/projects/'+id,{method:'POST',body:{name:(q('#pn')||{}).value||ST.proj.name,scenes:ST.scenes,preview_name:(q('#vf')&&q('#vf').files&&q('#vf').files[0])?q('#vf').files[0].name:null,size:ST.size||'auto',audio:ST.audio||'mute',page_id:ST.pageId||null,page_name:ST.pageName||null}})
+ api('/api/studio/projects/'+id,{method:'POST',body:{name:(q('#pn')||{}).value||ST.proj.name,scenes:ST.scenes,preview_name:(q('#vf')&&q('#vf').files&&q('#vf').files[0])?q('#vf').files[0].name:null,size:ST.size||'auto',audio:ST.audio||'mute',page_id:ST.pageId||null,page_name:ST.pageName||null,watermark:ST.wm?1:0}})
  .then(function(r){ST.dirty=false;toast('اتحفظ في D1 · '+ar(r.scenes)+' مشهد');st.textContent='آخر حفظ: '+fmt(r.saved_at);studioView(id)})
  .catch(function(e){st.textContent='تعذّر الحفظ: '+e.message});
 }
@@ -1667,7 +1673,7 @@ function studioRender(){
   ctx.font='600 '+Math.round(fs*0.6)+'px "IBM Plex Sans Arabic",system-ui,sans-serif';
   ctx.fillStyle='#d9a93a';
   ctx.fillText(String(sc.title||''),W/2,H-Math.round(H*0.03));
-  if(ST.logoImg&&ST.logoImg.width){try{
+  if(ST.wm&&ST.logoImg&&ST.logoImg.width){try{
    var lw=Math.round(W*0.16),lh=Math.round(lw*ST.logoImg.height/Math.max(1,ST.logoImg.width));
    ctx.globalAlpha=0.92;ctx.drawImage(ST.logoImg,Math.round(W*0.05),Math.round(H*0.035),lw,lh);ctx.globalAlpha=1;
   }catch(e){}}
