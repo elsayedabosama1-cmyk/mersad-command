@@ -2281,9 +2281,28 @@ export default {
           return json({ error: 'فيسبوك رفض الجدولة: ' + why }, 502);
         }
         const at = new Date(ts * 1000).toISOString();
-        const r = await env.DB.prepare('INSERT INTO publish_queue (item_id, destination_id, run_at, status, reason, fb_post_id, mode) VALUES (?,?,?,?,?,?,?)')
-          .bind(itemId, destId, at, 'queued', 'مجدول على فيسبوك — النشر من عند فيسبوك', String(fj.id), 'fb').run();
-        await env.DB.prepare("UPDATE content_items SET status = 'scheduled', updated_at = ? WHERE id = ?").bind(now(), itemId).run();
+        let r = null;
+        try {
+          r = await env.DB.prepare('INSERT INTO publish_queue (item_id, destination_id, run_at, status, reason, fb_post_id, mode) VALUES (?,?,?,?,?,?,?)')
+            .bind(itemId, destId, at, 'queued', 'مجدول على فيسبوك — النشر من عند فيسبوك', String(fj.id), 'fb').run();
+          await env.DB.prepare("UPDATE content_items SET status = 'scheduled', updated_at = ? WHERE id = ?").bind(now(), itemId).run();
+        } catch (e) {
+          // فيسبوك قبل الجدولة والكتابة عندنا فشلت: بنلغيها على فيسبوك في نفس الطلب
+          // بدل ما نسيب منشور مجدول معلّق محدش يعرف بيه.
+          let undone = false;
+          try {
+            const dr = await fetch(FB_API + '/' + String(fj.id) + '?access_token=' + encodeURIComponent(target.page.access_token), { method: 'DELETE' });
+            const dj = await dr.json().catch(() => ({}));
+            undone = dr.ok && !(dj && dj.error);
+          } catch (_) { /* لو الإلغاء نفسه فشل بنقولها صريحة تحت */ }
+          await audit(env, me.email, 'publish.schedule_fb_orphan', 'content_items', itemId, String(fj.id) + (undone ? ' cancelled_on_fb' : ' STILL_SCHEDULED'));
+          return json({
+            error: undone
+              ? 'فيسبوك قبل الجدولة لكن الحفظ عندنا فشل، فألغيناها على فيسبوك. جرّب تاني.'
+              : 'فيسبوك قبل الجدولة والحفظ عندنا فشل، ومعرفناش نلغيها. المنشور لسه مجدول على فيسبوك بمعرّف ' + String(fj.id) + ' ولازم يتشال من أداة التشخيص.',
+            fb_post_id: String(fj.id), cancelled: undone, db_error: String((e && e.message) || e).slice(0, 200),
+          }, 500);
+        }
         await audit(env, me.email, 'publish.schedule_fb', 'content_items', itemId, dest.key + ' ' + at);
         return json({ ok: true, id: r.meta.last_row_id, fb_post_id: String(fj.id), at, when_local: whenLocal }, 201);
       }
