@@ -2930,7 +2930,14 @@ export default {
         add('res', 'دقة الفيديو ٧٢٠p أو أعلى', shortSide >= 720, W && H ? W + '×' + H : 'مقاسة من الملف', shortSide && shortSide < 720 ? 'أقصر ضلع ' + shortSide + ' بكسل' : null);
         add('bars', 'مفيش حدود أو شرائط سودا', maxBar <= 2, maxBar ? ('أعرض شريط ' + maxBar + '% من الضلع') : 'المقاس مليان', maxBar > 2 ? 'الفيديو متبطن (letterbox) بمقدار ' + maxBar + '%' : null);
         const vertical = H > W;
-        add('ratio', 'المقاس طولي مناسب للموبايل', vertical, W && H ? W + '×' + H + ' (' + (H / W).toFixed(2) + ':1)' : 'مقاس غير معروف', vertical ? null : 'المقاس مش طولي، الريلز بيحتاج ٩:١٦');
+        let ratioTxt = '';
+        if (W && H) {
+          const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+          const gg = gcd(W, H) || 1;
+          ratioTxt = (W / gg) + ':' + (H / gg);
+          if (ratioTxt.length > 9) ratioTxt = (W / H).toFixed(2) + ':1';
+        }
+        add('ratio', 'المقاس طولي مناسب للموبايل', vertical, W && H ? W + '×' + H + ' (' + ratioTxt + ')' : 'مقاس غير معروف', vertical ? null : 'المقاس مش طولي، الريلز بيحتاج ٩:١٦');
         add('audio', 'فيه مسار صوت', hasAudio, hasAudio ? 'فيه صوت' : 'مفيش صوت', hasAudio ? null : 'الملف من غير صوت');
         add('dur', 'المدة أطول من ١٠ ثواني', DUR > 10, DUR ? (Math.round(DUR * 10) / 10) + ' ثانية' : 'مدة غير معروفة', DUR && DUR <= 10 ? 'المدة ' + (Math.round(DUR * 10) / 10) + ' ثانية بس' : null);
         // إعادة نشر حديثة: بنقارن أول ٤٠ حرف من الكابشن بما عندنا فعلاً في قاعدة البيانات.

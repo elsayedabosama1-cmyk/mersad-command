@@ -1381,7 +1381,7 @@ function studioPages(){
    return;
   }
   sel.innerHTML='<option value="">من غير صفحة</option>'+ps.map(function(p){
-   return '<option value="'+esc(p.id)+'">'+esc(p.name)+'</option>';
+   return '<option value="'+esc(p.id)+'">'+esc(String(p.name||'').trim())+'</option>';
   }).join('');
   sel.value=ST.pageId||'';
   if(ST.pageId)studioPageLogo(ST.pageId);
@@ -1403,11 +1403,11 @@ function studioPageLogo(pid){
 }
 function studioLogoLine(){
  var l=q('#lgs');if(!l)return;
- var nm=ST.pageName?('«'+ST.pageName+'»'):'من غير صفحة';
+ var nm=ST.pageName?String(ST.pageName).trim():'';
  if(!ST.pageId){l.textContent='اختار الصفحة الأول، واللوجو هيتبعها.';return}
- if(ST.logoSource==='upload')l.textContent='اللوجو: نسخة مرفوعة لـ'+nm+' (بتغلب صورة الصفحة).';
- else if(ST.logoSource==='facebook')l.textContent='اللوجو: صورة'+nm+' من فيسبوك.';
- else l.textContent='اللوجو: '+nm+' — '+ST.logoNote;
+ if(ST.logoSource==='upload')l.textContent='اللوجو: نسخة مرفوعة لصفحة «'+nm+'» (بتغلب صورة الصفحة).';
+ else if(ST.logoSource==='facebook')l.textContent='اللوجو: صورة صفحة «'+nm+'» من فيسبوك.';
+ else l.textContent='اللوجو: صفحة «'+nm+'» — '+ST.logoNote;
 }
 function studioLogo(inp){
  var f=inp&&inp.files&&inp.files[0];if(!f)return;
