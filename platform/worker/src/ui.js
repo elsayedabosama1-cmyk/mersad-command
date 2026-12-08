@@ -1532,14 +1532,21 @@ function studioRender(){
   v.addEventListener('seeked',on);try{v.currentTime=t}catch(e){return res()}
   setTimeout(on,2000);
  })}
+ var wantAudio=(ST.audio!=='mute');
  var stream=null,vtrack=null;
- try{stream=cv.captureStream(0);vtrack=stream.getVideoTracks()[0];
-  if(!vtrack||typeof vtrack.requestFrame!=='function'){stream=cv.captureStream(30);vtrack=null}
+ try{
+  // مع الصوت بنسيب المتصفح ياخد ٣٠ فريم في الثانية لوحده؛ الوضع اليدوي (requestFrame)
+  // مع مسار صوت كان بيوقف التسجيل بعد أقل من ثانية ويسلّم ملف ناقص.
+  stream=cv.captureStream(wantAudio?30:0);
+  if(!wantAudio){
+   vtrack=stream.getVideoTracks()[0];
+   if(!vtrack||typeof vtrack.requestFrame!=='function'){stream=cv.captureStream(30);vtrack=null}
+  }
  }catch(e){stream=cv.captureStream(30);vtrack=null}
  function push(){if(vtrack&&vtrack.requestFrame){try{vtrack.requestFrame()}catch(e){}}}
  var needVideo = plan.some(function(x){return x.en});
  var actx=null,audioAdded=false;
- if(needVideo&&ST.audio!=='mute'){
+ if(needVideo&&wantAudio){
   try{
    actx=new (window.AudioContext||window.webkitAudioContext)();
    var adst=actx.createMediaStreamDestination();
