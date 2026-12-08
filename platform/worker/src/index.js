@@ -1389,12 +1389,7 @@ async function repairThreads(env, dry) {
       mixedOut.push(pool.splice(found, 1)[0]);
     }
     const tsOf = (r) => parseTs(r.published_at || r.added_at) || 0;
-    // خيط من مادتين وبينهم صفر كلمات مشتركة: مش موضوع واحد
-    if (pool.length === 2 && jaccard(clusterTokens(pool[0].title), clusterTokens(pool[1].title)) === 0) {
-      const older = tsOf(pool[0]) <= tsOf(pool[1]) ? pool[0] : pool[1];
-      mixedOut.push(older);
-      pool.splice(pool.indexOf(older), 1);
-    }
+    // خيوط المادتين مابنلمسهاش: قلة الكلمات المشتركة مش دليل كافي على إنهم موضوعين (قرار المالك)
     const maxTs = pool.length ? Math.max.apply(null, pool.map(tsOf)) : 0;
     // (ب) مادة قديمة في خيط هذا الأسبوع. الخيط اللي كله قديم ما بيتفكش تاني (مافيش تكرار لا نهائي)
     const recent = maxTs >= Date.now() - 7 * 86400000;
@@ -1589,12 +1584,24 @@ function arDigitsToAscii(t) {
   return String(t || '').replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660));
 }
 
+// كلام مطاط: لو موجود، التوقع مش قابل للفحص
+const VAGUE = /(بشكل كبير|بشكل واضح|بشكل ملحوظ|بشكل عام|الموضوع ده|الموضوع دا|بعد كدا|بعد كده|فترة قصيرة|فترة قريبة|الأيام الجاية|الفترة الجاية|الأسابيع الجاية|قد يشهد|ربما|ممكن يحصل|متوقع بشكل)/;
+// لازم ميعاد مكتوب: مدة أو يوم أو شهر أو حد زمني
+const DATE_RE = /(خلال\s*[0-9\u0660-\u0669]+\s*(يوم|أيام|أسبوع|أسابيع|شهر|شهور)|خلال\s*(يوم|يومين|أسبوع|أسبوعين|شهر|شهرين)|قبل\s*(نهاية|بداية|آخر|أول|يوم|منتصف)|بحلول|حتى\s*(نهاية|يوم)|يوم\s*(الأحد|الاثنين|الثلاثاء|الأربعاء|الخميس|الجمعة|السبت)|(الأحد|الاثنين|الثلاثاء|الأربعاء|الخميس|الجمعة|السبت)\s*(الجاي|القادم|المقبل)|(نهاية|بداية|أول|منتصف)\s*(الشهر|الأسبوع|ديسمبر|يناير|فبراير|مارس|أبريل|مايو|يونيو|يوليو|أغسطس|سبتمبر|أكتوبر|نوفمبر)|[0-9\u0660-\u0669]+\s*(ديسمبر|يناير|فبراير|مارس|أبريل|مايو|يونيو|يوليو|أغسطس|سبتمبر|أكتوبر|نوفمبر))/;
+
 // بيرجّع سبب الرفض، أو null لو التوقع مقبول
 function validateForecast(t, items, lines, scenario, indicators, refute) {
   if (!scenario || !indicators || !refute) return 'سيناريو أو علامات أو شرط إبطال فاضي';
   if (jaccard(clusterTokens(scenario), clusterTokens(t.title)) >= 0.6) return 'السيناريو ده إعادة صياغة لعنوان الخبر، مش توقع';
   if (!EVENT_VERB.test(scenario)) return 'السيناريو كلام عام من غير حدث واضح هيحصل';
+  if (VAGUE.test(scenario)) return 'في كلام مطاط مش قابل للفحص: ' + (scenario.match(VAGUE) || [''])[0];
+  if (!DATE_RE.test(scenario)) return 'السيناريو مش محدد بميعاد (لازم: خلال ٧ أيام / قبل نهاية الشهر / يوم الأحد الجاي)';
+  // العلامات: إيه اللي لو ظهر يبقى التوقع حصل، بميعاد
+  if (clusterTokens(indicators).length < 4) return 'العلامات قصيرة وعامة، لازم تفاصيل تتشاف';
+  if (!DATE_RE.test(indicators)) return 'العلامات مش محددة بميعاد';
+  // الإبطال: إيه اللي لو حصل يبقى التوقع غلط، بميعاد
   if (clusterTokens(refute).length < 4) return 'شرط الإبطال قصير وعام، لازم حادثة تتشاف';
+  if (!DATE_RE.test(refute)) return 'شرط الإبطال مش محدد بميعاد';
   // أي رقم في السيناريو لازم يكون في المواد. مدة التوقع نفسها (خلال ٧ أيام) مش رقم خبر
   const srcText = items.map((x) => String(x.title || '')).join(' ') + ' ' + lines;
   const nums = arDigitsToAscii(scenario).replace(/(خلال|بعد|في)\s*[0-9]+\s*(يوم|أيام|أسبوع|أسابيع)/g, ' ').match(/[0-9]+/g) || [];
@@ -1622,9 +1629,10 @@ async function runForecasts(env, limit, opts) {
     const lines = items.map((x, i) => (i + 1) + ') «' + String(x.title).slice(0, 160) + '» — ' + (x.source_name || 'مصدر') + ' — ' + String(x.published_at || '').slice(0, 10)).join('\n');
     const prompt = 'المواد دي كلها من مصادر مختلفة وبتتكلم عن نفس الموضوع:\n' + lines +
       '\n\nاكتب توقع واحد قابل للفحص عن اللي ممكن يحصل في الموضوع ده، بحيث يتحسم من الأخبار نفسها بعد مدة.\n' +
-      'قواعد إلزامية: (١) السيناريو يقول حاجة لسه ما حصلتش وامتى هتحصل، مش إعادة صياغة لعنوان موجود. ' +
-      '(٢) العلامات لازم تكون حاجات تتشاف في الأخبار بتاريخ. (٣) شرط الإبطال حادثة قابلة للرصد، مش كلام عام. ' +
-      '(٤) ممنوع أي رقم مش مكتوب في المواد اللي فوق.\n' +
+      'قواعد إلزامية: (١) السيناريو يقول حاجة لسه ما حصلتش ومكتوب فيه ميعاد صريح (زي: خلال ٧ أيام / قبل نهاية الشهر / يوم الأحد الجاي)، ومش إعادة صياغة لعنوان موجود. ' +
+      '(٢) العلامات: حاجات تتشاف في الأخبار، ومكتوب فيها ميعاد. (٣) شرط الإبطال: حادثة قابلة للرصد ومكتوب فيها ميعاد. ' +
+      '(٤) ممنوع أي رقم مش مكتوب في المواد اللي فوق. (٥) ممنوع كلام مطاط زي «بشكل كبير» أو «بعد كدا» أو «الموضوع ده». ' +
+      'لو مش قادر تكتب الميعاد في التلاتة، رد بـ {} بدل ما تخترع.\n' +
       'رد بـ JSON بالشكل ده بالظبط:\n' +
       '{"scenario_ar":"جملة أو جملتين بالعامية المصرية","horizon_days":7,"indicators_ar":"العلامات اللي تتراقب","refute_ar":"اللي لو حصل يبقى التوقع غلط"}\n' +
       'شروط: horizon_days رقم صحيح من 3 لـ 14. ممنوع أي نسبة ثقة. ممنوع أي رقم مش موجود في المواد. متكتبش أي كلام بره الـJSON.';
@@ -4486,6 +4494,18 @@ export default {
         return json({ ok: true, window_items: items.length, at: now(), old: oldEval, new: newEval, prod: prod });
       }
 
+      if (path === '/api/diag/forecast-archive' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const id = Number(body.id) || 0;
+        if (!id) return json({ error: 'محتاج id' }, 400);
+        const f = await env.DB.prepare('SELECT id, status, scenario_ar FROM forecasts WHERE id = ?').bind(id).first();
+        if (!f) return json({ error: 'مفيش توقع بالرقم ده' }, 404);
+        const note = String(body.note || 'اتأرشف: اتعمل قبل ما يبقى فيه فحص للتوقعات، ومش قابل للفحص').slice(0, 300);
+        await env.DB.prepare("UPDATE forecasts SET status = 'archived', score_note = ? WHERE id = ?").bind(note, id).run();
+        await audit(env, me.email, 'forecast.archive', 'forecast', String(id), note);
+        return json({ ok: true, id: id, was: f.status, status: 'archived', note: note, scenario: f.scenario_ar });
+      }
+
       if (path === '/api/diag/forecast-test' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
         const r = await runForecasts(env, Number(body.limit) || 3, { dry: true, ignoreOpen: true });
@@ -4568,7 +4588,7 @@ export default {
       // ===== التنبؤ =====
       if (path === '/api/forecast' && method === 'GET') {
         await ensureTrack(env);
-        const rows = await safeAll(env, 'SELECT * FROM forecasts ORDER BY id DESC LIMIT 100');
+        const rows = await safeAll(env, "SELECT * FROM forecasts WHERE COALESCE(status,'') != 'archived' ORDER BY id DESC LIMIT 100");
         const stats = { total: rows.length, open: 0, scored: 0, right: 0, wrong: 0, partial: 0, unresolved: 0 };
         for (const f of rows) {
           if (f.status === 'open') stats.open++;
