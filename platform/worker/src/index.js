@@ -2769,8 +2769,9 @@ export default {
         await env.DB.prepare('DELETE FROM studio_scenes WHERE project_id = ?').bind(id).run();
         for (let i = 0; i < scenes.length; i++) {
           const sc = scenes[i] || {};
-          const cs = Number(sc.clip_start);
-          const ce = Number(sc.clip_end);
+          // null أو فاضي معناه «من غير قطع»، مش صفر — الصفر كان بيتخزن كأنه قطع من أول الفيديو.
+          const cs = (sc.clip_start === null || sc.clip_start === undefined || sc.clip_start === '') ? NaN : Number(sc.clip_start);
+          const ce = (sc.clip_end === null || sc.clip_end === undefined || sc.clip_end === '') ? NaN : Number(sc.clip_end);
           const csV = Number.isFinite(cs) && cs >= 0 ? cs : null;
           const ceV = Number.isFinite(ce) && ce > 0 ? ce : null;
           await env.DB.prepare('INSERT INTO studio_scenes (project_id, position, title, text, clip_start, clip_end, created_at) VALUES (?,?,?,?,?,?,?)')
