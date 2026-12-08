@@ -1452,7 +1452,9 @@ function studioExport(){
 function pickVideoMime(withAudio){
  // مع الصوت بنطلب AAC جوه MP4. الصوت بصيغة opus جوه MP4 كان بيطلّع ملف
  // بيتقطع بعد ثانية تقريبًا، وAAC هو اللي بيشتغل صح في نفس الحاوية.
- var c=(withAudio?['video/mp4;codecs=avc1.42E01E,mp4a.40.2','video/mp4;codecs=avc1,mp4a.40.2']:[])
+ // MP4 بصوت في كروم بيتقطع بعد ثانية تقريبًا مهما كانت صيغة الصوت،
+ // فالفيديو اللي فيه صوت بيتسجل WebM (كامل الطول) وبنقولها له صريحة.
+ var c=(withAudio?['video/webm;codecs=vp9,opus','video/webm;codecs=vp8,opus','video/webm']:[])
   .concat(['video/mp4;codecs=avc1.42E01E','video/mp4;codecs=avc1','video/mp4','video/webm;codecs=vp9','video/webm;codecs=vp8','video/webm']);
  if(!window.MediaRecorder||!MediaRecorder.isTypeSupported)return '';
  for(var i=0;i<c.length;i++){try{if(MediaRecorder.isTypeSupported(c[i]))return c[i]}catch(e){}}
