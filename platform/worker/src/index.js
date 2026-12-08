@@ -663,6 +663,9 @@ function parseFeed(xml) {
   return out;
 }
 
+// أسماء النائب اللي بنبحث بيها في أرشيف المواقع اللي مالهاش تصنيف ولا تاج
+const AR_MP_TERMS = ['أحمد بلال', 'بلال البرلسي', 'البرلسي'];
+
 const NEWS_STOP = new Set(['من','في','على','عن','إلى','الي','أن','ان','إن','التي','الذي','مع','بعد','قبل','بين','حتى','كل','ما','لا','هو','هي','هذا','هذه','ذلك','قال','وقال','أعلن','اعلن','كشف','أنه','انه','كما','لكن','أو','او','ثم','عند','خلال','حول','ضد','دون','فوق','تحت','قد','تم','يتم','وقد','كان','كانت','فى','دى','ده','بس','كمان','عشان','اللي','اللى','ولا','يوم','اليوم','أمس','امبارح','غدا','الآن','الان','جديد','جديدة','أخبار','اخبار','تفاصيل','صور','فيديو']);
 
 const AR_DIAC = /[\u064B-\u0652\u0670\u0640]/g;
@@ -959,7 +962,7 @@ async function runNews(env, maxSources) {
   await ensureTrack(env);
   const lim = Number(maxSources) || NEWS_PER_RUN;
   const sources = await safeAll(env,
-    `SELECT s.id, s.name, s.url FROM sources s LEFT JOIN news_sources n ON n.feed_url = s.url
+    `SELECT s.id, s.name, s.url, s.kind FROM sources s LEFT JOIN news_sources n ON n.feed_url = s.url
       WHERE s.active = 1 ORDER BY COALESCE(n.last_fetch_at, '') ASC, s.id LIMIT ?`, lim);
   let added = 0;
   let okCount = 0;
@@ -969,6 +972,60 @@ async function runNews(env, maxSources) {
     const feed = String(s.url || '');
     let xml = '';
     let err = null;
+    // مصدر من نوع بحث ووردبريس: بنقرأ الـ REST API بدل الخلاصة، لأن خلاصة الموقع العام بتشيل حاجات مالهاش علاقة
+    if (String(s.kind || '') === 'wp_search') {
+      let got = [];
+      try {
+        for (const term of AR_MP_TERMS) {
+          const u = feed + (feed.indexOf('?') < 0 ? '?' : '&') + 'search=' + encodeURIComponent(term) + '&per_page=20&orderby=date&_fields=id,link,title,date,content';
+          const ctl = new AbortController();
+          const timer = setTimeout(() => ctl.abort(), 8000);
+          const r = await fetch(u, { signal: ctl.signal, headers: { 'user-agent': 'MersadBot/1.0', accept: 'application/json' } });
+          clearTimeout(timer);
+          if (!r.ok) { err = 'HTTP ' + r.status; continue; }
+          const arr = await r.json().catch(() => null);
+          if (!Array.isArray(arr)) { err = 'الرد مش قائمة منشورات'; continue; }
+          for (const po of arr) {
+            const title = stripHtml((po.title && po.title.rendered) || '');
+            if (!title) continue;
+            got.push({
+              title: title.slice(0, 300),
+              link: po.link || null,
+              published_at: po.date ? new Date(po.date).toISOString() : null,
+              body: stripHtml((po.content && po.content.rendered) || '').slice(0, 4000) || null,
+              key: String(po.id || ''),
+            });
+          }
+        }
+      } catch (e) {
+        err = String((e && e.message) || e);
+      }
+      const seenWp = {};
+      const wpItems = got.filter((it) => { const k = it.key || it.link; if (seenWp[k]) return false; seenWp[k] = 1; return true; });
+      const stmtsWp = [];
+      for (const it of wpItems) {
+        const ref = s.id + ':wp:' + String(it.key || it.link).slice(0, 120);
+        stmtsWp.push(env.DB.prepare('INSERT INTO news_items (ref, source_id, source_name, title, link, published_at, fetched_at, body) VALUES (?,?,?,?,?,?,?,?) ' +
+          'ON CONFLICT(ref) DO UPDATE SET body = CASE WHEN news_items.body IS NULL OR news_items.body = \'\' THEN excluded.body ELSE news_items.body END')
+          .bind(ref, s.id, s.name, it.title, it.link, it.published_at, now(), it.body || null));
+      }
+      let insWp = 0;
+      for (let i = 0; i < stmtsWp.length; i += 25) {
+        const res = await env.DB.batch(stmtsWp.slice(i, i + 25));
+        for (const r of res) insWp += (r.meta && r.meta.changes) || 0;
+      }
+      added += insWp;
+      if (!wpItems.length && !err) err = 'البحث رجع من غير نتائج';
+      if (err) { failCount++; failures.push(s.name + ': ' + err); } else okCount++;
+      await env.DB.prepare(
+        `INSERT INTO news_sources (feed_url, source_id, name, last_fetch_at, last_ok_at, last_count, last_error)
+         VALUES (?,?,?,?,?,?,?)
+         ON CONFLICT(feed_url) DO UPDATE SET source_id=excluded.source_id, name=excluded.name,
+           last_fetch_at=excluded.last_fetch_at, last_ok_at=excluded.last_ok_at,
+           last_count=excluded.last_count, last_error=excluded.last_error`)
+        .bind(feed, s.id, s.name, now(), err ? null : now(), wpItems.length, err || null).run();
+      continue;
+    }
     if (!/^https?:\/\//.test(feed)) {
       err = 'المصدر مالوش رابط خلاصة';
     } else {
@@ -2560,6 +2617,15 @@ export default {
           .bind(id, JSON.stringify({}), now()).run();
         await audit(env, me.email, 'source.delete', 'sources', id, row.name);
         return json({ ok: true, deleted: id });
+      }
+      if ((m = path.match(/^\/api\/news\/purge-source\/(\d+)$/)) && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const sid = Number(m[1]);
+        const before = await safeFirst(env, 'SELECT count(*) AS n FROM news_items WHERE source_id = ?', sid);
+        await env.DB.prepare('DELETE FROM news_items WHERE source_id = ?').bind(sid).run();
+        const after = await safeFirst(env, 'SELECT count(*) AS n FROM news_items WHERE source_id = ?', sid);
+        await audit(env, me.email, 'news.purge_source', 'news_items', sid, 'removed ' + (before ? before.n : 0));
+        return json({ ok: true, source_id: sid, removed: before ? Number(before.n) || 0 : 0, left: after ? Number(after.n) || 0 : 0 });
       }
       if (path === '/api/intel/source-overrides' && method === 'GET') {
         await ensureModules(env);
