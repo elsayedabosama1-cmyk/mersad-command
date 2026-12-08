@@ -2223,17 +2223,19 @@ export default {
           'scheduled_posts?fields=id,message,scheduled_publish_time',
           'feed?fields=id,message,is_published,scheduled_publish_time',
         ];
-        const tried = [];
+        const out = [];
         for (const e of edges) {
           const lr = await fetch(FB_API + '/' + target.pid + '/' + e + '&limit=50&access_token=' + encodeURIComponent(tok));
           const lj = await lr.json().catch(() => ({}));
-          if (!lr.ok || lj.error) { tried.push(e.split('?')[0] + ': ' + String((lj.error && lj.error.message) || ('HTTP ' + lr.status))); continue; }
-          const posts = (lj.data || [])
-            .filter((x) => x.is_published === false || x.scheduled_publish_time)
-            .map((x) => ({ id: x.id, at: x.scheduled_publish_time ? new Date(x.scheduled_publish_time * 1000).toISOString() : null, message: String(x.message || '').slice(0, 80) }));
-          return json({ ok: true, edge: e.split('?')[0], count: posts.length, posts, tried });
+          if (!lr.ok || lj.error) { out.push({ edge: e.split('?')[0], error: String((lj.error && lj.error.message) || ('HTTP ' + lr.status)) }); continue; }
+          const rows = (lj.data || []).map((x) => ({
+            id: x.id, published: x.is_published,
+            at: x.scheduled_publish_time ? new Date(x.scheduled_publish_time * 1000).toISOString() : null,
+            message: String(x.message || '').slice(0, 60),
+          }));
+          out.push({ edge: e.split('?')[0], n: rows.length, unpublished: rows.filter((r) => r.published === false || r.at), rows: rows.slice(0, 10) });
         }
-        return json({ ok: false, tried }, 502);
+        return json({ ok: true, pid: target.pid, edges: out });
       }
 
       if (path === '/api/publish/schedule-fb' && method === 'POST') {
