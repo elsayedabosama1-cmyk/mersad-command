@@ -1349,6 +1349,76 @@ function scoreCluster(items) {
   };
 }
 
+// تنضيف الخيوط القديمة: نفس العنوان ما يتكررش جوّه الخيط، والمادة الأقدم من أسبوع تتفصل في خيط لوحدها
+// (ما بنحذفش مادة: الصف المكرر بيتشال من الخيط والأصل بيفضل في الأخبار)
+async function repairThreads(env, dry) {
+  const rows = await safeAll(env,
+    "SELECT t.id AS thread_id, ti.id AS item_id, ti.ref AS ref, ti.title AS title, ti.published_at AS published_at, ti.added_at AS added_at, ti.source_name AS source_name FROM threads t JOIN thread_items ti ON ti.thread_id = t.id WHERE t.last_seen >= datetime('now','-7 days') ORDER BY ti.thread_id, ti.id LIMIT 6000");
+  const byT = {};
+  for (const r of rows) (byT[r.thread_id] = byT[r.thread_id] || []).push(r);
+  const del = [];
+  const moves = [];
+  for (const tid of Object.keys(byT)) {
+    const items = byT[tid];
+    if (items.length < 2) continue;
+    const seen = {};
+    const keep = [];
+    for (const r of items) {
+      const k = normTitleKey(r.title);
+      if (seen[k]) { del.push(r.item_id); continue; }
+      seen[k] = 1; keep.push(r);
+    }
+    if (keep.length < 2) continue;
+    const tsOf = (r) => parseTs(r.published_at || r.added_at) || 0;
+    const maxTs = Math.max.apply(null, keep.map(tsOf));
+    const oldOnes = keep.filter((r) => tsOf(r) < maxTs - 7 * 86400000);
+    if (oldOnes.length && oldOnes.length < keep.length) moves.push({ from: Number(tid), items: oldOnes });
+  }
+  const out = {
+    dry: !!dry, threads: Object.keys(byT).length, dup_rows: del.length,
+    split_threads: moves.length, split_rows: moves.reduce((a, m) => a + m.items.length, 0),
+    samples: moves.slice(0, 5).map((m) => ({ thread: m.from, moved: m.items.length, oldest: m.items[0].title })),
+  };
+  if (dry) return out;
+  const touched = {};
+  for (const id of del) {
+    await env.DB.prepare('DELETE FROM thread_items WHERE id = ?').bind(id).run();
+  }
+  let split = 0;
+  for (const m of moves) {
+    const first = m.items[0];
+    const tsList = m.items.map((r) => parseTs(r.published_at || r.added_at) || 0);
+    const key = 'th:sp:' + Date.now().toString(36) + ':' + m.from + ':' + split;
+    const tk = clusterTokens(first.title).slice(0, 14);
+    const r = await env.DB.prepare('INSERT INTO threads (key, tokens, title, kind, first_seen, last_seen, item_count, source_count, importance, importance_reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
+      .bind(key, JSON.stringify(tk), first.title, 'news', new Date(Math.min.apply(null, tsList)).toISOString(), new Date(Math.max.apply(null, tsList)).toISOString(), m.items.length, new Set(m.items.map((x) => x.source_name)).size, null, null, now()).run();
+    const nid = (r.meta && r.meta.last_row_id) || null;
+    if (!nid) continue;
+    const ids = m.items.map((x) => x.item_id);
+    const ph = ids.map(() => '?').join(',');
+    await env.DB.prepare('UPDATE thread_items SET thread_id = ? WHERE id IN (' + ph + ')').bind(nid, ...ids).run();
+    for (const x of m.items) {
+      const ref = String(x.ref || '');
+      if (ref.indexOf('news:') === 0) {
+        await env.DB.prepare('UPDATE news_items SET thread_id = ? WHERE id = ?').bind(nid, Number(ref.slice(5))).run();
+      }
+    }
+    touched[nid] = 1;
+    touched[m.from] = 1;
+    split++;
+  }
+  // إعادة حساب أعداد الخيوط اللي اتلمست
+  for (const tid of Object.keys(touched)) {
+    const a = await env.DB.prepare("SELECT count(*) AS n, count(DISTINCT source_name) AS src, max(added_at) AS last, min(COALESCE(published_at, added_at)) AS first FROM thread_items WHERE thread_id = ?").bind(Number(tid)).first();
+    if (!a) continue;
+    await env.DB.prepare('UPDATE threads SET item_count = ?, source_count = ?, last_seen = ?, first_seen = ? WHERE id = ?')
+      .bind(Number(a.n) || 0, Number(a.src) || 0, a.last || null, a.first || null, Number(tid)).run();
+  }
+  out.split_created = split;
+  out.threads_touched = Object.keys(touched).length;
+  return out;
+}
+
 async function runClusters(env) {
   await ensureTrack(env);
   const items = await safeAll(env,
@@ -4361,6 +4431,13 @@ export default {
           };
         } catch (e) { prod = { error: String((e && e.message) || e) }; }
         return json({ ok: true, window_items: items.length, at: now(), old: oldEval, new: newEval, prod: prod });
+      }
+
+      if (path === '/api/diag/repair' && (method === 'GET' || method === 'POST')) {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const apply = method === 'POST' && body && body.apply === true;
+        const r = await repairThreads(env, !apply);
+        return json({ ok: true, applied: apply, ...r });
       }
 
       if (path === '/api/diag/feed' && method === 'POST') {
