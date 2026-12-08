@@ -1597,12 +1597,22 @@ function studioRender(){
    if(p2.en){
     var a=V[n%2],b=V[(n+1)%2],next=plan[n+1];
     await seek(a,p2.st);
-    try{var pr=a.play();if(pr&&pr.catch)pr.catch(function(){})}catch(e){}
+    var started=false;
+    try{ await a.play(); started=true }catch(e){ started=false }
+    if(!started){
+     // المتصفح بيرفض يشغّل فيديو بصوت من غير لمسة من المستخدم. بنكمل من غير صوت
+     // بدل ما الرندر يعلّق للأبد على فيديو واقف.
+     try{ a.muted=true }catch(e){}
+     if(audioAdded&&stream){ try{ stream.getAudioTracks().forEach(function(t){stream.removeTrack(t)}) }catch(e){} audioAdded=false }
+     try{ await a.play() }catch(e){}
+    }
     await new Promise(function(res){
+     var tw=Date.now();
      function loop(){
       draw(p2.sc,a);push();
       if(!a.paused&&a.currentTime>=p2.en-0.02)return res();
       if(a.ended)return res();
+      if(Date.now()-tw>(p2.en-p2.st)*1000+4000)return res();
       requestAnimationFrame(loop);
      }
      loop();
