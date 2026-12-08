@@ -3766,10 +3766,13 @@ export default {
         // متوسط ومدة أطول مرحلة في اليوم، عشان لو الأخبار عدّت ميزانيتها نلاحظها من الرقم مش من الإحساس
         const week = await safeAll(env, "SELECT started_at, detail FROM track_runs WHERE started_at >= datetime('now','-7 days') ORDER BY id DESC LIMIT 300");
         const byDay = {};
+        // متوسط مدة الدورة في آخر ٢٤ ساعة من ms_total، مش من صف الرصد (اللي بيقيس مرحلة واحدة بس)
+        const last24 = [];
         for (const r of week) {
           const kv = {};
           String(r.detail || '').split(/\s+/).forEach((t) => { const i = t.indexOf('='); if (i > 0) kv[t.slice(0, i)] = t.slice(i + 1); });
           if (!kv.ms_total) continue;
+          if (parseTs(r.started_at) >= Date.now() - 86400000) last24.push(Number(kv.ms_total) / 1000);
           const day = String(r.started_at || '').slice(0, 10);
           const d = byDay[day] || (byDay[day] = { day, n: 0, total: [], news: [] });
           d.n++;
@@ -3793,6 +3796,7 @@ export default {
             "WHERE scope = 'page' AND ok = 0 AND reason LIKE '%rate limit%' AND checked_at >= datetime('now','-7 days') " +
             "GROUP BY page ORDER BY n DESC LIMIT 20");
         } catch (_) { insightLimits = []; }
+        stats.avg_seconds = last24.length ? Math.round(last24.reduce((x, y) => x + y, 0) / last24.length) : null;
         let queue = null;
         try {
           await ensureJobRequests(env);
