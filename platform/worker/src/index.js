@@ -578,6 +578,8 @@ async function ensureInit(env) {
    ========================================================================= */
 const AI_MODEL = '@cf/meta/llama-3.3-70b-instruct-fp8-fast';
 const NEWS_PER_RUN = 10;
+// ميزانية مرحلة الأخبار: لو خلصت، الدورة تكمل بمراحلها التانية والمصادر الباقية تتأجل
+const NEWS_BUDGET_MS = 60000;
 const POSTS_PER_RUN = 15;
 
 let TRACK_READY = false;
@@ -968,7 +970,10 @@ async function runNews(env, maxSources) {
   let okCount = 0;
   let failCount = 0;
   const failures = [];
+  const cut = [];
+  const deadline = Date.now() + NEWS_BUDGET_MS;
   for (const s of sources) {
+    if (Date.now() > deadline) { cut.push({ name: s.name, feed: String(s.url || ''), id: s.id }); continue; }
     const feed = String(s.url || '');
     let xml = '';
     let err = null;
@@ -1045,6 +1050,8 @@ async function runNews(env, maxSources) {
           else { xml = await r.text(); err = null; break; }
         } catch (e) {
           err = String((e && e.message) || e);
+          // المصدر اللي بيعدي المهلة مالناش محاولة تانية: المحاولة بتاكل ١٥ ثانية كمان وتقطع الدورة
+          if (/abort|timeout/i.test(err)) break;
         }
       }
     }
@@ -1072,7 +1079,19 @@ async function runNews(env, maxSources) {
          last_count=excluded.last_count, last_error=excluded.last_error`
     ).bind(feed, s.id, s.name, now(), err ? null : now(), items.length, err).run();
   }
-  return { sources: sources.length, ok: okCount, failed: failCount, added, failures: failures.slice(0, 10) };
+  // اللي الوقت خلص قبلهم: بنأجلهم للدورة الجاية وبنكتب السبب، عشان ما نفضلش نضرب نفس المصادر في كل مرة
+  for (const c of cut) {
+    try {
+      await env.DB.prepare(
+        `INSERT INTO news_sources (feed_url, source_id, name, last_fetch_at, last_error) VALUES (?,?,?,?,?)
+         ON CONFLICT(feed_url) DO UPDATE SET last_fetch_at=excluded.last_fetch_at, last_error=excluded.last_error`
+      ).bind(c.feed, c.id, c.name, now(), 'متخطى: وقت الدورة خلص قبل ما نوصل له').run();
+    } catch (_) { /* التسجيل مش هيوقف الدورة */ }
+  }
+  return {
+    sources: sources.length, ok: okCount, failed: failCount, added, failures: failures.slice(0, 10),
+    cut: cut.length, cut_names: cut.slice(0, 8).map((c) => c.name),
+  };
 }
 
 // ---------- تجميع المواد المتشابهة في خيوط ----------
@@ -1354,9 +1373,11 @@ async function runAllJobs(env, reason) {
         ' w_track=' + parts.track + ' w_news=' + parts.news + ' w_clusters=' + parts.clusters +
         ' w_forecasts=' + parts.forecasts + ' w_scoring=' + parts.scoring +
         ' ms_track=' + ms.track + ' ms_news=' + ms.news + ' ms_clusters=' + ms.clusters +
-        ' ms_forecasts=' + ms.forecasts + ' ms_scoring=' + ms.scoring + ' ms_total=' + (ms.track + ms.news + ms.clusters + ms.forecasts + ms.scoring);
+        ' ms_forecasts=' + ms.forecasts + ' ms_scoring=' + ms.scoring + ' ms_total=' + (ms.track + ms.news + ms.clusters + ms.forecasts + ms.scoring) +
+        ' news_ok=' + ((news && news.ok) || 0) + ' news_failed=' + ((news && news.failed) || 0) +
+        ' news_cut=' + ((news && news.cut) || 0) + ' cut_names=' + (((news && news.cut_names) || []).join(',') || '-');
       const det = lastRun.detail ? String(lastRun.detail) + ' | ' + note : note;
-      await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-500), lastRun.id).run();
+      await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-900), lastRun.id).run();
     }
   } catch (_) { /* لو القياس فشل مش هنوقف الدورة */ }
   return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries, skip: env2.skip, parts, ms };
