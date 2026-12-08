@@ -770,7 +770,7 @@ async function storePrices(env) {
     ).bind(f.key).first();
     if (prev && Number(prev.price) === Number(v)) {
       const at = prev.checked_at ? Date.parse(String(prev.checked_at).replace(' ', 'T') + 'Z') : 0;
-      if (at && Date.now() - at < 50 * 60000) continue;
+      if (at && Date.now() - at < 50 * 60000) { if (env.skip) env.skip.prices++; continue; }
     }
     try {
       await env.DB.prepare(
@@ -853,7 +853,7 @@ async function runTrack(env, reason) {
       for (const po of posts) {
         const pid = String(po.external_id || '');
         const pat = seenPost[pid] ? Date.parse(String(seenPost[pid]).replace(' ', 'T') + 'Z') : 0;
-        if (pat && Date.now() - pat < 50 * 60000) continue;
+        if (pat && Date.now() - pat < 50 * 60000) { if (env.skip) env.skip.posts++; continue; }
         const page = acct.pages.find((x) => pid.indexOf(x.id + '_') === 0);
         if (!page) {
           await env.DB.prepare('INSERT INTO item_checks (scope, ref, item_id, page, platform, ok, reason, source, checked_at) VALUES (?,?,?,?,?,0,?,?,?)')
@@ -1020,7 +1020,7 @@ async function runClusters(env) {
     const imp = importanceOf(ttl, Number(a.src) || 0);
     const c = curById[a.thread_id];
     const n = Number(a.n) || 0, src = Number(a.src) || 0;
-    if (c && Number(c.item_count) === n && Number(c.source_count) === src && String(c.last_seen || '') === String(a.last || '') && String(c.first_seen || '') === String(a.first || '') && Number(c.importance) === Number(imp.score)) continue;
+    if (c && Number(c.item_count) === n && Number(c.source_count) === src && String(c.last_seen || '') === String(a.last || '') && String(c.first_seen || '') === String(a.first || '') && Number(c.importance) === Number(imp.score)) { if (env.skip) env.skip.threads++; continue; }
     upd.push(env.DB.prepare('UPDATE threads SET item_count = ?, source_count = ?, last_seen = ?, first_seen = ?, importance = ?, importance_reason = ? WHERE id = ?')
       .bind(n, src, a.last || null, a.first || null, imp.score, imp.reason, a.thread_id));
   }
@@ -1164,10 +1164,11 @@ async function runAllJobs(env, reason) {
   const last = await env.DB.prepare('SELECT started_at FROM track_runs ORDER BY id DESC LIMIT 1').first();
   if (last && last.started_at) {
     const at = Date.parse(String(last.started_at).replace(' ', 'T') + 'Z');
-    if (at && Date.now() - at < 20 * 60000) return { skipped: 'لسه فيه فحص شغال أو خلص قبل أقل من ٢٠ دقيقة' };
+    if (String(reason || '').indexOf('cron:') === 0 && at && Date.now() - at < 20 * 60000) return { skipped: 'لسه فيه فحص شغال أو خلص قبل أقل من ٢٠ دقيقة' };
   }
   const meter = meteredDb(env.DB);
   const env2 = Object.assign({}, env, { DB: meter });
+  env2.skip = { posts: 0, prices: 0, threads: 0 };
   const track = await runTrack(env2, reason);
   const news = await runNews(env2);
   const clusters = await runClusters(env2);
@@ -1177,12 +1178,16 @@ async function runAllJobs(env, reason) {
   try {
     const lastRun = await env.DB.prepare('SELECT id, detail FROM track_runs ORDER BY id DESC LIMIT 1').first();
     if (lastRun) {
-      const note = 'writes=' + meter._acc.writes + ' queries=' + meter._acc.queries;
+      const sk = env2.skip || { posts: 0, prices: 0, threads: 0 };
+      const saved = Number(sk.posts) + Number(sk.prices) * 2 + Number(sk.threads);
+      const note = 'writes=' + meter._acc.writes + ' queries=' + meter._acc.queries +
+        ' skipped_posts=' + sk.posts + ' skipped_prices=' + sk.prices + ' skipped_threads=' + sk.threads +
+        ' saved_rows=' + saved + ' before_rows=' + (meter._acc.writes + saved);
       const det = lastRun.detail ? String(lastRun.detail) + ' | ' + note : note;
       await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-500), lastRun.id).run();
     }
   } catch (_) { /* لو القياس فشل مش هنوقف الدورة */ }
-  return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries };
+  return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries, skip: env2.skip };
 }
 
 export default {
