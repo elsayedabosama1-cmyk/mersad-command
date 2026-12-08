@@ -516,6 +516,9 @@ async function ensureModules(env) {
     `CREATE TABLE IF NOT EXISTS tasks (
        id INTEGER PRIMARY KEY, item_id INTEGER, kind TEXT, body TEXT NOT NULL, reason TEXT, assignee INTEGER,
        due_on TEXT, status TEXT NOT NULL DEFAULT 'open', response TEXT, created_at TEXT, closed_at TEXT)`,
+    `CREATE INDEX IF NOT EXISTS claims_item ON claims (item_id)`,
+    `CREATE INDEX IF NOT EXISTS evidence_claim ON claim_evidence (claim_id)`,
+    `CREATE INDEX IF NOT EXISTS intake_url ON intake (url)`,
     `CREATE TABLE IF NOT EXISTS intel_comments (
        id INTEGER PRIMARY KEY, page_key TEXT, message TEXT, likes INTEGER, replies INTEGER,
        created_at TEXT, hour INTEGER, polarity TEXT, category TEXT)`,
@@ -696,7 +699,9 @@ async function ensureTrack(env) {
   for (const s of ddl) { try { await env.DB.prepare(s).run(); } catch (_) { /* موجود بالفعل */ } }
   // عمود النص الكامل للأخبار: الجدول القديم اتعمل من غير ما، فلازم يتضاف صراحة
   try { await env.DB.prepare('ALTER TABLE news_items ADD COLUMN body TEXT').run(); } catch (_) { /* موجود بالفعل */ }
-  for (const c of [['track_state', 'TEXT'], ['track_reason', 'TEXT'], ['track_updated_at', 'TEXT']]) {
+  for (const c of [['track_state', 'TEXT'], ['track_reason', 'TEXT'], ['track_updated_at', 'TEXT'],
+    ['material_kind', 'TEXT'], ['track_due_at', 'TEXT'], ['track_owner', 'TEXT'],
+    ['source_audio_at', 'TEXT'], ['audio_reused', 'INTEGER']]) {
     try { await env.DB.prepare('ALTER TABLE intake ADD COLUMN ' + c[0] + ' ' + c[1]).run(); } catch (_) { /* العمود موجود */ }
   }
   TRACK_READY = true;
@@ -2443,13 +2448,124 @@ export default {
         ).first();
         const { results } = await env.DB.prepare(
           `SELECT i.id, i.item_id, i.platform, i.state, i.publisher, i.title, i.published_at, i.url,
-                  i.fetched_at, i.track_state, i.track_reason,
-                  (SELECT count(*) FROM claims c WHERE c.item_id = i.item_id) AS claims,
-                  (SELECT count(*) FROM claim_evidence e JOIN claims c2 ON c2.id = e.claim_id WHERE c2.item_id = i.item_id) AS evidence,
-                  (SELECT max(checked_at) FROM item_checks k WHERE k.item_id = i.item_id) AS last_check
-             FROM intake i ORDER BY i.id DESC LIMIT 100`
+                  i.fetched_at, i.track_state, i.track_reason, i.material_kind, i.track_due_at, i.track_owner,
+                  i.source_audio_at, i.audio_reused,
+                  COALESCE(c.n, 0) AS claims, COALESCE(e.n, 0) AS evidence, k.last_check AS last_check
+             FROM intake i
+             LEFT JOIN (SELECT item_id, count(*) AS n FROM claims GROUP BY item_id) c ON c.item_id = i.item_id
+             LEFT JOIN (SELECT c2.item_id AS item_id, count(*) AS n
+                          FROM claim_evidence ev JOIN claims c2 ON c2.id = ev.claim_id
+                         GROUP BY c2.item_id) e ON e.item_id = i.item_id
+             LEFT JOIN (SELECT item_id, max(checked_at) AS last_check FROM item_checks GROUP BY item_id) k ON k.item_id = i.item_id
+            ORDER BY i.id DESC LIMIT 100`
         ).all();
         return json({ counts, items: results });
+      }
+
+      // إدخال مادة واحدة في الرصد مع ادعاءاتها وأدلتها: استدعاء واحد بدل مزامنة كاملة.
+      if (path === '/api/radar/intake' && method === 'POST') {
+        if (!['owner', 'editor', 'reviewer'].includes(me.role)) return json({ error: 'role cannot add material' }, 403);
+        await ensureModules(env);
+        await ensureTrack(env);
+        const cleanUrl = (u) => {
+          try {
+            const x = new URL(String(u));
+            for (const k of [...x.searchParams.keys()]) {
+              if (/^(fbclid|mibextid|utm_.*|si|igsh.*|ref|_r|_t|is_from_webapp|is_copy_url|share_app_id|_d)$/.test(k)) x.searchParams.delete(k);
+            }
+            return x.toString();
+          } catch (_) { return ''; }
+        };
+        const srcUrl = cleanUrl(body.url);
+        if (!srcUrl) return json({ error: 'رابط المادة مطلوب' }, 400);
+        const title = String(body.title || '').trim();
+        if (!title) return json({ error: 'عنوان المادة مطلوب' }, 400);
+        const platformOf = (u) => (/tiktok\.com/.test(u) ? 'tiktok'
+          : /(facebook\.com|fb\.watch)/.test(u) ? 'facebook'
+          : /(youtube\.com|youtu\.be)/.test(u) ? 'youtube'
+          : /instagram\.com/.test(u) ? 'instagram'
+          : /(^https?:\/\/(www\.)?(x|twitter)\.com)/.test(u) ? 'x' : 'other');
+        const platform = String(body.platform || platformOf(srcUrl));
+        const MATERIAL = ['testimony', 'news', 'evidence'];
+        const materialKind = MATERIAL.includes(String(body.material_kind)) ? String(body.material_kind) : 'news';
+        const STATES = ['new', 'transcribing', 'checking', 'tracking', 'complete', 'failed'];
+        const trackState = STATES.includes(String(body.track_state)) ? String(body.track_state) : 'checking';
+        const prior = await env.DB.prepare('SELECT id, item_id FROM intake WHERE url = ? ORDER BY id DESC LIMIT 1').bind(srcUrl).first();
+        if (prior && body.replace !== true) {
+          return json({ error: 'المادة موجودة بالفعل', id: prior.id, item_id: prior.item_id, hint: 'مرّر replace=true للتحديث' }, 409);
+        }
+        const caption = String(body.caption || '');
+        const publisher = body.publisher == null ? null : String(body.publisher);
+        const publishedAt = body.published_at == null ? null : String(body.published_at);
+        let itemId = body.item_id == null ? null : Number(body.item_id);
+        if (!itemId) {
+          const ins = await env.DB.prepare(
+            `INSERT INTO content_items (kind, title, body, status, current_version, source_url, source_name, observed_at, verification, story_ref)
+             VALUES (?,?,?,'draft',1,?,?,?,'checking',?)`
+          ).bind(String(body.item_kind || 'video'), title, caption, srcUrl, publisher, publishedAt, 'manual:' + platform).run();
+          itemId = ins.meta.last_row_id;
+          await env.DB.prepare('INSERT INTO content_versions (item_id, version, title, body, hash, created_by) VALUES (?,1,?,?,?,?)')
+            .bind(itemId, title, caption, await sha256hex(title + '\u0000' + caption), me.id).run();
+        }
+        const detail = body.detail == null ? null : (typeof body.detail === 'string' ? body.detail : JSON.stringify(body.detail));
+        const trackDue = body.track_due_at == null ? null : String(body.track_due_at);
+        const trackOwner = body.track_owner == null ? null : String(body.track_owner);
+        const audioAt = body.source_audio_at == null ? null : String(body.source_audio_at);
+        const reused = body.audio_reused ? 1 : 0;
+        const num = (v) => (v == null ? null : Number(v));
+        const str = (v) => (v == null ? null : String(v));
+        let intakeId = prior ? prior.id : null;
+        if (prior) {
+          await env.DB.prepare(
+            `UPDATE intake SET item_id=?, platform=?, state=?, title=?, caption=?, publisher=?, published_at=?,
+                    thumbnail_url=COALESCE(?, thumbnail_url), media_path=?, media_bytes=?, duration_seconds=?,
+                    fetched_at=COALESCE(?, fetched_at), detail=?, track_state=?, track_updated_at=?,
+                    material_kind=?, track_due_at=?, track_owner=?, source_audio_at=?, audio_reused=?
+              WHERE id=?`
+          ).bind(itemId, platform, String(body.state || 'fetched'), title, caption, publisher, publishedAt,
+            str(body.thumbnail_url), str(body.media_path), num(body.media_bytes), num(body.duration_seconds),
+            str(body.fetched_at), detail, trackState, now(), materialKind, trackDue, trackOwner, audioAt, reused,
+            intakeId).run();
+        } else {
+          const ins = await env.DB.prepare(
+            `INSERT INTO intake (item_id, url, platform, state, title, caption, publisher, published_at, thumbnail_url,
+                                 media_path, media_bytes, duration_seconds, fetched_at, detail, track_state, track_updated_at,
+                                 material_kind, track_due_at, track_owner, source_audio_at, audio_reused)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+          ).bind(itemId, srcUrl, platform, String(body.state || 'fetched'), title, caption, publisher, publishedAt,
+            str(body.thumbnail_url), str(body.media_path), num(body.media_bytes), num(body.duration_seconds),
+            body.fetched_at == null ? now() : String(body.fetched_at), detail, trackState, now(),
+            materialKind, trackDue, trackOwner, audioAt, reused).run();
+          intakeId = ins.meta.last_row_id;
+        }
+        const CLAIM_STATUS = ['verified', 'supported', 'disputed', 'refuted', 'unverified'];
+        const STANCES = ['supports', 'refutes', 'neutral'];
+        let claimCount = 0;
+        let evidenceCount = 0;
+        const claimIds = [];
+        for (const c of (Array.isArray(body.claims) ? body.claims : [])) {
+          const text = String((c && c.text) || '').trim();
+          if (!text) continue;
+          const status = CLAIM_STATUS.includes(String(c.status)) ? String(c.status) : 'unverified';
+          const cr = await env.DB.prepare(
+            `INSERT INTO claims (item_id, text, subject, predicate, object, status, origin, confidence, extracted_at)
+             VALUES (?,?,?,?,?,?,?,?,?)`
+          ).bind(itemId, text, str(c.subject), str(c.predicate), str(c.object), status, 'manual',
+            num(c.confidence), now()).run();
+          claimCount += 1;
+          claimIds.push(cr.meta.last_row_id);
+          for (const e of (Array.isArray(c.evidence) ? c.evidence : [])) {
+            const sourceUrl = String((e && e.source_url) || '').trim();
+            if (!sourceUrl) continue;
+            await env.DB.prepare(
+              'INSERT INTO claim_evidence (claim_id, source_url, excerpt, stance, origin, added_at) VALUES (?,?,?,?,?,?)'
+            ).bind(cr.meta.last_row_id, sourceUrl, str(e.excerpt),
+              STANCES.includes(String(e.stance)) ? String(e.stance) : 'neutral', 'manual', now()).run();
+            evidenceCount += 1;
+          }
+        }
+        await audit(env, me.email, 'radar.intake', 'intake', intakeId, `${materialKind} claims ${claimCount} evidence ${evidenceCount}`);
+        return json({ ok: true, id: intakeId, item_id: itemId, replaced: Boolean(prior), claims: claimCount, evidence: evidenceCount, claim_ids: claimIds }, prior ? 200 : 201);
       }
 
       if ((m = path.match(/^\/api\/radar\/(\d+)$/)) && method === 'GET') {
@@ -2459,9 +2575,29 @@ export default {
         if (!intake) return json({ error: 'المادة غير موجودة' }, 404);
         let detail = {};
         try { detail = intake.detail ? JSON.parse(intake.detail) : {}; } catch (_) { detail = { transcript_ar: String(intake.detail || '') }; }
-        const { results: claims } = await env.DB.prepare('SELECT * FROM claims WHERE item_id = ? ORDER BY id').bind(intake.item_id).all();
-        for (const c of claims) {
-          c.evidence = (await env.DB.prepare('SELECT id, source_url, excerpt, stance, added_at FROM claim_evidence WHERE claim_id = ? ORDER BY id').bind(c.id).all()).results;
+        // ادعاءات المادة وأدلتها في استعلام واحد بدل استعلام لكل ادعاء (حصة D1)
+        const { results: rows } = await env.DB.prepare(
+          `SELECT c.id, c.item_id, c.text, c.status, c.subject, c.predicate, c.object, c.confidence,
+                  c.origin, c.extracted_at, c.reviewed_at,
+                  e.id AS ev_id, e.source_url AS ev_url, e.excerpt AS ev_excerpt,
+                  e.stance AS ev_stance, e.added_at AS ev_added
+             FROM claims c LEFT JOIN claim_evidence e ON e.claim_id = c.id
+            WHERE c.item_id = ? ORDER BY c.id, e.id`
+        ).bind(intake.item_id == null ? -1 : intake.item_id).all();
+        const claims = [];
+        const claimById = new Map();
+        for (const r of rows) {
+          let c = claimById.get(r.id);
+          if (!c) {
+            c = { id: r.id, item_id: r.item_id, text: r.text, status: r.status, subject: r.subject,
+                  predicate: r.predicate, object: r.object, confidence: r.confidence, origin: r.origin,
+                  extracted_at: r.extracted_at, reviewed_at: r.reviewed_at, evidence: [] };
+            claimById.set(r.id, c);
+            claims.push(c);
+          }
+          if (r.ev_id != null) {
+            c.evidence.push({ id: r.ev_id, source_url: r.ev_url, excerpt: r.ev_excerpt, stance: r.ev_stance, added_at: r.ev_added });
+          }
         }
         const checks = await safeAll(env, 'SELECT scope, ref, page, reactions, comments, shares, clicks, views, engagements, followers, price, price_unit, ok, reason, source, checked_at FROM item_checks WHERE item_id = ? ORDER BY checked_at DESC LIMIT 30', intake.item_id == null ? -1 : intake.item_id);
         return json({ intake, detail, claims, checks });

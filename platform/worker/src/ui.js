@@ -593,9 +593,9 @@ function radar(){
   if(!d.items.length)s+='<div class="card empty">لا توجد مواد في الرصد بعد.</div>';
   d.items.forEach(function(x){
    s+='<button class="row" data-act="open-radar" data-id="'+x.id+'"><span class="t">'+esc((x.title||'بلا عنوان').slice(0,110))+'</span>'+
-    '<span class="m"><span class="chip g">'+esc(x.platform)+'</span><span>'+esc(x.publisher||'ناشر غير متاح')+'</span>'+
+    '<span class="m"><span class="chip g">'+esc(x.platform)+'</span>'+materialKindChip(x.material_kind)+'<span>'+esc(x.publisher||'ناشر غير متاح')+'</span>'+
     '<span>'+fmt(x.published_at)+'</span><span class="chip">'+ar(x.claims)+' ادعاء</span><span class="chip">'+ar(x.evidence)+' دليل</span>'+
-    trackStateChip(x.track_state)+
+    trackStateChip(x.track_state)+trackWatchChips(x)+audioChips(x)+
     '<span class="chip">اتجلب: '+(x.fetched_at?fmt(x.fetched_at):'غير متاح')+'</span>'+
     (x.last_check?'<span class="chip">آخر فحص: '+fmt(x.last_check)+'</span>':'')+'</span></button>'+
     (x.url?'<div class="sub" style="margin:-4px 0 10px;word-break:break-all" dir="ltr"><a href="'+esc(x.url)+'" target="_blank" rel="noreferrer">المصدر</a></div>':'');
@@ -612,8 +612,10 @@ function radarItem(id){
    '<div class="m sub">'+esc(i.publisher||'ناشر غير متاح')+' · '+fmt(i.published_at)+' · <a href="'+esc(i.url)+'" target="_blank" rel="noreferrer">المصدر</a></div>'+
    '<div class="m" style="margin:6px 0">'+trackStateChip(i.track_state)+'<span class="chip">اتجلب: '+(i.fetched_at?fmt(i.fetched_at):'غير متاح')+'</span></div>'+
    (i.track_reason?'<div class="sub" style="color:var(--bad)">'+esc(i.track_reason)+'</div>':'')+
-   '<div class="kv"><b>المنصة</b><span>'+esc(i.platform)+'</span><b>الحالة</b><span>'+esc(i.state==='fetched'?'تم الجلب':'بيانات فقط')+'</span>'+
-   '<b>عنصر المنصة</b><span>#'+ar(i.item_id||0)+'</span><b>المدة</b><span>'+(i.duration_seconds?ar(Math.round(i.duration_seconds))+' ثانية':'غير متاح')+'</span></div>';
+   '<div class="kv"><b>المنصة</b><span>'+esc(i.platform)+'</span><b>نوع المادة</b><span>'+esc(materialKindAr(i.material_kind))+'</span>'+
+   '<b>الحالة</b><span>'+esc(i.state==='fetched'?'تم الجلب':'بيانات فقط')+'</span>'+
+   '<b>عنصر المنصة</b><span>#'+ar(i.item_id||0)+'</span><b>المدة</b><span>'+(i.duration_seconds?ar(Math.round(i.duration_seconds))+' ثانية':'غير متاح')+'</span></div>'+
+   '<div class="m" style="margin:6px 0">'+trackWatchChips(i)+audioChips(i)+'</div>';
   if(det.stats)s+='<div class="kv"><b>مشاهدات</b><span>'+ar(det.stats.plays||0)+'</span><b>تفاعلات</b><span>'+ar((det.stats.likes||0)+'+'+(det.stats.comments||0))+'</span></div>';
   s+='</div>';
   if(det.findings_ar&&det.findings_ar.length){
@@ -2167,8 +2169,12 @@ function taskDetail(id){
 }
 
 /* ---------- الرصد والتتبع والتنبؤ: تاب واحد، وتلات شاشات ---------- */
-function trackStateAr(s){return {new:'جديد',transcribing:'قيد التفريغ',checking:'قيد الفحص',complete:'مكتمل',failed:'فشل'}[s]||s||'جديد'}
-function trackStateChip(s){var cls=s==='complete'?'ok':s==='failed'?'bad':s==='checking'?'warn':'';return '<span class="chip '+cls+'">'+trackStateAr(s)+'</span>'}
+function trackStateAr(s){return {new:'جديد',transcribing:'قيد التفريغ',checking:'قيد الفحص',tracking:'قيد التتبع',complete:'مكتمل',failed:'فشل'}[s]||s||'جديد'}
+function trackStateChip(s){var cls=s==='complete'?'ok':s==='failed'?'bad':s==='checking'||s==='tracking'?'warn':'';return '<span class="chip '+cls+'">'+trackStateAr(s)+'</span>'}
+function materialKindAr(k){return {testimony:'شهادة',news:'خبر',evidence:'دليل'}[k]||'غير محدد'}
+function materialKindChip(k){return '<span class="chip g">'+materialKindAr(k)+'</span>'}
+function audioChips(i){var s='';if(i.source_audio_at)s+='<span class="chip">صوت المصدر: '+fmt(i.source_audio_at)+'</span>';if(i.audio_reused)s+='<span class="chip bad">صوت معاد استخدام</span>';return s}
+function trackWatchChips(i){var s='';if(i.track_due_at)s+='<span class="chip">فحص مستحق: '+fmt(i.track_due_at)+'</span>';if(i.track_owner)s+='<span class="chip">المسؤول: '+esc(i.track_owner)+'</span>';return s}
 function miniSpark(series){
  var vals=(series||[]).map(function(x){return Number(x.v)||0});
  if(vals.length<2)return '<span class="sub">فحص واحد بس</span>';
