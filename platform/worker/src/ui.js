@@ -1347,7 +1347,17 @@ function studioOpen(id){
    '<input type="file" id="lg" accept="image/*" onchange="studioLogo(this)">'+
    '<div class="btns"><button class="ghost" data-act="studio-logo-reset">رجوع لصورة الصفحة</button></div>'+
    '<div class="btns"><button class="act" data-act="studio-video">إخراج الفيديو</button></div>'+
-   '<div class="status" id="vst"></div></div>';
+   '<div class="status" id="vst"></div></div>'+
+   '<div class="card"><h3>فحص الجاهزية للريلز</h3>'+
+   '<div class="sub">تسع نقاط من قائمة ميتا. الدقة والمدة والصوت والشرائط بتتقاس من الملف نفسه بعد الإخراج، مش من الخانات. الكابشن والوصف من بياناتنا.</div>'+
+   '<label>نص الخبر الطويل (للبوست العادي — بيفضل زي ما هو)</label>'+
+   '<textarea id="rlong" oninput="ST.rlong=this.value" placeholder="الصق نص الخبر هنا، وبعدها اضغط «قصّر الكابشن»"></textarea>'+
+   '<div class="btns"><button class="ghost" data-act="reels-shorten">قصّر الكابشن من النص الطويل</button></div>'+
+   '<label>كابشن الريلز (١٠ إلى ٤٠٠ حرف)</label>'+
+   '<textarea id="rcap" oninput="reelsCap(this.value)"></textarea>'+
+   '<div class="sub" id="rcnt">٠ حرف</div>'+
+   '<div class="btns"><button class="act" data-act="reels-check">افحص الفيديو</button></div>'+
+   '<div id="rres"></div></div>';
   q('#sted').innerHTML=s;renderScenes();syncStudioOpts();studioPages();
  }).catch(function(e){toast('تعذّر فتح المشروع: '+e.message,1)});
 }
@@ -1426,6 +1436,91 @@ function loadLogo(){
  var im=new Image();
  im.onload=function(){ST.logoImg=im};
  im.src=ST.logo;
+}
+function reelsCap(v){
+ ST.rcap=v;
+ var el=q('#rcnt');if(!el)return;
+ var n=String(v||'').trim().length;
+ el.textContent=n+' حرف'+(n<10?' — أقل من ١٠':(n>400?' — أزيد من ٤٠٠ حرف':' — تمام'));
+ el.style.color=(n<10||n>400)?'#e07a7a':'';
+}
+function reelsShorten(){
+ var t=(q('#rlong')||{}).value||'';
+ if(!t.trim()){toast('الصق نص الخبر الطويل الأول.',1);return}
+ toast('بنكتب كابشن قصير…');
+ api('/api/reels/caption',{method:'POST',body:{text:t}}).then(function(d){
+  if(!d.ok){toast(d.reason||'تعذّر توليد الكابشن',1);return}
+  var el=q('#rcap');if(el)el.value=d.caption;
+  reelsCap(d.caption);
+  toast('الكابشن جاهز ('+ar(d.chars)+' حرف)'+(d.source==='ai'?' — من الذكاء الاصطناعي':' — من جمل كاملة في النص'));
+  if(d.note)toast(d.note);
+ }).catch(function(e){toast('تعذّر: '+e.message,1)});
+}
+function reelsSeek(v,t){
+ return new Promise(function(res){
+  var done=false;function fin(){if(done)return;done=true;res()}
+  v.onseeked=fin;try{v.currentTime=t}catch(e){return fin()}
+  setTimeout(fin,2000);
+ });
+}
+function reelsMeasure(url){
+ return new Promise(function(res,rej){
+  var v=document.createElement('video');v.muted=true;v.preload='auto';v.src=url;
+  v.onerror=function(){rej(new Error('الملف مش بيتقرأ في المتصفح'))};
+  v.onloadedmetadata=function(){
+   var W=v.videoWidth,H=v.videoHeight,D=v.duration;
+   var CW=180,CH=Math.max(2,Math.round(180*H/Math.max(1,W)));
+   var cv=document.createElement('canvas');cv.width=CW;cv.height=CH;
+   var cx=cv.getContext('2d',{willReadFrequently:true});
+   function snap(t){return reelsSeek(v,t).then(function(){
+    try{cx.drawImage(v,0,0,CW,CH)}catch(e){}
+    try{return cx.getImageData(0,0,CW,CH).data}catch(e){return null}
+   })}
+   function darkRows(d,y0,y1){var n=0;for(var y=y0;y<y1;y++){var sum=0;for(var x=0;x<CW;x++){var i=(y*CW+x)*4;sum+=d[i]+d[i+1]+d[i+2]}if(sum/(CW*3)<14)n++}return n}
+   function darkCols(d,x0,x1){var n=0;for(var x=x0;x<x1;x++){var sum=0;for(var y=0;y<CH;y++){var i=(y*CW+x)*4;sum+=d[i]+d[i+1]+d[i+2]}if(sum/(CH*3)<14)n++}return n}
+   snap(1).then(function(a){
+    snap(3).then(function(b){
+     var bars={top:0,bottom:0,left:0,right:0};
+     if(a){
+      bars.top=Math.round(darkRows(a,0,Math.floor(CH*0.2))/CH*1000)/10;
+      bars.bottom=Math.round(darkRows(a,Math.floor(CH*0.8),CH)/CH*1000)/10;
+      bars.left=Math.round(darkCols(a,0,Math.floor(CW*0.2))/CW*1000)/10;
+      bars.right=Math.round(darkCols(a,Math.floor(CW*0.8),CW)/CW*1000)/10;
+     }
+     var still=false;
+     if(a&&b){var diff=0;for(var i=0;i<a.length;i+=97){if(Math.abs(a[i]-b[i])>6)diff++}still=(diff<3)}
+     var meta={width:W,height:H,duration:Math.round(D*10)/10,bars:bars,still:still,has_audio:false};
+     fetch(url).then(function(r){return r.arrayBuffer()}).then(function(ab){
+      var AC=window.AudioContext||window.webkitAudioContext;
+      if(!AC){res(meta);return}
+      var ac=new AC();
+      ac.decodeAudioData(ab.slice(0)).then(function(buf){meta.has_audio=!!(buf&&buf.numberOfChannels>0);try{ac.close()}catch(e){};res(meta)})
+       .catch(function(){meta.has_audio=false;try{ac.close()}catch(e){};res(meta)});
+     }).catch(function(){res(meta)});
+    });
+   });
+  };
+ });
+}
+function reelsCheck(){
+ var out=q('#rres');if(!out)return;
+ var lv=ST.lastVideo;
+ if(!lv||!lv.url){out.innerHTML='<div class="sub">اطلع الفيديو الأول من فوق، وبعدها افحصه.</div>';return}
+ out.innerHTML='<div class="sub">بنقيس الملف نفسه…</div>';
+ reelsMeasure(lv.url).then(function(m){
+  return api('/api/reels/check',{method:'POST',body:{description:(q('#rcap')||{}).value||'',file:m,watermark_on:!!ST.logo}});
+ }).then(function(d){
+  if(!d.ok){out.innerHTML='<div class="sub">تعذّر الفحص.</div>';return}
+  var head=d.ready?'<div class="sub" style="color:#79c98b">جاهز للنشر: كل النقاط عدّت.</div>'
+   :('<div class="sub" style="color:#e07a7a">مش جاهز: '+ar(d.failed)+' نقطة محتاجة تتصلّح.</div>');
+  out.innerHTML=head+d.checks.map(function(c){
+   var mark=c.advisory?'•':(c.ok?'✓':'✕');
+   var col=c.advisory?'#d9a93a':(c.ok?'#79c98b':'#e07a7a');
+   return '<div class="row" style="cursor:default"><span class="t" style="color:'+col+'">'+mark+' '+esc(c.label)+'</span>'+
+    '<span class="m"><span class="chip">'+esc(c.value||'')+'</span></span>'+
+    (c.note?'<div class="sub" style="width:100%;margin-top:4px">'+esc(c.note)+'</div>':'')+'</div>';
+  }).join('');
+ }).catch(function(e){out.innerHTML='<div class="sub">تعذّر الفحص: '+esc(e.message)+'</div>'});
 }
 function renderScenes(){
  var tl=q('#tl');if(!tl)return;
@@ -2280,6 +2375,8 @@ document.addEventListener('click',function(ev){
  if(act==='studio-play'){studioPlay();return}
  if(act==='studio-video'){studioRender();return}
  if(act==='studio-logo-reset'){studioLogoReset();return}
+ if(act==='reels-shorten'){reelsShorten();return}
+ if(act==='reels-check'){reelsCheck();return}
  if(act==='studio-delproj'){if(!ST.proj)return;if(!confirm('حذف المشروع من D1؟'))return;
   api('/api/studio/projects/'+ST.proj.id,{method:'DELETE'}).then(function(){toast('اتحذف المشروع');studioView(null)})
   .catch(function(e){toast('تعذّر الحذف: '+e.message,1)});return}

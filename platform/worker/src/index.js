@@ -2865,6 +2865,88 @@ export default {
       }
 
       // ===== مساعد الذكاء الاصطناعي: المفتاح على الخادم فقط، ولا يوجد مفتاح في المتصفح =====
+      // ===== فحص الجاهزية للريلز: تسع نقاط من قائمة ميتا، بالأرقام الحقيقية =====
+      if (path === '/api/reels/caption' && method === 'POST') {
+        const long = String(body.text || '').trim().slice(0, 8000);
+        if (!long) return json({ ok: false, reason: 'مفيش نص طويل نعمل منه كابشن.' }, 400);
+        const LIMIT = 400;
+        // خطة احتياطية من غير أي خدمة: نجمع جمل كاملة بس، وعمرنا ما بنقطع جملة في نصها.
+        const sentences = long.split(/(?<=[.!؟?])\s+|\n+/).map((x) => x.trim()).filter((x) => x.length > 1);
+        let fb = '';
+        for (const sen of sentences) {
+          const next = fb ? fb + ' ' + sen : sen;
+          if (next.length > LIMIT) break;
+          fb = next;
+        }
+        let fbCut = false;
+        if (!fb) {
+          const words = String(sentences[0] || long).split(/\s+/);
+          let acc = '';
+          for (const w of words) {
+            if ((acc ? acc + ' ' + w : w).length > LIMIT - 1) break;
+            acc = acc ? acc + ' ' + w : w;
+          }
+          fb = (acc || long.slice(0, LIMIT - 1)).trim() + '…';
+          fbCut = true;
+        }
+        if (fb.length < 10) return json({ ok: false, reason: 'النص قصير جدًا، الكابشن لازم ١٠ أحرف على الأقل.' }, 400);
+        const hasAI = !!(env.AI && typeof env.AI.run === 'function');
+        if (!hasAI) return json({ ok: true, caption: fb, chars: fb.length, source: 'fallback', truncated: fbCut, limit: LIMIT });
+        try {
+          const r = await env.AI.run(AI_MODEL, {
+            messages: [
+              { role: 'system', content: 'انت محرر مصري بتكتب كابشن ريلز لصفحة إخبارية. اكتب كابشن واحد بالعربية المصرية، بنفس معنى الخبر، من غير مبالغة ومن غير هاشتاجات كتير، ومن غير أي رقم مش موجود في النص. لازم يكون بين ١٠ و٣٨٠ حرف. ردّ بالكابشن نفسه بس، من غير مقدمات ومن غير علامات اقتباس.' },
+              { role: 'user', content: long },
+            ],
+            max_tokens: 400,
+          });
+          let txt = '';
+          if (typeof r === 'string') txt = r;
+          else if (r && typeof r.response === 'string') txt = r.response;
+          else if (r && r.choices && r.choices[0] && r.choices[0].message) txt = r.choices[0].message.content || '';
+          txt = String(txt || '').trim().replace(/^["'«]|["'»]$/g, '').trim();
+          if (txt.length >= 10 && txt.length <= LIMIT) {
+            await audit(env, me.email, 'reels.caption', 'platform', null, 'ai chars ' + txt.length);
+            return json({ ok: true, caption: txt, chars: txt.length, source: 'ai', truncated: false, limit: LIMIT });
+          }
+          return json({ ok: true, caption: fb, chars: fb.length, source: 'fallback', truncated: fbCut, limit: LIMIT, note: 'الذكاء الاصطناعي رجّع نص بره المدى، فاستخدمنا جمل كاملة من النص الأصلي.' });
+        } catch (e) {
+          return json({ ok: true, caption: fb, chars: fb.length, source: 'fallback', truncated: fbCut, limit: LIMIT, note: 'الذكاء الاصطناعي مش متاح دلوقتي: ' + String((e && e.message) || e) });
+        }
+      }
+      if (path === '/api/reels/check' && method === 'POST') {
+        const f = body.file || {};
+        const desc = String(body.description || '');
+        const W = Number(f.width) || 0, H = Number(f.height) || 0, DUR = Number(f.duration) || 0;
+        const hasAudio = f.has_audio === true;
+        const bars = f.bars || {};
+        const maxBar = Math.max(Number(bars.top) || 0, Number(bars.bottom) || 0, Number(bars.left) || 0, Number(bars.right) || 0);
+        const checks = [];
+        const add = (key, label, ok, value, note) => checks.push({ key, label, ok: !!ok, value: String(value == null ? '' : value), note: note || null });
+        const dLen = desc.trim().length;
+        add('desc', 'الوصف بين ١٠ و٤٠٠ حرف', dLen >= 10 && dLen <= 400, dLen + ' حرف',
+          dLen < 10 ? 'الكابشن أقصر من ١٠ أحرف' : (dLen > 400 ? 'أطول من المسموح بـ ' + (dLen - 400) + ' حرف' : null));
+        const shortSide = W && H ? Math.min(W, H) : 0;
+        add('res', 'دقة الفيديو ٧٢٠p أو أعلى', shortSide >= 720, W && H ? W + '×' + H : 'مقاسة من الملف', shortSide && shortSide < 720 ? 'أقصر ضلع ' + shortSide + ' بكسل' : null);
+        add('bars', 'مفيش حدود أو شرائط سودا', maxBar <= 2, maxBar ? ('أعرض شريط ' + maxBar + '% من الضلع') : 'المقاس مليان', maxBar > 2 ? 'الفيديو متبطن (letterbox) بمقدار ' + maxBar + '%' : null);
+        const vertical = H > W;
+        add('ratio', 'المقاس طولي مناسب للموبايل', vertical, W && H ? W + '×' + H + ' (' + (H / W).toFixed(2) + ':1)' : 'مقاس غير معروف', vertical ? null : 'المقاس مش طولي، الريلز بيحتاج ٩:١٦');
+        add('audio', 'فيه مسار صوت', hasAudio, hasAudio ? 'فيه صوت' : 'مفيش صوت', hasAudio ? null : 'الملف من غير صوت');
+        add('dur', 'المدة أطول من ١٠ ثواني', DUR > 10, DUR ? (Math.round(DUR * 10) / 10) + ' ثانية' : 'مدة غير معروفة', DUR && DUR <= 10 ? 'المدة ' + (Math.round(DUR * 10) / 10) + ' ثانية بس' : null);
+        // إعادة نشر حديثة: بنقارن أول ٤٠ حرف من الكابشن بما عندنا فعلاً في قاعدة البيانات.
+        const probe = desc.trim().slice(0, 40);
+        let repost = null;
+        if (probe.length >= 15) {
+          repost = await safeFirst(env, "SELECT p.id, p.published_at FROM posts p JOIN content_items c ON c.id = p.item_id WHERE c.title LIKE ? AND p.deleted_at IS NULL AND p.published_at >= datetime('now','-30 days') ORDER BY p.published_at DESC LIMIT 1", ['%' + probe + '%']);
+        }
+        add('repost', 'مش إعادة نشر حديثة لنفس المحتوى', !repost, repost ? ('اتنشر قبل كده ' + String(repost.published_at || '')) : 'مفيش تكرار في آخر ٣٠ يوم', repost ? 'نفس المحتوى اتنشر قبل كده' : null);
+        add('still', 'ده فيديو مش صورة ثابتة', f.still !== true, f.still === true ? 'الفريمات متطابقة' : 'الفريمات بتتغير', f.still === true ? 'الفيديو شكله صورة ثابتة' : null);
+        const wm = body.watermark_on === true;
+        checks.push({ key: 'watermark', label: 'العلامة المائية', ok: true, advisory: true, value: wm ? 'لوجو المنصة مفعّل' : 'من غير علامة من عندنا', note: wm ? 'اللوجو بتاعنا مفعّل على المشروع. ميتا بتحسب العلامة المائية ضد الوصول، فالأفضل تسيبه مقفول للريلز.' : 'إحنا بنشوف علامتنا بس. علامة من مصدر خارجي مش بنقدر نكتشفها.' });
+        const failed = checks.filter((c) => !c.advisory && !c.ok);
+        return json({ ok: true, checks, failed: failed.length, passed: checks.filter((c) => !c.advisory && c.ok).length, ready: failed.length === 0 });
+      }
+
       if (path === '/api/ai/ask' && method === 'POST') {
         const question = String(body.question || '').trim().slice(0, 2000);
         if (!question) return json({ ok: false, reason: 'اكتب السؤال الأول.' }, 400);
