@@ -953,7 +953,8 @@ async function runTrack(env, reason) {
       const seen = {};
       for (const r of lastPage) seen[r.ref] = r.at;
       for (const p of acct.pages) {
-        const at = seen[p.id] ? Date.parse(String(seen[p.id]).replace(' ', 'T') + 'Z') : 0;
+        // parseTs بتفهم الشكلين (ISO بـZ أو مسافة)؛ الطريقة القديمة كانت بتطلع NaN على ISO فتلغي قاعدة الـ٥٠ دقيقة
+        const at = seen[p.id] ? (parseTs(seen[p.id]) || 0) : 0;
         if (at && Date.now() - at < 50 * 60000) continue;
         const pName = String(p.name || '').trim();
         if (INSIGHT_ALTERNATE.indexOf(pName) >= 0) {
@@ -980,7 +981,7 @@ async function runTrack(env, reason) {
       for (const r of lastPost) seenPost[r.ref] = r.at;
       for (const po of posts) {
         const pid = String(po.external_id || '');
-        const pat = seenPost[pid] ? Date.parse(String(seenPost[pid]).replace(' ', 'T') + 'Z') : 0;
+        const pat = seenPost[pid] ? (parseTs(seenPost[pid]) || 0) : 0;
         if (pat && Date.now() - pat < 50 * 60000) { if (env.skip) env.skip.posts++; continue; }
         const page = acct.pages.find((x) => pid.indexOf(x.id + '_') === 0);
         if (!page) {
