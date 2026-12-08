@@ -1020,7 +1020,8 @@ function jsonLdBody(html) {
   if (!m) return null;
   try { return stripHtml(JSON.parse('"' + m[1] + '"')).slice(0, 4000) || null; } catch (_) { return null; }
 }
-const ALMAL_MAX_NEW = 10;
+// الحد ده مش تحكّم: دورة العامل ليها سقف طلبات (٥٠)، فالمال بتاخد ٣ مقالات جديدة كل دورة كحد أقصى
+const ALMAL_MAX_NEW = 3;
 async function runNews(env, maxSources) {
   await ensureTrack(env);
   const lim = Number(maxSources) || NEWS_PER_RUN;
@@ -1039,6 +1040,7 @@ async function runNews(env, maxSources) {
     let xml = '';
     let err = null;
     let okNoNew = false;
+    let handled = false;
     // مصدر من نوع بحث ووردبريس: بنقرأ الـ REST API بدل الخلاصة، لأن خلاصة الموقع العام بتشيل حاجات مالهاش علاقة
     // جدول المصادر بيقبل أنواع محددة بس، فبنعرف مصدر بحث ووردبريس من رابطه بدل ما نغيّر قيد الجدول
     if (String(s.kind || '') === 'wp_search' || /\/wp-json\/wp\/v2\/posts/.test(feed)) {
@@ -1112,7 +1114,7 @@ async function runNews(env, maxSources) {
             b: String(a.description || '').trim(),
           })).filter((x) => x.t);
           if (!rr.length) err = 'الـ API رجع من غير مقالات';
-          else xml = toRssXml(s.name, rr);
+          else { xml = toRssXml(s.name, rr); handled = true; }
         }
       } catch (e) { err = String((e && e.message) || e); }
     } else if (/^https?:\/\/(www\.)?almalnews\.com\/?$/.test(feed)) {
@@ -1158,11 +1160,13 @@ async function runNews(env, maxSources) {
           }
           if (!rr.length && !fresh.length) okNoNew = true;
           else if (!rr.length) err = 'الروابط الجديدة ما اتقريتش';
-          else xml = toRssXml(s.name, rr);
+          else { xml = toRssXml(s.name, rr); handled = true; }
         }
       } catch (e) { err = String((e && e.message) || e); }
     }
-    if (!/^https?:\/\//.test(feed)) {
+    if (handled) {
+      // المصدر ده اتقرا فوق من مسار مخصص (API أو صفحة)، مش محتاج جلب RSS تاني
+    } else if (!/^https?:\/\//.test(feed)) {
       err = 'المصدر مالوش رابط خلاصة';
     } else {
       // مهلة أطول ومحاولة تانية: خلاصات جوجل نيوز كانت بتتقطع عند ٦ ثواني
