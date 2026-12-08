@@ -1134,6 +1134,31 @@ async function runForecastScore(env, limit) {
 }
 
 // ---------- المشغّل الواحد اللي الكرون بينداه ----------
+// عدّاد كتابة حقيقي: D1 بيرجّع meta.rows_written مع كل استعلام، وكل صف مكتوب
+// بيتحسب على الحصة اليومية (والفهارس بتزود العدد). بنلف env.DB عشان نقيس الدورة كلها.
+function meteredDb(db) {
+  const acc = { writes: 0, queries: 0 };
+  const wrap = (st) => ({
+    bind: function () { return wrap(st.bind.apply(st, arguments)); },
+    run: async function () { const r = await st.run(); acc.writes += Number((r && r.meta && r.meta.rows_written) || 0); acc.queries++; return r; },
+    first: function () { return st.first.apply(st, arguments); },
+    all: function () { return st.all.apply(st, arguments); },
+    _st: st,
+  });
+  return {
+    prepare: (sql) => { acc.queries++; return wrap(db.prepare(sql)); },
+    batch: async (stmts) => {
+      const raw = (stmts || []).map((x) => (x && x._st) || x);
+      const res = await db.batch(raw);
+      acc.queries++;
+      for (const r of res || []) acc.writes += Number((r && r.meta && r.meta.rows_written) || 0);
+      return res;
+    },
+    exec: (q) => db.exec(q),
+    _acc: acc,
+  };
+}
+
 async function runAllJobs(env, reason) {
   await ensureTrack(env);
   const last = await env.DB.prepare('SELECT started_at FROM track_runs ORDER BY id DESC LIMIT 1').first();
@@ -1141,12 +1166,23 @@ async function runAllJobs(env, reason) {
     const at = Date.parse(String(last.started_at).replace(' ', 'T') + 'Z');
     if (at && Date.now() - at < 20 * 60000) return { skipped: 'لسه فيه فحص شغال أو خلص قبل أقل من ٢٠ دقيقة' };
   }
-  const track = await runTrack(env, reason);
-  const news = await runNews(env);
-  const clusters = await runClusters(env);
-  const forecasts = await runForecasts(env, 2);
-  const scoring = await runForecastScore(env, 5);
-  return { track, news, clusters, forecasts, scoring };
+  const meter = meteredDb(env.DB);
+  const env2 = Object.assign({}, env, { DB: meter });
+  const track = await runTrack(env2, reason);
+  const news = await runNews(env2);
+  const clusters = await runClusters(env2);
+  const forecasts = await runForecasts(env2, 2);
+  const scoring = await runForecastScore(env2, 5);
+  // نسجّل المقاس على صف الدورة نفسه عشان يبان من غير أدوات Cloudflare.
+  try {
+    const lastRun = await env.DB.prepare('SELECT id, detail FROM track_runs ORDER BY id DESC LIMIT 1').first();
+    if (lastRun) {
+      const note = 'writes=' + meter._acc.writes + ' queries=' + meter._acc.queries;
+      const det = lastRun.detail ? String(lastRun.detail) + ' | ' + note : note;
+      await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-500), lastRun.id).run();
+    }
+  } catch (_) { /* لو القياس فشل مش هنوقف الدورة */ }
+  return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries };
 }
 
 export default {
@@ -2516,7 +2552,7 @@ export default {
         const waiting = await safeAll(env,
           "SELECT id, title, source_name, source_url, published_at FROM thread_items ORDER BY added_at DESC LIMIT 6");
         const acts = await safeAll(env,
-          "SELECT id, reason, started_at, finished_at, ok, checked, failed FROM track_runs ORDER BY id DESC LIMIT 6");
+          "SELECT id, reason, started_at, finished_at, ok, checked, failed, detail FROM track_runs ORDER BY id DESC LIMIT 6");
         const lastRun = acts[0] || null;
 
         return json({
