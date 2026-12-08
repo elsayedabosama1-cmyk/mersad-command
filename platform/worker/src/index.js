@@ -1871,7 +1871,12 @@ export default {
 
     try {
       if (path.startsWith('/api/') && env.DB) {
-        try { await ensureInit(env); await ensureModules(env); } catch (e) { return json({ error: 'init failed', detail: String(e && e.message || e) }, 500); }
+        try { await ensureInit(env); await ensureModules(env); }
+        catch (e) {
+          const m = String((e && e.message) || e);
+          // «العمود موجود بالفعل» مش عطل: المخطط سليم، ومايصحّش يقفل كل المسارات ويقفل الدخول
+          if (!/duplicate column name/i.test(m)) return json({ error: 'init failed', detail: m }, 500);
+        }
       }
 
       if (path === '/' || path === '/index.html') return new Response(PAGE, { headers: { 'content-type': 'text/html; charset=utf-8' } });
@@ -4451,17 +4456,47 @@ export default {
       if (path === '/api/news' && method === 'GET') {
         await ensureTrack(env);
         await ensureNewsCols(env);
-        const sources = await safeAll(env,
-          `SELECT s.id, s.name, s.url, n.last_fetch_at, n.last_ok_at, n.last_count, n.last_error,
-                  (SELECT count(*) FROM news_items ni WHERE ni.source_id = s.id) AS items,
-                  (SELECT count(*) FROM news_items ni WHERE ni.source_id = s.id AND ni.body IS NOT NULL AND ni.body <> '') AS items_with_body
-             FROM sources s LEFT JOIN news_sources n ON n.feed_url = s.url WHERE s.active = 1 ORDER BY s.name`);
+        // قراءة واحدة مجمّعة بدل استعلامين لكل مصدر: نفس الأرقام بحصة قراءة أقل بكتير
+        let sources = [];
+        try {
+          sources = await safeAll(env,
+            `SELECT s.id, s.name, s.url, n.last_fetch_at, n.last_ok_at, n.last_count, n.last_error,
+                    COALESCE(g.items, 0) AS items, COALESCE(g.with_body, 0) AS items_with_body
+               FROM sources s
+               LEFT JOIN news_sources n ON n.feed_url = s.url
+               LEFT JOIN (SELECT source_id, count(*) AS items,
+                                 sum(CASE WHEN body IS NOT NULL AND body <> '' THEN 1 ELSE 0 END) AS with_body
+                            FROM news_items GROUP BY source_id) g ON g.source_id = s.id
+              WHERE s.active = 1 ORDER BY s.name`);
+        } catch (_) {
+          sources = await safeAll(env,
+            `SELECT s.id, s.name, s.url, n.last_fetch_at, n.last_ok_at, n.last_count, n.last_error,
+                    (SELECT count(*) FROM news_items ni WHERE ni.source_id = s.id) AS items,
+                    (SELECT count(*) FROM news_items ni WHERE ni.source_id = s.id AND ni.body IS NOT NULL AND ni.body <> '') AS items_with_body
+               FROM sources s LEFT JOIN news_sources n ON n.feed_url = s.url WHERE s.active = 1 ORDER BY s.name`);
+        }
         const items = await safeAll(env, "SELECT id, source_name, title, link, published_at, fetched_at, thread_id FROM news_items WHERE excluded IS NULL ORDER BY COALESCE(published_at, fetched_at) DESC LIMIT 60");
         const threads = await safeAll(env, "SELECT id, title, item_count, source_count, importance, importance_reason, first_seen, last_seen FROM threads WHERE item_count >= 2 ORDER BY importance DESC, last_seen DESC LIMIT 25");
         for (const t of threads) {
           t.items = await safeAll(env, 'SELECT source_name, source_url, title, published_at FROM thread_items WHERE thread_id = ? ORDER BY added_at DESC LIMIT 8', t.id);
         }
-        const counts = await env.DB.prepare("SELECT (SELECT count(*) FROM news_items WHERE excluded IS NULL) AS items, (SELECT count(*) FROM news_items WHERE excluded IS NULL AND fetched_at >= datetime('now','-1 day')) AS today, (SELECT count(*) FROM news_items WHERE excluded IS NOT NULL) AS excluded, (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM news_sources WHERE last_error IS NULL) AS sources_ok, (SELECT count(*) FROM news_sources WHERE last_error IS NOT NULL) AS sources_bad, (SELECT count(*) FROM news_items WHERE excluded IS NULL AND body IS NOT NULL AND length(body) > 40) AS with_body, (SELECT round(100.0 * sum(CASE WHEN excluded IS NULL AND body IS NOT NULL AND length(body) > 40 THEN 1 ELSE 0 END) / max(1, sum(CASE WHEN excluded IS NULL THEN 1 ELSE 0 END)), 1) FROM news_items) AS body_pct").first();
+        // الأرقام كانت بتتحسب بست قراءات كاملة لجدول الأخبار في كل نداء. قراءة واحدة بتمريرة واحدة،
+        // ولو حصل أي خطأ في الصيغة بنرجع للاستعلام القديم بدل ما الصفحة تقع.
+        let counts = null;
+        try {
+          counts = await env.DB.prepare(
+            `SELECT COALESCE(sum(CASE WHEN excluded IS NULL THEN 1 ELSE 0 END), 0) AS items,
+                    COALESCE(sum(CASE WHEN excluded IS NULL AND fetched_at >= datetime('now','-1 day') THEN 1 ELSE 0 END), 0) AS today,
+                    COALESCE(sum(CASE WHEN excluded IS NOT NULL THEN 1 ELSE 0 END), 0) AS excluded,
+                    COALESCE(sum(CASE WHEN excluded IS NULL AND body IS NOT NULL AND length(body) > 40 THEN 1 ELSE 0 END), 0) AS with_body
+               FROM news_items`).first();
+          const small = await env.DB.prepare(
+            "SELECT (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM news_sources WHERE last_error IS NULL) AS sources_ok, (SELECT count(*) FROM news_sources WHERE last_error IS NOT NULL) AS sources_bad").first();
+          counts = Object.assign({}, counts, small);
+          counts.body_pct = Math.round((1000 * Number(counts.with_body || 0)) / Math.max(1, Number(counts.items || 0))) / 10;
+        } catch (_) {
+          counts = await env.DB.prepare("SELECT (SELECT count(*) FROM news_items WHERE excluded IS NULL) AS items, (SELECT count(*) FROM news_items WHERE excluded IS NULL AND fetched_at >= datetime('now','-1 day')) AS today, (SELECT count(*) FROM news_items WHERE excluded IS NOT NULL) AS excluded, (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM news_sources WHERE last_error IS NULL) AS sources_ok, (SELECT count(*) FROM news_sources WHERE last_error IS NOT NULL) AS sources_bad, (SELECT count(*) FROM news_items WHERE excluded IS NULL AND body IS NOT NULL AND length(body) > 40) AS with_body, (SELECT round(100.0 * sum(CASE WHEN excluded IS NULL AND body IS NOT NULL AND length(body) > 40 THEN 1 ELSE 0 END) / max(1, sum(CASE WHEN excluded IS NULL THEN 1 ELSE 0 END)), 1) FROM news_items) AS body_pct").first();
+        }
         return json({ generated_at: now(), counts, sources, items, threads });
       }
 
