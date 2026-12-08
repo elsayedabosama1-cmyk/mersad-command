@@ -1296,26 +1296,50 @@ function meteredDb(db) {
 
 async function runAllJobs(env, reason) {
   await ensureTrack(env);
-  const last = await env.DB.prepare('SELECT started_at FROM track_runs ORDER BY id DESC LIMIT 1').first();
+  const last = await env.DB.prepare('SELECT id, started_at FROM track_runs ORDER BY id DESC LIMIT 1').first();
   if (last && last.started_at) {
     const at = Date.parse(String(last.started_at).replace(' ', 'T') + 'Z');
-    if (String(reason || '').indexOf('cron:') === 0 && at && Date.now() - at < 20 * 60000) return { skipped: 'لسه فيه فحص شغال أو خلص قبل أقل من ٢٠ دقيقة' };
+    if (String(reason || '').indexOf('cron:') === 0 && at && Date.now() - at < 20 * 60000) {
+      // بنسجل إن الكرون اتخطى الدورة عشان يبان لو القاعدة دي بتكلفنا دورة.
+      try {
+        const row = await env.DB.prepare('SELECT id, detail FROM track_runs ORDER BY id DESC LIMIT 1').first();
+        if (row) {
+          const note = 'cron_skipped=' + new Date().toISOString() + ' prev_run=' + String(last.started_at);
+          const det = row.detail ? String(row.detail) + ' | ' + note : note;
+          await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-500), row.id).run();
+        }
+      } catch (_) { /* التسجيل مش هيوقف الدورة */ }
+      return { skipped: 'لسه فيه فحص شغال أو خلص قبل أقل من ٢٠ دقيقة' };
+    }
   }
   const meter = meteredDb(env.DB);
   const env2 = Object.assign({}, env, { DB: meter });
   env2.skip = { posts: 0, prices: 0, threads: 0 };
   // نقيس كل مرحلة لوحدها عشان نعرف مين اللي بياكل حصة الكتابة.
   const wOf = () => meter._acc.writes;
+  // بنقيس الوقت لكل مرحلة لوحدها، مش بس الكتابة.
+  const ms = {};
+  const tOf = (k, t) => { ms[k] = Date.now() - t; };
   const b0 = wOf();
+  let t = Date.now();
   const track = await runTrack(env2, reason);
+  tOf('track', t);
   const b1 = wOf();
+  t = Date.now();
   const news = await runNews(env2);
+  tOf('news', t);
   const b2 = wOf();
+  t = Date.now();
   const clusters = await runClusters(env2);
+  tOf('clusters', t);
   const b3 = wOf();
+  t = Date.now();
   const forecasts = await runForecasts(env2, 2);
+  tOf('forecasts', t);
   const b4 = wOf();
+  t = Date.now();
   const scoring = await runForecastScore(env2, 5);
+  tOf('scoring', t);
   const b5 = wOf();
   const parts = { track: b1 - b0, news: b2 - b1, clusters: b3 - b2, forecasts: b4 - b3, scoring: b5 - b4 };
   // نسجّل المقاس على صف الدورة نفسه عشان يبان من غير أدوات Cloudflare.
@@ -1328,12 +1352,14 @@ async function runAllJobs(env, reason) {
         ' skipped_posts=' + sk.posts + ' skipped_prices=' + sk.prices + ' skipped_threads=' + sk.threads +
         ' saved_rows=' + saved + ' before_rows=' + (meter._acc.writes + saved) +
         ' w_track=' + parts.track + ' w_news=' + parts.news + ' w_clusters=' + parts.clusters +
-        ' w_forecasts=' + parts.forecasts + ' w_scoring=' + parts.scoring;
+        ' w_forecasts=' + parts.forecasts + ' w_scoring=' + parts.scoring +
+        ' ms_track=' + ms.track + ' ms_news=' + ms.news + ' ms_clusters=' + ms.clusters +
+        ' ms_forecasts=' + ms.forecasts + ' ms_scoring=' + ms.scoring + ' ms_total=' + (ms.track + ms.news + ms.clusters + ms.forecasts + ms.scoring);
       const det = lastRun.detail ? String(lastRun.detail) + ' | ' + note : note;
       await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-500), lastRun.id).run();
     }
   } catch (_) { /* لو القياس فشل مش هنوقف الدورة */ }
-  return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries, skip: env2.skip, parts };
+  return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries, skip: env2.skip, parts, ms };
 }
 
 export default {
