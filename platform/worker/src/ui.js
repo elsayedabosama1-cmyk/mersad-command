@@ -1487,7 +1487,8 @@ function searchRun(term){
  out.innerHTML='<div class="sub">بيدور…</div>';
  api('/api/search?q='+encodeURIComponent(t)).then(function(d){
   if(!d.ok){out.innerHTML='<div class="sub">'+esc(d.reason||'تعذّر البحث')+'</div>';return}
-  if(!d.total){out.innerHTML='<div class="empty">مفيش نتائج لـ «'+esc(d.q)+'» في أي قسم.</div>';return}
+  if(!d.db_ok){out.innerHTML='<div class="empty">تعذّر قراءة البيانات، فمش هنقول «مفيش نتائج» من غير دليل. جرّب تاني بعد شوية.</div>';return}
+  if(!d.total){out.innerHTML='<div class="empty">مفيش نتائج لـ «'+esc(d.q)+'» في أي قسم. البحث شغّال: عندك '+ar(d.db_items||0)+' مادة خبرية في القاعدة.</div>';return}
   var html='<div class="sub">'+ar(d.total)+' نتيجة لـ «'+esc(d.q)+'»</div>';
   d.groups.filter(function(g){return g.count>0}).forEach(function(g){
    html+='<div class="sec">'+esc(g.label)+' — '+ar(g.count)+'</div>';
