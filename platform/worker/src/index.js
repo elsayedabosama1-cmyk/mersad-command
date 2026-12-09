@@ -2116,35 +2116,6 @@ export default {
 
       if (path === '/api/me' && method === 'GET') return json({ user: me, session_expires_at: me.expires_at, session_days: SESSION_DAYS });
 
-      // تشخيص مؤقت (للمالك فقط): نفس أرقام الداشبورد محسوبة بالطريقتين قبل أي تحويل للقراءة.
-      if (path === '/api/_cl_check' && method === 'GET') {
-        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
-        await ensureTrack(env);
-        const oPages = await safeAll(env,
-          `WITH r AS (SELECT page, ref, followers, checked_at, ROW_NUMBER() OVER (PARTITION BY page, ref ORDER BY checked_at DESC) rn
-             FROM item_checks WHERE scope = 'page' AND followers IS NOT NULL)
-           SELECT page, SUM(followers) AS followers FROM r WHERE rn = 1 GROUP BY page`);
-        const oViews = await safeAll(env,
-          `WITH r AS (SELECT page, ref, views, checked_at, ROW_NUMBER() OVER (PARTITION BY page, ref ORDER BY checked_at DESC) rn
-             FROM item_checks WHERE scope = 'page' AND views IS NOT NULL)
-           SELECT page, SUM(views) AS views FROM r WHERE rn = 1 GROUP BY page`);
-        const oPosts = await safeAll(env,
-          `WITH r AS (SELECT ref, reactions, comments, shares, checked_at, ROW_NUMBER() OVER (PARTITION BY ref ORDER BY checked_at DESC) rn
-             FROM item_checks WHERE scope = 'post')
-           SELECT COALESCE(SUM(reactions),0) AS reactions, COALESCE(SUM(comments),0) AS comments, COALESCE(SUM(shares),0) AS shares,
-                  COUNT(reactions) + COUNT(comments) + COUNT(shares) AS known_n FROM r WHERE rn = 1`);
-        const cPages = await safeAll(env, `SELECT page, SUM(followers) AS followers FROM check_latest WHERE scope = 'page' AND followers IS NOT NULL GROUP BY page`);
-        const cViews = await safeAll(env, `SELECT page, SUM(views) AS views FROM check_latest WHERE scope = 'page' AND views IS NOT NULL GROUP BY page`);
-        const cPosts = await safeAll(env, `SELECT COALESCE(SUM(reactions),0) AS reactions, COALESCE(SUM(comments),0) AS comments, COALESCE(SUM(shares),0) AS shares,
-                  COUNT(reactions) + COUNT(comments) + COUNT(shares) AS known_n FROM check_latest WHERE scope = 'post'`);
-        const clRows = await safeFirst(env, 'SELECT count(*) AS n FROM check_latest');
-        const sm = (rows, k) => rows.reduce((a, x) => a + (Number(x[k]) || 0), 0);
-        return json({
-          old: { pages: oPages.length, followers: sm(oPages, 'followers'), views: sm(oViews, 'views'), posts: oPosts[0] || null },
-          cl: { pages: cPages.length, followers: sm(cPages, 'followers'), views: sm(cViews, 'views'), posts: cPosts[0] || null },
-          cl_rows: Number(clRows && clRows.n) || 0,
-        });
-      }
 
       // إدارة روابط الدخول: إنشاء، عرض، إبطال. للمالك فقط، والرمز الخام يظهر مرة واحدة.
       if (path === '/api/admin/login-links' && method === 'POST') {
@@ -3655,7 +3626,7 @@ export default {
         const pages = (acct.pages || []).map((p) => ({ id: p.id, name: p.name, picture: p.picture, cover: p.cover, verified: p.verified, can_post: p.can_post }));
         const win = (n) => `datetime('now','-${n} days')`;
         // مساران للمقارنة قبل التحويل: الافتراضي item_checks، و?reads=cl بيقرأ من check_latest
-        const useCl = url.searchParams.get('reads') === 'cl';
+        const useCl = url.searchParams.get('reads') !== 'old';
         const days = Number(url.searchParams.get('days')) || 7;
         const winSql = win([7, 30, 90].indexOf(days) >= 0 ? days : 7);
 
