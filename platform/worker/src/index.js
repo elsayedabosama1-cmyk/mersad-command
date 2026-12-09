@@ -175,6 +175,83 @@ async function snapshotDaily(env) {
      SELECT date('now'), scope, ref, page, followers, views, reactions, comments, shares, checked_at FROM check_latest`).run();
 }
 
+// إعدادات متغيّرة (زي مفتاح يوتيوب) — من متغيّرات العامل لو موجودة، وإلا من الجدول.
+async function getSetting(env, key) {
+  const envName = String(key || '').toUpperCase();
+  if (env && env[envName]) return String(env[envName]);
+  try {
+    const row = await env.DB.prepare('SELECT value FROM app_settings WHERE key = ?').bind(key).first();
+    return row && row.value ? String(row.value) : null;
+  } catch (e) { return null; }
+}
+
+const YT_CHANNEL_ID = 'UC_AaGEyOmpe8bmDF1iQDRkg';
+
+// أرقام قناة يوتيوب من YouTube Data API v3 — مفيش أي رقم تقديري: لو النداء فشل بنكتب الخطأ ومش بنلمس الأرقام القديمة.
+async function refreshYouTubeAsset(env) {
+  const key = await getSetting(env, 'youtube_key');
+  const at = now();
+  if (!key) {
+    await env.DB.prepare("UPDATE assets SET health = 'no_key', checked_at = ? WHERE kind = 'youtube'").bind(at).run().catch(() => {});
+    return { ok: false, reason: 'no_key' };
+  }
+  const api = async (path, params) => {
+    const q = new URLSearchParams(Object.assign({ key }, params)).toString();
+    const r = await fetch('https://www.googleapis.com/youtube/v3/' + path + '?' + q);
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || j.error) throw new Error(path + ': ' + ((j.error && j.error.message) || ('HTTP ' + r.status)));
+    return j;
+  };
+  try {
+    const ch = await api('channels', { part: 'statistics,contentDetails', id: YT_CHANNEL_ID });
+    const item = (ch.items || [])[0];
+    if (!item) throw new Error('channel not found');
+    const st = item.statistics || {};
+    const uploads = item.contentDetails && item.contentDetails.relatedPlaylists && item.contentDetails.relatedPlaylists.uploads;
+    const DAY = 86400000;
+    const since14 = Date.now() - 14 * DAY;
+    const since28 = Date.now() - 28 * DAY;
+    let vids = [];
+    let pageToken = '';
+    for (let i = 0; i < 2 && uploads; i++) {
+      const params = { part: 'snippet,contentDetails', playlistId: uploads, maxResults: '50' };
+      if (pageToken) params.pageToken = pageToken;
+      const pl = await api('playlistItems', params);
+      (pl.items || []).forEach((v) => vids.push({
+        id: v.contentDetails && v.contentDetails.videoId,
+        at: (v.snippet && v.snippet.publishedAt) || '',
+        title: (v.snippet && v.snippet.title) || '',
+      }));
+      pageToken = pl.nextPageToken || '';
+      const oldest = vids.length ? Date.parse(vids[vids.length - 1].at) : 0;
+      if (!pageToken || (oldest && oldest < since28)) break;
+    }
+    const in14 = vids.filter((v) => Date.parse(v.at) >= since14);
+    const in28 = vids.filter((v) => Date.parse(v.at) >= since28 && v.id);
+    let eng28 = 0;
+    for (let i = 0; i < in28.length; i += 50) {
+      const vs = await api('videos', { part: 'statistics', id: in28.slice(i, i + 50).map((v) => v.id).join(',') });
+      (vs.items || []).forEach((v) => {
+        const st2 = v.statistics || {};
+        eng28 += (Number(st2.likeCount) || 0) + (Number(st2.commentCount) || 0);
+      });
+    }
+    const last = vids[0] || null;
+    await env.DB.prepare(
+      `UPDATE assets SET followers = ?, views28 = ?, eng28 = ?, posts14 = ?, last_post_at = ?, last_post_text = ?, last_post_url = ?,
+         checked_at = ?, health = 'ok', note = 'YouTube Data API v3' WHERE kind = 'youtube'`
+    ).bind(Number(st.subscriberCount) || 0, Number(st.viewCount) || 0, eng28, in14.length,
+      last && last.at ? last.at : null, last && last.title ? last.title : null,
+      last && last.id ? 'https://www.youtube.com/watch?v=' + last.id : null, at).run();
+    return { ok: true, subscribers: Number(st.subscriberCount) || 0, views: Number(st.viewCount) || 0,
+      videos: vids.length, posts14: in14.length, eng28, last_post_at: last && last.at };
+  } catch (e) {
+    const msg = String((e && e.message) || e).slice(0, 200);
+    await env.DB.prepare("UPDATE assets SET health = 'error', note = ?, checked_at = ? WHERE kind = 'youtube'").bind(msg, at).run().catch(() => {});
+    return { ok: false, reason: msg };
+  }
+}
+
 async function noteCheck(env, r) {
   try {
     await env.DB.prepare(
@@ -778,6 +855,7 @@ async function ensureTrack(env) {
        followers INTEGER, views INTEGER, reactions INTEGER, comments INTEGER, shares INTEGER,
        taken_at TEXT, PRIMARY KEY (day, scope, ref))`,
     `CREATE INDEX IF NOT EXISTS check_daily_scope_day ON check_daily (scope, day)`,
+    `CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)`,
     `CREATE TABLE IF NOT EXISTS track_runs (
        id INTEGER PRIMARY KEY AUTOINCREMENT, reason TEXT NOT NULL, started_at TEXT NOT NULL,
        finished_at TEXT, ok INTEGER, checked INTEGER, failed INTEGER, detail TEXT)`,
@@ -2147,6 +2225,23 @@ export default {
       const me = auth.user;
 
       if (path === '/api/me' && method === 'GET') return json({ user: me, session_expires_at: me.expires_at, session_days: SESSION_DAYS });
+
+      // تخزين إعداد (زي مفتاح يوتيوب) من غير ما يرجع في الرد.
+      if (path === '/api/admin/settings' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const sk = String(body.key || '').trim();
+        const sv = String(body.value == null ? '' : body.value);
+        if (!sk) return json({ error: 'key required' }, 400);
+        await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind(sk, sv, now()).run();
+        await audit(env, me.email, 'settings.set', 'app_settings', null, sk);
+        return json({ ok: true, key: sk, value_set: !!sv });
+      }
+
+      // تحديث أرقام قناة يوتيوب من الـAPI (للمالك).
+      if (path === '/api/admin/refresh-youtube' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        return json(await refreshYouTubeAsset(env));
+      }
 
       // تشغيل يدوي للقطة اليومية (للمالك): بيبني المخزون من تاريخ الفحوص لو لسه ما اتبناش، وبياخد لقطة النهارده.
       if (path === '/api/admin/snapshot-daily' && method === 'POST') {
@@ -5028,7 +5123,7 @@ export default {
       return;
     }
     // الكرون الدوري: الفحص من العامل نفسه، من غير أي caller خارجي.
-    ctx.waitUntil((async () => { await ensureTrack(env).catch(() => {}); await ensureCheckLatest(env).catch(() => {}); await ensureDailySnapshots(env).catch(() => {}); })().then(() => runAllJobs(env, 'cron:' + cron)).then(() => snapshotDaily(env).catch(() => {})).catch(() => {}));
+    ctx.waitUntil((async () => { await ensureTrack(env).catch(() => {}); await ensureCheckLatest(env).catch(() => {}); await ensureDailySnapshots(env).catch(() => {}); })().then(() => runAllJobs(env, 'cron:' + cron)).then(() => snapshotDaily(env).catch(() => {})).then(() => refreshYouTubeAsset(env).catch(() => {})).catch(() => {}));
   },
 };
 
