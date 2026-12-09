@@ -7,11 +7,12 @@ import { resolve } from 'node:path';
 
 const DB = 'mirsad_db';
 const OUT = process.env.MIRSAD_BACKUP_DIR || process.cwd();
+const CONFIG = process.env.MIRSAD_WRANGLER_CONFIG || 'd1-backup.wrangler.toml';
 const EXPORT_TABLES = ['sources', 'destinations'];
 const REQUIRED = ['sources', 'content_items', 'approvals', 'destinations', 'content_versions', 'posts'];
 
 function wrangler(args) {
-  return execFileSync('npx', ['--yes', 'wrangler@3', 'd1', 'execute', DB, '--remote', '--json', ...args], {
+  return execFileSync('npx', ['--yes', 'wrangler@3', 'd1', 'execute', DB, '--remote', '--json', '--config', CONFIG, ...args], {
     encoding: 'utf8',
     maxBuffer: 256 * 1024 * 1024,
     env: process.env,
@@ -50,7 +51,7 @@ if (missing.length || empty.length) process.exit(1);
 
 console.log('التصدير: ' + EXPORT_TABLES.join(', ') + ' فقط (جداول إعدادات صغيرة).');
 for (const t of EXPORT_TABLES) {
-  execFileSync('npx', ['--yes', 'wrangler@3', 'd1', 'export', DB, '--remote', '--table', t, '--output', resolve(OUT, `${t}.sql`)], {
+  execFileSync('npx', ['--yes', 'wrangler@3', 'd1', 'export', DB, '--remote', '--config', CONFIG, '--table', t, '--output', resolve(OUT, `${t}.sql`)], {
     stdio: 'inherit',
     env: process.env,
   });
