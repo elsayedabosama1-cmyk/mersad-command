@@ -1,0 +1,49 @@
+name: backup d1 (before a migration)
+# نسخة احتياطية للقراءة فقط من قاعدة mirsad_db على Cloudflare، قبل أي ترحيل.
+# بيستخدم نفس السر الموجود: CLOUDFLARE_API_TOKEN. مابيعملش أي كتابة على القاعدة.
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: 'سبب النسخة الاحتياطية'
+        required: false
+        default: 'قبل تطبيق migration'
+concurrency:
+  group: backup-d1
+  cancel-in-progress: false
+jobs:
+  export:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: the token secret must exist
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN is missing in this repository secrets"
+            exit 1
+          fi
+          echo "token present: ${#CLOUDFLARE_API_TOKEN} characters"
+      - name: row counts per table (fails on a missing or empty required table)
+        working-directory: platform/worker
+        env:
+          MIRSAD_BACKUP_DIR: ${{ github.workspace }}/platform/worker
+        run: node ../../platform/scripts/d1-backup.mjs
+      - name: export the database
+        working-directory: platform/worker
+        run: npx --yes wrangler@3 d1 export mirsad_db --remote --output d1-backup.sql
+      - name: the export must contain rows
+        working-directory: platform/worker
+        run: |
+          ls -l d1-backup.sql
+          test -s d1-backup.sql
+          echo "insert statements: $(grep -c 'INSERT INTO' d1-backup.sql || true)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: d1-backup-${{ github.run_id }}
+          path: |
+            platform/worker/d1-backup.sql
+            platform/worker/counts.json
+            platform/worker/tables.txt
+          retention-days: 30
