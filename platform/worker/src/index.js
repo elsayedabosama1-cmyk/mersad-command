@@ -146,6 +146,57 @@ const safeFirst = async (env, sql, ...args) => {
   } catch (e) { return null; }
 };
 
+// ---------- جدول «آخر حالة»: الداشبورد يقرا منه بدل ما يمسح item_checks كلها ----------
+let CHECK_LATEST_READY = false;
+async function noteCheck(env, r) {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO check_latest (scope, ref, page, item_id, platform, followers, views, reactions, comments, shares, checked_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(scope, ref) DO UPDATE SET
+         prev_followers = CASE WHEN excluded.followers IS NOT NULL THEN check_latest.followers ELSE check_latest.prev_followers END,
+         prev_views = CASE WHEN excluded.views IS NOT NULL THEN check_latest.views ELSE check_latest.prev_views END,
+         prev_reactions = CASE WHEN excluded.reactions IS NOT NULL THEN check_latest.reactions ELSE check_latest.prev_reactions END,
+         prev_comments = CASE WHEN excluded.comments IS NOT NULL THEN check_latest.comments ELSE check_latest.prev_comments END,
+         prev_shares = CASE WHEN excluded.shares IS NOT NULL THEN check_latest.shares ELSE check_latest.prev_shares END,
+         prev_at = CASE WHEN excluded.checked_at IS NOT NULL THEN check_latest.checked_at ELSE check_latest.prev_at END,
+         page = COALESCE(excluded.page, check_latest.page),
+         item_id = COALESCE(excluded.item_id, check_latest.item_id),
+         platform = COALESCE(excluded.platform, check_latest.platform),
+         followers = COALESCE(excluded.followers, check_latest.followers),
+         views = COALESCE(excluded.views, check_latest.views),
+         reactions = COALESCE(excluded.reactions, check_latest.reactions),
+         comments = COALESCE(excluded.comments, check_latest.comments),
+         shares = COALESCE(excluded.shares, check_latest.shares),
+         checked_at = excluded.checked_at`
+    ).bind(r.scope, r.ref, r.page == null ? null : r.page, r.item_id == null ? null : r.item_id, r.platform == null ? null : r.platform,
+           r.followers == null ? null : r.followers, r.views == null ? null : r.views, r.reactions == null ? null : r.reactions,
+           r.comments == null ? null : r.comments, r.shares == null ? null : r.shares, r.checked_at).run();
+  } catch (e) { /* الفحص مايقفش لو الجدول لسه مش جاهز */ }
+}
+async function ensureCheckLatest(env) {
+  if (CHECK_LATEST_READY) return;
+  try {
+    const n = await env.DB.prepare('SELECT count(*) AS n FROM check_latest').first();
+    if (n && Number(n.n) > 0) { CHECK_LATEST_READY = true; return; }
+    await env.DB.prepare(
+      `INSERT INTO check_latest (scope, ref, page, item_id, platform, followers, views, reactions, comments, shares, checked_at)
+       SELECT scope, ref, page, item_id, platform, followers, views, reactions, comments, shares, checked_at FROM (
+         SELECT scope, ref, page, item_id, platform, followers, views, reactions, comments, shares, checked_at,
+                ROW_NUMBER() OVER (PARTITION BY scope, ref ORDER BY checked_at DESC) rn FROM item_checks) WHERE rn = 1
+       ON CONFLICT(scope, ref) DO NOTHING`).run();
+    await env.DB.prepare(
+      `UPDATE check_latest SET
+         prev_followers = (SELECT i.followers FROM item_checks i WHERE i.scope = check_latest.scope AND i.ref = check_latest.ref AND i.followers IS NOT NULL AND i.checked_at < check_latest.checked_at ORDER BY i.checked_at DESC LIMIT 1),
+         prev_views = (SELECT i.views FROM item_checks i WHERE i.scope = check_latest.scope AND i.ref = check_latest.ref AND i.views IS NOT NULL AND i.checked_at < check_latest.checked_at ORDER BY i.checked_at DESC LIMIT 1),
+         prev_reactions = (SELECT i.reactions FROM item_checks i WHERE i.scope = check_latest.scope AND i.ref = check_latest.ref AND i.reactions IS NOT NULL AND i.checked_at < check_latest.checked_at ORDER BY i.checked_at DESC LIMIT 1),
+         prev_comments = (SELECT i.comments FROM item_checks i WHERE i.scope = check_latest.scope AND i.ref = check_latest.ref AND i.comments IS NOT NULL AND i.checked_at < check_latest.checked_at ORDER BY i.checked_at DESC LIMIT 1),
+         prev_shares = (SELECT i.shares FROM item_checks i WHERE i.scope = check_latest.scope AND i.ref = check_latest.ref AND i.shares IS NOT NULL AND i.checked_at < check_latest.checked_at ORDER BY i.checked_at DESC LIMIT 1),
+         prev_at = (SELECT MAX(i.checked_at) FROM item_checks i WHERE i.scope = check_latest.scope AND i.ref = check_latest.ref AND i.checked_at < check_latest.checked_at)`).run();
+  } catch (e) { /* الباك-فيل هيتكرر في الطلب اللي بعده */ }
+  CHECK_LATEST_READY = true;
+}
+
 // ---------- استوديو المونتاج: المشاريع تُحفظ في D1 ----------
 let STUDIO_READY = false;
 function base64Of(buf) {
@@ -686,6 +737,11 @@ async function ensureTrack(env) {
     `CREATE INDEX IF NOT EXISTS item_checks_scope_page ON item_checks (scope, page, ref, checked_at)`,
     `CREATE INDEX IF NOT EXISTS item_checks_scope_ref ON item_checks (scope, ref, checked_at)`,
     `CREATE INDEX IF NOT EXISTS news_items_source ON news_items (source_id, fetched_at)`,
+    `CREATE TABLE IF NOT EXISTS check_latest (
+       scope TEXT NOT NULL, ref TEXT NOT NULL, page TEXT, item_id INTEGER, platform TEXT,
+       followers INTEGER, views INTEGER, reactions INTEGER, comments INTEGER, shares INTEGER,
+       prev_followers INTEGER, prev_views INTEGER, prev_reactions INTEGER, prev_comments INTEGER, prev_shares INTEGER,
+       checked_at TEXT NOT NULL, prev_at TEXT, PRIMARY KEY (scope, ref))`,
     `CREATE TABLE IF NOT EXISTS track_runs (
        id INTEGER PRIMARY KEY AUTOINCREMENT, reason TEXT NOT NULL, started_at TEXT NOT NULL,
        finished_at TEXT, ok INTEGER, checked INTEGER, failed INTEGER, detail TEXT)`,
@@ -1027,6 +1083,7 @@ async function runTrack(env, reason) {
         const d = await fbPageDaily(env, p);
         await env.DB.prepare('INSERT INTO item_checks (scope, ref, page, platform, engagements, views, followers, ok, reason, source, checked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
           .bind('page', p.id, p.name, 'facebook', d.engagements == null ? null : d.engagements, d.views == null ? null : d.views, d.followers == null ? null : d.followers, d.ok ? 1 : 0, d.reason || null, 'facebook_insights', now()).run();
+        await noteCheck(env, { scope: 'page', ref: p.id, page: p.name, platform: 'facebook', followers: d.followers, views: d.views, checked_at: now() });
         if (d.ok) checked++; else { failed++; notes.push(p.name + ': ' + d.reason); }
       }
 
@@ -1045,12 +1102,14 @@ async function runTrack(env, reason) {
         if (!page) {
           await env.DB.prepare('INSERT INTO item_checks (scope, ref, item_id, page, platform, ok, reason, source, checked_at) VALUES (?,?,?,?,?,0,?,?,?)')
             .bind('post', pid, po.item_id == null ? null : Number(po.item_id), po.page_name || null, 'facebook', 'المنشور مش على صفحة من صفحات الحساب، مفيش توكن يقرأ أرقامه', 'facebook_insights', now()).run();
+          await noteCheck(env, { scope: 'post', ref: pid, page: po.page_name || null, item_id: po.item_id == null ? null : Number(po.item_id), platform: 'facebook', checked_at: now() });
           failed++;
           continue;
         }
         const d = await fbPostCounts(env, page, pid);
         await env.DB.prepare('INSERT INTO item_checks (scope, ref, item_id, page, platform, reactions, comments, shares, clicks, ok, reason, source, checked_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
           .bind('post', pid, po.item_id == null ? null : Number(po.item_id), page.name, 'facebook', d.reactions == null ? null : d.reactions, d.comments == null ? null : d.comments, d.shares == null ? null : d.shares, d.clicks == null ? null : d.clicks, d.ok ? 1 : 0, d.reason || null, 'facebook_insights', now()).run();
+        await noteCheck(env, { scope: 'post', ref: pid, page: page.name, item_id: po.item_id == null ? null : Number(po.item_id), platform: 'facebook', reactions: d.reactions, comments: d.comments, shares: d.shares, checked_at: now() });
         if (d.ok) checked++; else { failed++; notes.push('منشور ' + pid + ': ' + d.reason); }
       }
     }
@@ -3558,6 +3617,7 @@ export default {
       // ===== لوحة القيادة: أرقام حقيقية من قاعدة البيانات ومن Graph، وبلا نسب مخترعة =====
       if (path === '/api/dashboard' && method === 'GET') {
         await ensureTrack(env);
+        await ensureCheckLatest(env);
         const acct = await fbAccounts(env, false);
         const pages = (acct.pages || []).map((p) => ({ id: p.id, name: p.name, picture: p.picture, cover: p.cover, verified: p.verified, can_post: p.can_post }));
         const win = (n) => `datetime('now','-${n} days')`;
@@ -3565,28 +3625,19 @@ export default {
         const winSql = win([7, 30, 90].indexOf(days) >= 0 ? days : 7);
 
         // آخر فحص لكل صفحة، واللي قبله: الدلتا بتتحسب بس لو الفحص اللي قبله موجود
+        // من جدول «آخر حالة» (صف واحد لكل عنصر) بدل مسح item_checks بالكامل خمس مرات.
         const pageNow = await safeAll(env,
-          `WITH r AS (SELECT page, ref, followers, checked_at, ROW_NUMBER() OVER (PARTITION BY page, ref ORDER BY checked_at DESC) rn
-             FROM item_checks WHERE scope = 'page' AND followers IS NOT NULL)
-           SELECT page, SUM(followers) AS followers, MAX(checked_at) AS at FROM r WHERE rn = 1 GROUP BY page`);
+          `SELECT page, SUM(followers) AS followers, MAX(checked_at) AS at FROM check_latest WHERE scope = 'page' AND followers IS NOT NULL GROUP BY page`);
         const pagePrev = await safeAll(env,
-          `WITH r AS (SELECT page, ref, followers, checked_at, ROW_NUMBER() OVER (PARTITION BY page, ref ORDER BY checked_at DESC) rn
-             FROM item_checks WHERE scope = 'page' AND followers IS NOT NULL)
-           SELECT page, SUM(followers) AS followers, MAX(checked_at) AS at FROM r WHERE rn = 2 GROUP BY page`);
+          `SELECT page, SUM(prev_followers) AS followers, MAX(prev_at) AS at FROM check_latest WHERE scope = 'page' AND prev_followers IS NOT NULL GROUP BY page`);
         const postNow = await safeAll(env,
-          `WITH r AS (SELECT ref, reactions, comments, shares, checked_at, ROW_NUMBER() OVER (PARTITION BY ref ORDER BY checked_at DESC) rn
-             FROM item_checks WHERE scope = 'post')
-           SELECT COALESCE(SUM(reactions),0) AS reactions, COALESCE(SUM(comments),0) AS comments, COALESCE(SUM(shares),0) AS shares,
-                  COUNT(reactions) + COUNT(comments) + COUNT(shares) AS known_n, MAX(checked_at) AS at FROM r WHERE rn = 1`);
+          `SELECT COALESCE(SUM(reactions),0) AS reactions, COALESCE(SUM(comments),0) AS comments, COALESCE(SUM(shares),0) AS shares,
+                  COUNT(reactions) + COUNT(comments) + COUNT(shares) AS known_n, MAX(checked_at) AS at FROM check_latest WHERE scope = 'post'`);
         const postPrev = await safeAll(env,
-          `WITH r AS (SELECT ref, reactions, comments, shares, checked_at, ROW_NUMBER() OVER (PARTITION BY ref ORDER BY checked_at DESC) rn
-             FROM item_checks WHERE scope = 'post')
-           SELECT COALESCE(SUM(reactions),0) AS reactions, COALESCE(SUM(comments),0) AS comments, COALESCE(SUM(shares),0) AS shares FROM r WHERE rn = 2`);
+          `SELECT COALESCE(SUM(prev_reactions),0) AS reactions, COALESCE(SUM(prev_comments),0) AS comments, COALESCE(SUM(prev_shares),0) AS shares FROM check_latest WHERE scope = 'post'`);
         const sumF = (rows) => rows.reduce((a, x) => a + (Number(x.followers) || 0), 0);        const inter = (row) => row ? (Number(row.reactions) || 0) + (Number(row.comments) || 0) + (Number(row.shares) || 0) : 0;
         const viewsNow = await safeAll(env,
-          `WITH r AS (SELECT page, ref, views, checked_at, ROW_NUMBER() OVER (PARTITION BY page, ref ORDER BY checked_at DESC) rn
-             FROM item_checks WHERE scope = 'page' AND views IS NOT NULL)
-           SELECT page, SUM(views) AS views, MAX(checked_at) AS at FROM r WHERE rn = 1 GROUP BY page`);
+          `SELECT page, SUM(views) AS views, MAX(checked_at) AS at FROM check_latest WHERE scope = 'page' AND views IS NOT NULL GROUP BY page`);
         const views = viewsNow.reduce((a, x) => a + (Number(x.views) || 0), 0);
         const postsChecked = await safeFirst(env, "SELECT count(DISTINCT ref) AS n FROM item_checks WHERE scope = 'post'");
         const nPosts = Number(postsChecked && postsChecked.n) || 0;
