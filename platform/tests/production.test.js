@@ -14,9 +14,15 @@ function fresh() {
   let n = 0;
   const mk = (status) => {
     n += 1;
-    return Number(db.prepare(
+    const id = Number(db.prepare(
       'INSERT INTO content_items (story_id, kind, title, body, status, source_url, source_name) VALUES (?,?,?,?,?,?,?)'
-    ).run(sid, 'news', 'ارتفاع سعر البطاطس في الأسواق', 'قال التجار إن السعر ارتفع بسبب انتهاء المخزون. وشهدت الأسواق إقبالاً كبيراً.', status, 'https://example.com/a' + n, 'مصدر').lastInsertRowid);
+    ).run(sid, 'news', 'ارتفاع سعر البطاطس في الأسواق', 'قال التجار إن السعر ارتفع بسبب انتهاء المخزون. وشهدت الأسواق إقبالاً كبيراً.', status === 'published' ? 'draft' : status, 'https://example.com/a' + n, 'مصدر').lastInsertRowid);
+    // حارس قاعدة البيانات بيمنع النشر من غير موافقة، فالتجهيز بيسجّل موافقة الأول.
+    if (status === 'published') {
+      db.prepare("INSERT INTO approvals (item_id, version, decision, decided_by) VALUES (?,1,'approved',?)").run(id, Number(u.lastInsertRowid));
+      db.prepare("UPDATE content_items SET status='published' WHERE id=?").run(id);
+    }
+    return id;
   };
   return { db, uid: Number(u.lastInsertRowid), mk };
 }
