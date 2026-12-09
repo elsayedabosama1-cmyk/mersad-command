@@ -683,6 +683,9 @@ async function ensureTrack(env) {
        ok INTEGER NOT NULL DEFAULT 1, reason TEXT, source TEXT NOT NULL, checked_at TEXT NOT NULL)`,
     `CREATE INDEX IF NOT EXISTS item_checks_ref ON item_checks (ref, checked_at)`,
     `CREATE INDEX IF NOT EXISTS item_checks_item ON item_checks (item_id, checked_at)`,
+    `CREATE INDEX IF NOT EXISTS item_checks_scope_page ON item_checks (scope, page, ref, checked_at)`,
+    `CREATE INDEX IF NOT EXISTS item_checks_scope_ref ON item_checks (scope, ref, checked_at)`,
+    `CREATE INDEX IF NOT EXISTS news_items_source ON news_items (source_id, fetched_at)`,
     `CREATE TABLE IF NOT EXISTS track_runs (
        id INTEGER PRIMARY KEY AUTOINCREMENT, reason TEXT NOT NULL, started_at TEXT NOT NULL,
        finished_at TEXT, ok INTEGER, checked INTEGER, failed INTEGER, detail TEXT)`,
@@ -1921,6 +1924,36 @@ async function runAllJobs(env, reason) {
 export default {
   async fetch(request, env, ctx) {
     __d1rows = 0;
+    const u0 = new URL(request.url);
+    // كاش على الحافة لطلبات القراءة المتكررة: نفس المستخدم ونفس الرابط خلال ٤٥ ثانية = صفر قراءة من D1.
+    const cacheable = request.method === 'GET' && u0.pathname.indexOf('/api/') === 0 && u0.pathname !== '/api/me';
+    let ck = null;
+    if (cacheable) {
+      const auth = request.headers.get('authorization') || '';
+      let h = 5381;
+      for (let i = 0; i < auth.length; i++) h = ((h * 33) ^ auth.charCodeAt(i)) >>> 0;
+      ck = new Request('https://d1cache.internal' + u0.pathname + u0.search + '&k=' + h, { method: 'GET' });
+      const hit = await caches.default.match(ck);
+      if (hit) {
+        const out = new Response(hit.body, hit);
+        out.headers.set('x-cache', 'HIT');
+        out.headers.set('x-d1-rows', '0');
+        return out;
+      }
+    }
+    const res = await this.__route(request, env, ctx);
+    if (ck && res && res.status === 200) {
+      const copy = res.clone();
+      const hd = new Headers(copy.headers);
+      hd.set('cache-control', 'public, max-age=45');
+      hd.delete('x-d1-rows');
+      hd.set('x-cache', 'MISS');
+      ctx.waitUntil(caches.default.put(ck, new Response(copy.body, { status: 200, headers: hd })));
+    }
+    return res;
+  },
+
+  async __route(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
