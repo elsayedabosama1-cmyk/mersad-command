@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 from pathlib import Path
 
-WORKER = 'https://mersadplatform.elsayedabosama1.workers.dev'
+WORKER = 'https://media-command-center.elsayedabosama1.workers.dev'
 TEST_DEST = {
     'id': 9001, 'key': 'test-draft-only', 'name': 'اختبار الحماية: وجهة مسودة فقط',
     'kind': 'facebook_page', 'url': None, 'publish_mode': 'draft_only',

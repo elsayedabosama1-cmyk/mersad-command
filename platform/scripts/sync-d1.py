@@ -8,7 +8,7 @@
 
 الاستخدام:
   python3 platform/scripts/sync-d1.py --dry-run
-  python3 platform/scripts/sync-d1.py --worker https://mersadplatform.elsayedabosama1.workers.dev \\
+  python3 platform/scripts/sync-d1.py --worker https://media-command-center.elsayedabosama1.workers.dev \\
       --email elsayedabosama4@gmail.com --password-file /path/to/pw --replace
 
 --replace يستبدل كل محتوى D1 (التحميل الحقيقي الأول بدل بيانات البذرة).
@@ -27,7 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]  # platform/
 DEFAULT_DB = ROOT / 'data' / 'mersad.db'
 DEFAULT_SNAP = Path('/downloads/pagedata/current')
-WORKER = 'https://mersadplatform.elsayedabosama1.workers.dev'
+WORKER = 'https://media-command-center.elsayedabosama1.workers.dev'
 CHUNK = 300
 SNAPSHOT_ID_BASE = 500000
 

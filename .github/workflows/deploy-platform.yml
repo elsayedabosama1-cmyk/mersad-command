@@ -1,4 +1,4 @@
-name: deploy mersadplatform
+name: deploy media-command-center
 on:
   push:
     branches: [platform-dev]
@@ -7,8 +7,12 @@ on:
       - '.github/workflows/deploy-platform.yml'
   workflow_dispatch:
     inputs:
-      rename_to:
-        description: "optional: rename the worker to this name after deploy"
+      cf_action:
+        description: "optional admin action: none | diag | delete"
+        required: false
+        default: "none"
+      cf_target:
+        description: "optional: worker name the action applies to"
         required: false
         default: ""
 concurrency:
@@ -42,7 +46,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       - name: the deployed page must render
         run: |
-          URL="https://mersadplatform.elsayedabosama1.workers.dev/"
+          URL="https://media-command-center.elsayedabosama1.workers.dev/"
           for i in 1 2 3 4 5 6; do
             sleep 20
             if node platform/worker/scripts/check-ui-script.cjs "$URL"; then
@@ -59,22 +63,29 @@ jobs:
           echo "::error::the deployed page did not verify"
           exit 1
 
-      - name: rename worker (optional)
-        if: ${{ inputs.rename_to != '' }}
+      - name: cloudflare admin action (optional)
+        if: ${{ inputs.cf_action != 'none' && inputs.cf_action != '' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          ACTION: ${{ inputs.cf_action }}
+          TARGET: ${{ inputs.cf_target }}
         run: |
           set -e
           A=e4f656a59c1a3a202978a47f955b15b4
-          echo "== workers list (beta) =="
-          curl -s -m 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-            "https://api.cloudflare.com/client/v4/accounts/$A/workers/workers?per_page=50" -w "\nlist_http=%{http_code}\n" | head -c 3000
-          echo "== patch name =="
-          curl -s -m 60 -X PATCH -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" \
-            --data "{\"name\":\"${{ inputs.rename_to }}\"}" \
-            "https://api.cloudflare.com/client/v4/accounts/$A/workers/workers/mersadplatform" \
-            -w "\npatch_http=%{http_code}\n" | head -c 2000
-          echo "== confirm =="
-          curl -s -m 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
-            "https://api.cloudflare.com/client/v4/accounts/$A/workers/workers/${{ inputs.rename_to }}" \
-            -w "\nconfirm_http=%{http_code}\n" | head -c 2000
+          H="Authorization: Bearer $CLOUDFLARE_API_TOKEN"
+          echo "== workers list =="
+          curl -s -m 30 -H "$H" "https://api.cloudflare.com/client/v4/accounts/$A/workers/workers?per_page=50" | head -c 1500; echo
+          if [ "$ACTION" = "diag" ]; then
+            echo "== worker resource =="
+            curl -s -m 30 -H "$H" "https://api.cloudflare.com/client/v4/accounts/$A/workers/workers/$TARGET" -w "\nres_http=%{http_code}\n" | head -c 1200
+            echo "== script metadata =="
+            curl -s -m 30 -H "$H" "https://api.cloudflare.com/client/v4/accounts/$A/workers/scripts/$TARGET" -w "\nmeta_http=%{http_code}\n" | head -c 1500
+            echo "== script settings =="
+            curl -s -m 30 -H "$H" "https://api.cloudflare.com/client/v4/accounts/$A/workers/scripts/$TARGET/settings" -w "\nset_http=%{http_code}\n" | head -c 1500
+            echo "== script content =="
+            curl -s -m 30 -H "$H" "https://api.cloudflare.com/client/v4/accounts/$A/workers/scripts/$TARGET/content" -w "\ncont_http=%{http_code}\n" | head -c 2500
+          fi
+          if [ "$ACTION" = "delete" ]; then
+            echo "== delete =="
+            curl -s -m 30 -X DELETE -H "$H" "https://api.cloudflare.com/client/v4/accounts/$A/workers/scripts/$TARGET" -w "\ndel_http=%{http_code}\n" | head -c 800
+          fi

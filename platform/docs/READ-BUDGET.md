@@ -38,4 +38,4 @@
 1. `GET /api/health` — لازم يرجّع `ok: true` وأرقام.
 2. `GET /api/me` بالتوكن — لازم يرجّع المستخدم مش خطأ init.
 3. `GET /api/news` — قارن `counts` بـ`/api/health`، وتأكد إن `body_pct` رقم منطقي.
-4. لينك دخول مالك: `POST /api/admin/login-links` ويرجّع `https://mersadplatform.elsayedabosama1.workers.dev/login?t=...`.
+4. لينك دخول مالك: `POST /api/admin/login-links` ويرجّع `https://media-command-center.elsayedabosama1.workers.dev/login?t=...`.
