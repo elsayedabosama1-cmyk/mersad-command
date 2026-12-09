@@ -1926,7 +1926,8 @@ export default {
     __d1rows = 0;
     const u0 = new URL(request.url);
     // كاش على الحافة لطلبات القراءة المتكررة: نفس المستخدم ونفس الرابط خلال ٤٥ ثانية = صفر قراءة من D1.
-    const cacheable = request.method === 'GET' && u0.pathname.indexOf('/api/') === 0 && u0.pathname !== '/api/me';
+    const HAS_CACHE = (typeof caches !== 'undefined' && caches && caches.default) ? true : false;
+    const cacheable = HAS_CACHE && request.method === 'GET' && u0.pathname.indexOf('/api/') === 0 && u0.pathname !== '/api/me';
     let ck = null;
     if (cacheable) {
       const auth = request.headers.get('authorization') || '';
