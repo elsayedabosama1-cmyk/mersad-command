@@ -1,0 +1,10 @@
+# إعداد مصغّر لـwrangler عشان النسخة الاحتياطية تشتغل من الفرع الافتراضي (main)
+# فيه ربط قاعدة D1 بس، مفيش أي كود عامل ولا أسرار.
+name = "mersadplatform"
+account_id = "e4f656a59c1a3a202978a47f955b15b4"
+compatibility_date = "2026-12-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mirsad_db"
+database_id = "ffb2ca2a-a4cb-4de9-a9ef-2758fcfc34d7"

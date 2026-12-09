@@ -17,6 +17,7 @@ jobs:
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       MIRSAD_BACKUP_DIR: ${{ github.workspace }}
+      MIRSAD_WRANGLER_CONFIG: d1-backup.wrangler.toml
     steps:
       - uses: actions/checkout@v4
       - name: the token secret must exist
@@ -27,8 +28,7 @@ jobs:
           fi
           echo "token present: ${#CLOUDFLARE_API_TOKEN} characters"
       - name: row counts per table + export the two small config tables
-        working-directory: platform/worker
-        run: node ../../platform/scripts/d1-backup.mjs
+        run: node platform/scripts/d1-backup.mjs
       - name: the config exports must contain rows
         run: |
           ls -l sources.sql destinations.sql
