@@ -2216,14 +2216,18 @@ export default {
           const payload = await buildYt();
           ctx.waitUntil(env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)')
             .bind('youtube_json', JSON.stringify(payload), now()).run().catch(() => {}));
-          return json(payload);
+          const okRes = json(payload);
+          okRes.headers.set('access-control-allow-origin', '*');
+          return okRes;
         } catch (e) {
           const reason = String((e && e.message) || e).slice(0, 160);
           const row = await env.DB.prepare("SELECT value, updated_at FROM app_settings WHERE key = 'youtube_json'").first().catch(() => null);
           if (row && row.value) {
             let cached = {};
             try { cached = JSON.parse(row.value); } catch (_) { cached = {}; }
-            return json(Object.assign({}, cached, { ok: true, stale: true, stale_reason: reason, cached_at: row.updated_at }));
+            const cachedRes = json(Object.assign({}, cached, { ok: true, stale: true, stale_reason: reason, cached_at: row.updated_at }));
+            cachedRes.headers.set('access-control-allow-origin', '*');
+            return cachedRes;
           }
           return json({ ok: false, error: reason, videos: [] }, 503);
         }
@@ -2238,6 +2242,8 @@ export default {
       // التهيئة بقت بتعمل لينك دخول للمالك بدل ما تحط باسورد. لازم SETUP_KEY يكون متظبط
       // في العامل، وإلا المسار ده يبقى مقفول (ماينفعش أي حد يعمل لينك مالك لنفسه).
       if (path === '/api/setup' && method === 'POST') {
+        const flag = String(env.SETUP_ENABLED || '').toLowerCase();
+        if (flag !== 'true' && flag !== '1') return json({ error: 'setup مقفول. بيتفتح بس لما SETUP_ENABLED=true على العامل.' }, 403);
         const expected = String(env.SETUP_KEY || '');
         if (!expected) return json({ error: 'setup مقفول: ظبط SETUP_KEY في العامل الأول' }, 403);
         if (String(body.key || '') !== expected) return json({ error: 'invalid setup key' }, 403);
@@ -3123,6 +3129,22 @@ export default {
       }
 
       // تشخيص: المنشورات المجدولة على الصفحة نفسها — للعرض والحذف لما نلغي جدولة اتعملت غلط
+      // تشخيص للمالك: آخر منشورات صفحة فيسبوك بالنص والتاريخ (قراءة فقط، بدون أي كتابة).
+      if (path === '/api/diag/fb-page-posts' && method === 'GET') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const pid = String(url.searchParams.get('page') || '').trim();
+        const lim = Math.min(Number(url.searchParams.get('limit') || 15) || 15, 50);
+        if (!/^\d{5,25}$/.test(pid)) return json({ error: 'page id مطلوب' }, 400);
+        const acct = await fbAccounts(env);
+        if (!acct.ok) return json({ error: acct.reason || 'تعذّر قراءة صفحات فيسبوك' }, 503);
+        const page = acct.pages.find((x) => x.id === pid);
+        if (!page || !page.access_token) return json({ error: 'الصفحة مش متاحة بالرمز الحالي', pages: acct.pages.map((x) => ({ id: x.id, name: x.name })) }, 409);
+        const r = await fetch(FB_API + '/' + pid + '/posts?fields=id,message,created_time,permalink_url,is_published&limit=' + lim + '&access_token=' + encodeURIComponent(page.access_token));
+        const j = await r.json().catch(() => ({}));
+        if (!r.ok || j.error) return json({ error: 'فيسبوك رفض الطلب: ' + String((j.error && j.error.message) || ('HTTP ' + r.status)) }, 502);
+        return json({ page: page.name, count: (j.data || []).length, posts: (j.data || []).map((x) => ({ id: x.id, message: x.message || '', created_at: x.created_time, url: x.permalink_url || null })) });
+      }
+
       if (path === '/api/diag/fb-scheduled' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
         const dest = await env.DB.prepare('SELECT * FROM destinations WHERE id = ?').bind(Number(body.destination_id)).first();
@@ -3917,7 +3939,7 @@ export default {
             followers: { value: followers, delta: delta(followers, pagePrev.length ? followersPrev : null), label: 'متابعين (page_follows)' },
             views: { value: views, delta: viewsPrev != null ? deltaZ(views, viewsPrev) : null, prev: viewsPrev, label: 'مشاهدات الصفحة (page_views_total)', pages_with_views: viewsNow.length },
             interactions: { value: interactions, delta: interDelta, label: 'تفاعلات على ' + nPosts + ' منشور مفحوص', known: interactionsKnown, posts_checked: nPosts, reason: interactionsKnown ? null : 'الفحص ما رجّعش أرقام تفاعل لسه' },
-            published: { value: pubTotal, delta: pubPrev != null ? deltaZ(pubTotal, pubPrev) : null, prev: pubPrev, label: 'منشور منشور فعلاً' },
+            published: { value: pubTotal, delta: pubPrev != null ? deltaZ(pubTotal, pubPrev) : null, delta_abs: pubTotal - pubPrev, prev: pubPrev, label: 'منشور منشور فعلاً' },
             news: { value: Number(newsToday && newsToday.n) || 0, delta: delta(Number(newsToday && newsToday.n) || 0, Number(newsPrev && newsPrev.n) || null), label: 'مادة إخبارية في آخر ٢٤ ساعة' },
           },
           chart: { days, series: out, metric: 'منشورات منشورة في اليوم', followers: fSeries, followers_metric: 'إجمالي متابعين الصفحات في يوم الفحص' },

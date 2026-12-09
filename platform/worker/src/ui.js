@@ -1113,7 +1113,8 @@ function avHtml(name,pic){
 function kpiCards(dd){
  if(!dd||!dd.kpi)return '<div class="card"><h3>أرقام مركز القيادة</h3><div class="sub" style="color:var(--bad);margin-top:6px">تعذّر قراءة /api/dashboard. مفيش أرقام بديلة، واللي مش مقروء بيظهر «غير متاح».</div></div>';
  var k=dd.kpi;
- function dl(v){
+ function dl(v,abs){
+  if(abs!=null)return '<span class="dl">'+(abs>0?'+'+ar(abs)+' جديد':'بلا تغيير')+'</span>';
   if(v==null)return '<span class="dl">مفيش فترة سابقة للمقارنة</span>';
   if(v===0)return '<span class="dl">بدون تغيير عن آخر قياس</span>';
   return '<span class="dl '+(v>0?'up':'down')+'">'+(v>0?'+':'−')+ar(Math.abs(v))+' عن آخر قياس</span>';
@@ -1122,7 +1123,7 @@ function kpiCards(dd){
   if(!o)return '';
   var na=(o.known===false||o.value==null);
   var v=na?'<b class="na">غير متاح</b>':'<b>'+ar(o.value)+'</b>';
-  return '<div class="kpi"><span class="t">'+esc(t)+'</span>'+v+dl(o.delta)+'<span class="s">'+esc(o.label||'')+'</span></div>';
+  return '<div class="kpi"><span class="t">'+esc(t)+'</span>'+v+dl(o.delta, o.delta_abs)+'<span class="s">'+esc(o.label||'')+'</span></div>';
  }
  var h='<div class="kpis">'+c(k.followers,'المتابعين')+c(k.views,'مشاهدات الصفحة')+c(k.interactions,'التفاعلات')+c(k.published,'منشورات اتنشرت')+c(k.news,'مواد إخبارية (٢٤ ساعة)')+'</div>';
  h+='<div class="kpifoot">المصدر: /api/dashboard من D1 ولقطات القياس · آخر توليد: '+(dd.generated_at?fmt(dd.generated_at):'غير متاح')+'</div>';
