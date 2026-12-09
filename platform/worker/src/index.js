@@ -2172,6 +2172,63 @@ export default {
         });
       }
 
+      // عام: قائمة فيديوهات قناة مرصد بصيغة JSON ثابتة — بيانات عامة، بدون أي بيانات مستخدم.
+      if ((path === '/api/youtube.json' || path === '/api/youtube') && method === 'GET') {
+        const buildYt = async () => {
+          const key = await getSetting(env, 'youtube_key');
+          if (!key) throw new Error('no_key');
+          const api = async (p2, params) => {
+            const q = new URLSearchParams(Object.assign({ key }, params)).toString();
+            const r = await fetch('https://www.googleapis.com/youtube/v3/' + p2 + '?' + q);
+            const j = await r.json().catch(() => ({}));
+            if (!r.ok || j.error) throw new Error(p2 + ': ' + ((j.error && j.error.message) || ('HTTP ' + r.status)));
+            return j;
+          };
+          const ch = await api('channels', { part: 'snippet,statistics,contentDetails', id: YT_CHANNEL_ID });
+          const item = (ch.items || [])[0];
+          if (!item) throw new Error('channel not found');
+          const uploads = item.contentDetails && item.contentDetails.relatedPlaylists && item.contentDetails.relatedPlaylists.uploads;
+          const pl = await api('playlistItems', { part: 'snippet,contentDetails', playlistId: uploads, maxResults: '50' });
+          const videos = (pl.items || []).map((v) => {
+            const vid = v.contentDetails && v.contentDetails.videoId;
+            return {
+              id: vid || null,
+              title: (v.snippet && v.snippet.title) || '',
+              published_at: (v.snippet && v.snippet.publishedAt) || '',
+              url: vid ? 'https://www.youtube.com/watch?v=' + vid : '',
+            };
+          }).filter((v) => v.id);
+          const st = item.statistics || {};
+          return {
+            ok: true, generated_at: now(), source: 'YouTube Data API v3',
+            channel: {
+              id: YT_CHANNEL_ID,
+              title: (item.snippet && item.snippet.title) || 'مرصد',
+              url: 'https://www.youtube.com/channel/' + YT_CHANNEL_ID,
+              subscribers: Number(st.subscriberCount) || 0,
+              views: Number(st.viewCount) || 0,
+              video_count: Number(st.videoCount) || 0,
+            },
+            count: videos.length, videos,
+          };
+        };
+        try {
+          const payload = await buildYt();
+          ctx.waitUntil(env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)')
+            .bind('youtube_json', JSON.stringify(payload), now()).run().catch(() => {}));
+          return json(payload);
+        } catch (e) {
+          const reason = String((e && e.message) || e).slice(0, 160);
+          const row = await env.DB.prepare("SELECT value, updated_at FROM app_settings WHERE key = 'youtube_json'").first().catch(() => null);
+          if (row && row.value) {
+            let cached = {};
+            try { cached = JSON.parse(row.value); } catch (_) { cached = {}; }
+            return json(Object.assign({}, cached, { ok: true, stale: true, stale_reason: reason, cached_at: row.updated_at }));
+          }
+          return json({ ok: false, error: reason, videos: [] }, 503);
+        }
+      }
+
       let body = {};
       const ctype = (request.headers.get('content-type') || '').toLowerCase();
       if (['POST', 'PATCH', 'PUT', 'DELETE'].includes(method) && (ctype === '' || ctype.indexOf('application/json') >= 0)) {
