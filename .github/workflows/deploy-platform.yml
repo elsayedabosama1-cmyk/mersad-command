@@ -6,6 +6,11 @@ on:
       - 'platform/worker/**'
       - '.github/workflows/deploy-platform.yml'
   workflow_dispatch:
+    inputs:
+      rename_to:
+        description: "optional: rename the worker to this name after deploy"
+        required: false
+        default: ""
 concurrency:
   group: deploy-platform
   cancel-in-progress: true
@@ -54,3 +59,22 @@ jobs:
           echo "::error::the deployed page did not verify"
           exit 1
 
+      - name: rename worker (optional)
+        if: ${{ inputs.rename_to != '' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -e
+          A=e4f656a59c1a3a202978a47f955b15b4
+          echo "== workers list (beta) =="
+          curl -s -m 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$A/workers/workers?per_page=50" -w "\nlist_http=%{http_code}\n" | head -c 3000
+          echo "== patch name =="
+          curl -s -m 60 -X PATCH -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" \
+            --data "{\"name\":\"${{ inputs.rename_to }}\"}" \
+            "https://api.cloudflare.com/client/v4/accounts/$A/workers/workers/mersadplatform" \
+            -w "\npatch_http=%{http_code}\n" | head -c 2000
+          echo "== confirm =="
+          curl -s -m 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$A/workers/workers/${{ inputs.rename_to }}" \
+            -w "\nconfirm_http=%{http_code}\n" | head -c 2000
