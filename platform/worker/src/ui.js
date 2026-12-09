@@ -3,7 +3,7 @@
 // (لا backticks داخل هذا النص: القالب نفسه محاط بـ String.raw.)
 export const PAGE = String.raw`<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="theme-color" content="#0a1428"><title>مركز القيادة — مرصد</title>
+<meta name="theme-color" content="#0a1428"><title>مركز القيادة الإعلامي</title>
 <style>
 :root{--gold:#d9a93a;--navy:#0a1428;--card:#12203d;--card2:#0f1c36;--ln:#243a66;--tx:#eef1fa;--mut:#9aa8c6;--ok:#4cc38a;--bad:#ff8a8a;--warn:#e8c26a}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -228,9 +228,9 @@ body.light .ctg{background:#eef2fa}
 <div class="wrap">
 <header>
 <button class="menu" id="menu" aria-label="القائمة" title="القائمة">☰</button>
-<div class="brand"><svg viewBox="0 0 28 28" width="22" height="22" aria-hidden="true"><g fill="none" stroke="#d9a93a" stroke-width="1.6"><circle cx="14" cy="14" r="9.5" opacity=".5"/><circle cx="14" cy="14" r="5.5" opacity=".8"/></g><g class="sweep"><path d="M14 14 L14 4.5" stroke="#d9a93a" stroke-width="2" stroke-linecap="round"/></g><circle cx="14" cy="14" r="1.6" fill="#d9a93a"/></svg><span>مرصد<em>منصة إعلامية ذكية متكاملة</em></span></div>
+<div class="brand"><svg viewBox="0 0 28 28" width="22" height="22" aria-hidden="true"><g fill="none" stroke="#d9a93a" stroke-width="1.6"><circle cx="14" cy="14" r="9.5" opacity=".5"/><circle cx="14" cy="14" r="5.5" opacity=".8"/></g><g class="sweep"><path d="M14 14 L14 4.5" stroke="#d9a93a" stroke-width="2" stroke-linecap="round"/></g><circle cx="14" cy="14" r="1.6" fill="#d9a93a"/></svg><span>مركز القيادة الإعلامي<em>غرفة أخبار ذكية متكاملة</em></span></div>
 <div class="topr">
-<input id="hq" placeholder="ابحث في المنصة…" aria-label="بحث في المنصة" onkeydown="if(event.key==='Enter'){searchGo(this.value)}" style="max-width:190px;min-height:34px;padding:6px 14px;border-radius:999px;margin-inline-start:auto;background:rgba(255,255,255,.06);border:1px solid rgba(217,169,58,.35);color:inherit">
+<input id="hq" placeholder="ابحث في مركز القيادة…" aria-label="بحث في مركز القيادة" onkeydown="if(event.key==='Enter'){searchGo(this.value)}" style="max-width:190px;min-height:34px;padding:6px 14px;border-radius:999px;margin-inline-start:auto;background:rgba(255,255,255,.06);border:1px solid rgba(217,169,58,.35);color:inherit">
 <button class="icobtn" id="bell" title="التنبيهات" aria-label="التنبيهات"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M6.5 9.5a5.5 5.5 0 0 1 11 0c0 4 1.5 5.5 1.5 5.5H5s1.5-1.5 1.5-5.5Z"/><path d="M10 18.5a2.2 2.2 0 0 0 4 0"/></svg><i class="bcount" id="bellc" style="display:none"></i></button>
 <button class="icobtn" id="themebtn" title="تبديل الوضع" aria-label="تبديل الوضع"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="4.6"/><path d="M12 2.6v2.2M12 19.2v2.2M2.6 12h2.2M19.2 12h2.2M5.4 5.4l1.6 1.6M17 17l1.6 1.6M18.6 5.4 17 7M7 17l-1.6 1.6"/></svg></button>
 <div class="who" id="who"></div>
@@ -301,8 +301,8 @@ var ST={tab:null,q:'',offset:0,at:0,acc:null,proj:null,scenes:[],sel:0,dirty:fal
 function loginView(msg){
  q('#nav').innerHTML='';q('#who').innerHTML='';
  var m=msg?String(msg):'';
- q('#app').innerHTML='<div class="card"><h3>الدخول على المنصة</h3>'+
-  '<p class="sub">الدخول على منصة مرصد بلينك مباشر بس، مفيش باسورد.</p>'+
+ q('#app').innerHTML='<div class="card"><h3>الدخول على مركز القيادة الإعلامي</h3>'+
+  '<p class="sub">الدخول على مركز القيادة الإعلامي بلينك مباشر بس، مفيش باسورد.</p>'+
   (m?'<div class="err">'+esc(m)+'</div>':'')+
   '<p class="sub">لو اللينك انتهى أو مش صالح، اطلب من المالك لينك جديد.</p></div>';
 }
@@ -460,7 +460,7 @@ function agenda(){
    '<label>الوجهة</label><select id="pd">'+d.dests.map(function(x){
      return '<option value="'+x.id+'">'+esc(x.name)+(x.approval_required?' — موافقة مطلوبة':'')+'</option>'}).join('')+'</select>'+
    '<label>الموعد</label><input id="pt" type="datetime-local">'+
-   '<div class="btns"><button class="ghost" data-act="schedule">تسجيل الموعد داخل المنصة</button></div>'+
+   '<div class="btns"><button class="ghost" data-act="schedule">تسجيل الموعد داخل مركز القيادة</button></div>'+
    '<div class="sub">التسجيل ده بيسجل العنصر والموعد في قاعدة البيانات بس، ومفيش نشر تلقائي منه.</div>'+
    '<div class="sec">جدولة على فيسبوك (النشر في الميعاد نفسه)</div>'+
    '<label>الموعد بتوقيت القاهرة</label><input id="pf" type="datetime-local">'+
@@ -1111,7 +1111,7 @@ function avHtml(name,pic){
  return '<span class="av">'+(pic?'<img src="'+esc(pic)+'" alt="" loading="lazy" onerror="this.remove()">':'')+'<span class="avl">'+L+'</span></span>';
 }
 function kpiCards(dd){
- if(!dd||!dd.kpi)return '<div class="card"><h3>أرقام المنصة</h3><div class="sub" style="color:var(--bad);margin-top:6px">تعذّر قراءة /api/dashboard. مفيش أرقام بديلة، واللي مش مقروء بيظهر «غير متاح».</div></div>';
+ if(!dd||!dd.kpi)return '<div class="card"><h3>أرقام مركز القيادة</h3><div class="sub" style="color:var(--bad);margin-top:6px">تعذّر قراءة /api/dashboard. مفيش أرقام بديلة، واللي مش مقروء بيظهر «غير متاح».</div></div>';
  var k=dd.kpi;
  function dl(v){
   if(v==null)return '<span class="dl">مفيش فترة سابقة للمقارنة</span>';
@@ -1193,7 +1193,7 @@ function studioBanner(){
   '<button class="act" data-act="tab" data-id="studio">افتح الاستوديو</button></div>';
 }
 function footBar(dd,h){
- return '<div class="footbar"><span>مرصد · منصة إعلامية ذكية متكاملة</span>'+
+ return '<div class="footbar"><span>مركز القيادة الإعلامي · غرفة أخبار ذكية متكاملة</span>'+
   '<span>آخر تحديث للبيانات: '+(dd&&dd.generated_at?fmt(dd.generated_at):'غير متاح')+'</span>'+
   '<span>حالة النظام: '+(h&&h.ok?'يعمل':'متوقف')+'</span></div>';
 }
@@ -1205,7 +1205,7 @@ function chartBody(dd){
  var fw=f.filter(function(x){return x.day>=cut});
  var pw=ps.filter(function(x){return x.day>=cut});
  function tog(n){return '<button class="ctg '+(n===days?'on':'')+'" data-act="chart-days" data-id="'+n+'">'+ar(n)+' يوم</button>'}
- var s='<h3>أداء المنصة</h3><div class="sub">إجمالي متابعين الصفحات المرصودة في كل يوم فحص، والمنشورات اللي اتنشرت في اليوم. النقط من item_checks وposts، مفيش رقم محسوب بالتقريب.</div>';
+ var s='<h3>أداء مركز القيادة</h3><div class="sub">إجمالي متابعين الصفحات المرصودة في كل يوم فحص، والمنشورات اللي اتنشرت في اليوم. النقط من item_checks وposts، مفيش رقم محسوب بالتقريب.</div>';
  s+='<div class="tgs">'+tog(7)+tog(30)+tog(90)+'</div>';
  if(fw.length>=2){
   var vals=fw.map(function(x){return x.v}),mn=Math.min.apply(null,vals),mx=Math.max.apply(null,vals),span=(mx-mn)||1;
@@ -1327,7 +1327,7 @@ function accTab(i){
    s+='<div class="it"><div style="font-weight:600">'+esc(String(p.title||('#'+p.id)).slice(0,120))+'</div>'+
     '<div class="m" style="margin-top:4px"><span class="chip">'+esc(stateAr(p.status))+'</span><span class="chip">'+fmt(p.at)+'</span></div></div>';
   });
-  s+='<div class="sub" style="margin-top:8px">إنتاج الفيديو: المنصة بتسجّل المادة والحقوق، ومفيش محرك مونتاج بيرندر فيديو.</div></div>';
+  s+='<div class="sub" style="margin-top:8px">إنتاج الفيديو: مركز القيادة بيسجّل المادة والحقوق، ومفيش محرك مونتاج بيرندر فيديو.</div></div>';
  }
  if(i===3){
   s+='<div class="card"><h3>الجمهور</h3>'+
@@ -1372,7 +1372,7 @@ function accTab(i){
  }
  if(i===7){
   s+='<div class="card"><h3>المنافسون</h3>'+
-   '<div class="kv"><b>مصادر متابَعة في المنصة</b><span>'+(d.sources_count==null?na('غير متاح'):ar(d.sources_count)+' مصدر')+'</span></div>'+
+   '<div class="kv"><b>مصادر متابَعة في مركز القيادة</b><span>'+(d.sources_count==null?na('غير متاح'):ar(d.sources_count)+' مصدر')+'</span></div>'+
    '<div class="kv"><b>مقارنة قياسات المنافسين</b><span>'+na('ما بنجمعش قياسات صفحات المنافسين')+'</span></div></div>';
  }
  if(i===8){
@@ -1381,7 +1381,7 @@ function accTab(i){
    metricRow('مشاهدات ٢٨ يوم',a.views28,null,'مفيش لقطة قياس')+
    metricRow('منشورات ١٤ يوم',a.posts14,null,'مفيش لقطة قياس')+
    '<div class="kv"><b>الوصول اليومي</b><span>'+na('ما فيش سلسلة يومية محفوظة')+'</span></div>'+
-   '<div class="sub" style="margin-top:6px">الأرقام دي من آخر لقطة صفحة، مش محسوبة من المنصة.</div></div>';
+   '<div class="sub" style="margin-top:6px">الأرقام دي من آخر لقطة صفحة، مش محسوبة من مركز القيادة.</div></div>';
  }
  if(i===9){
   s+='<div class="card"><h3>هوية الحساب</h3>'+
@@ -1593,7 +1593,7 @@ function searchGo(v){
 }
 function searchView(term){
  setTab('search');loading();
- var s='<div class="card"><h3>البحث في المنصة</h3>'+
+ var s='<div class="card"><h3>البحث في مركز القيادة</h3>'+
   '<div class="sub">بيدور في المحتوى والأخبار والخيوط والادعاءات والمهام والصفحات، من نفس البيانات الحقيقية في D1.</div>'+
   '<input id="sq" value="'+esc(term||'')+'" placeholder="اكتب كلمتين على الأقل…" onkeydown="if(event.key===\'Enter\'){searchGo(this.value)}">'+
   '<div class="btns"><button class="act" data-act="search-run">ابحث</button></div>'+
@@ -2041,7 +2041,7 @@ function weekView(part){
     s+='<div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">'+
      '<div style="font-weight:600">'+esc(p.name)+'</div><span class="chip">'+ar(p.total)+' منشور / ٧ أيام</span></div>'+
      '<div class="days">'+days.map(function(dd,i2){return '<button class="'+(p.series[i2]?'':'z')+'" data-act="wk-day" data-id="'+esc(p.name)+'" data-v="'+esc(dd)+'"><b>'+ar(p.series[i2])+'</b>'+esc(dd.slice(5))+'</button>'}).join('')+'</div>'+
-     '<div class="sub">متوسط يومي: '+arAvg(p.avg)+' · أيام بدون نشر: '+ar(p.empty_days)+' · منشور جوه المنصة: '+ar(p.published_in_platform)+'</div></div>';
+     '<div class="sub">متوسط يومي: '+arAvg(p.avg)+' · أيام بدون نشر: '+ar(p.empty_days)+' · منشور جوه مركز القيادة: '+ar(p.published_in_platform)+'</div></div>';
    });
    s+='<div class="card"><h3>المجدول القادم</h3>';
    if(!queue.length)s+='<div class="empty">مفيش حاجة مجدولة. الجدولة من تبويب «النشر».</div>';
@@ -2063,7 +2063,7 @@ function weekView(part){
      '<div class="kv"><b>الوصول اليومي</b><span>'+na('ما فيش سلسلة يومية محفوظة')+'</span></div>'+
      (p.note?'<div class="sub" style="margin-top:6px">ملاحظة: '+esc(p.note)+'</div>':'')+'</div>';
    });
-   s+='<div class="card"><h3>ملاحظة على النشر</h3><div class="sub">«منشور جوه المنصة» معناه منشور مسجّل في D1. بعد ربط فيسبوك، اللي بيتبعت فعلاً على الصفحة بيتسجّل بمعرّف المنشور ولينكه، والتقرير بيعرض الاتنين من غير ما يخلط بينهم.</div></div>';
+   s+='<div class="card"><h3>ملاحظة على النشر</h3><div class="sub">«منشور جوه مركز القيادة» معناه منشور مسجّل في D1. بعد ربط فيسبوك، اللي بيتبعت فعلاً على الصفحة بيتسجّل بمعرّف المنشور ولينكه، والتقرير بيعرض الاتنين من غير ما يخلط بينهم.</div></div>';
   }
   q('#app').innerHTML=s;
  }).catch(function(e){fail('تقرير الأسبوع',e)});
@@ -2569,7 +2569,7 @@ document.addEventListener('click',function(ev){
   if(pg&&!pg.connected){if(st2)st2.textContent='مش هينشر: '+(pg.reason||'الوجهة مش جاهزة');toast('الوجهة مش جاهزة للنشر',1);return}
   b.disabled=true;if(st2)st2.textContent='جاري النشر...';
   api('/api/items/'+id+'/publish',{method:'POST',body:{destinationId:Number(sel.value)}})
-   .then(function(r){var m=r.external?('اتنشر على فيسبوك: '+r.url):(r.note||'اتسجّل النشر جوه المنصة');
+   .then(function(r){var m=r.external?('اتنشر على فيسبوك: '+r.url):(r.note||'اتسجّل النشر جوه مركز القيادة');
      if(st2)st2.textContent=m;toast('تم: '+m)})
    .catch(function(e){b.disabled=false;if(st2)st2.textContent=e.message;toast(e.message,1)});return}
  if(act==='studio-new'){api('/api/studio/projects',{method:'POST',body:{name:'مشروع '+new Date().toLocaleDateString('ar-EG')}})

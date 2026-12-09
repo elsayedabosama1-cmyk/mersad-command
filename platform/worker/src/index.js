@@ -11,10 +11,12 @@ const ITER = 100000;
 const SESSION_DAYS = 180;
 const SESSION_MS = SESSION_DAYS * 24 * 3600 * 1000;
 
+// عدّاد الصفوف المقروءة من D1 في الطلب الواحد — للقياس فقط، بيظهر في هيدر x-d1-rows.
+let __d1rows = 0;
 const json = (data, status = 200) =>
   new Response(JSON.stringify(data), {
     status,
-    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-d1-rows': String(__d1rows) },
   });
 
 const b64 = (u8) => btoa(String.fromCharCode(...u8));
@@ -115,7 +117,11 @@ const pageIdOf = (u) => { const m = String(u || '').match(/(\d{6,})/); return m 
 const CAIRO_DAY = "date(COALESCE(observed_at, created_at), '+2 hours')";
 const CAIRO_TODAY = CAIRO_DAY + " = date('now', '+2 hours')";
 const safeAll = async (env, sql, ...args) => {
-  try { return (await env.DB.prepare(sql).bind(...args).all()).results || []; } catch (e) { return []; }
+  try {
+    const r = await env.DB.prepare(sql).bind(...args).all();
+    __d1rows += (r.meta && r.meta.rows_read) || 0;
+    return r.results || [];
+  } catch (e) { return []; }
 };
 // بنود الخيوط: استعلام واحد لكل الخيوط بدل استعلام لكل خيط (كان لحد ٢٥ قراءة لفتح الصفحة).
 async function attachThreadItems(env, threads, per) {
@@ -133,7 +139,11 @@ async function attachThreadItems(env, threads, per) {
   return threads;
 }
 const safeFirst = async (env, sql, ...args) => {
-  try { return await env.DB.prepare(sql).bind(...args).first(); } catch (e) { return null; }
+  try {
+    const r = await env.DB.prepare(sql).bind(...args).all();
+    __d1rows += (r.meta && r.meta.rows_read) || 0;
+    return (r.results && r.results[0]) || null;
+  } catch (e) { return null; }
 };
 
 // ---------- استوديو المونتاج: المشاريع تُحفظ في D1 ----------
@@ -1910,6 +1920,7 @@ async function runAllJobs(env, reason) {
 
 export default {
   async fetch(request, env, ctx) {
+    __d1rows = 0;
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
@@ -1996,7 +2007,7 @@ export default {
 
       // الباسورد اتشال من المنصة نهائي (قرار صاحبها، 8 ديسمبر): الدخول بلينك مباشر بس.
       if (path === '/api/sessions' && method === 'POST') {
-        return json({ error: 'الدخول على منصة مرصد بلينك مباشر بس. اطلب رابط جديد من المالك.' }, 410);
+        return json({ error: 'الدخول على مركز القيادة الإعلامي بلينك مباشر بس. اطلب رابط جديد من المالك.' }, 410);
       }
 
       // كل ما يلي يتطلب جلسة
@@ -2044,7 +2055,7 @@ export default {
       }
 
       if (path === '/api/me/password' && method === 'POST') {
-        return json({ error: 'المنصة مابقالهاش باسورد. الدخول برابط مباشر بس.' }, 410);
+        return json({ error: 'مركز القيادة مابقالوش باسورد. الدخول برابط مباشر بس.' }, 410);
       }
 
       if (path === '/api/sessions' && method === 'DELETE') {
@@ -3255,7 +3266,7 @@ export default {
           .bind(id, dest.id, item.current_version, me.id).run();
         await env.DB.prepare('UPDATE content_items SET status = ?, updated_at = ? WHERE id = ?').bind('published', now(), id).run();
         await audit(env, me.email, 'content.publish', 'content_items', id, dest.key);
-        return json({ postId: r.meta.last_row_id, external: false, note: 'اتسجّل النشر جوه المنصة بس: الوجهة دي مش صفحة فيسبوك، فمفيش نشر خارجي ليها.' }, 201);
+        return json({ postId: r.meta.last_row_id, external: false, note: 'اتسجّل النشر جوه مركز القيادة بس: الوجهة دي مش صفحة فيسبوك، فمفيش نشر خارجي ليها.' }, 201);
       }
 
       if ((m = path.match(/^\/api\/items\/(\d+)$/)) && method === 'DELETE') {
@@ -3940,7 +3951,7 @@ export default {
         add('repost', 'مش إعادة نشر حديثة لنفس المحتوى', !repost, repost ? ('اتنشر قبل كده ' + String(repost.published_at || '')) : 'مفيش تكرار في آخر ٣٠ يوم', repost ? 'نفس المحتوى اتنشر قبل كده' : null);
         add('still', 'ده فيديو مش صورة ثابتة', f.still !== true, f.still === true ? 'الفريمات متطابقة' : 'الفريمات بتتغير', f.still === true ? 'الفيديو شكله صورة ثابتة' : null);
         const wm = body.watermark_on === true;
-        checks.push({ key: 'watermark', label: 'العلامة المائية', ok: true, advisory: true, value: wm ? 'لوجو المنصة مفعّل' : 'من غير علامة من عندنا', note: wm ? 'اللوجو بتاعنا مفعّل على المشروع. ميتا بتحسب العلامة المائية ضد الوصول، فالأفضل تسيبه مقفول للريلز.' : 'إحنا بنشوف علامتنا بس. علامة من مصدر خارجي مش بنقدر نكتشفها.' });
+        checks.push({ key: 'watermark', label: 'العلامة المائية', ok: true, advisory: true, value: wm ? 'لوجو مركز القيادة مفعّل' : 'من غير علامة من عندنا', note: wm ? 'اللوجو بتاعنا مفعّل على المشروع. ميتا بتحسب العلامة المائية ضد الوصول، فالأفضل تسيبه مقفول للريلز.' : 'إحنا بنشوف علامتنا بس. علامة من مصدر خارجي مش بنقدر نكتشفها.' });
         const failed = checks.filter((c) => !c.advisory && !c.ok);
         return json({ ok: true, checks, failed: failed.length, passed: checks.filter((c) => !c.advisory && c.ok).length, ready: failed.length === 0 });
       }
@@ -4121,7 +4132,7 @@ export default {
               const k = 'content:' + r.id;
               if (seen[k]) return; seen[k] = 1;
               const where = String(r.title || '').includes(term) ? r.title : (r.body || r.title);
-              rows.push(['محتوى المنصة', r.id, r.at || '', r.page_name || r.source_name || 'غير محدد', r.title || '', r.source_url || '', ex(where, term), term]);
+              rows.push(['محتوى مركز القيادة', r.id, r.at || '', r.page_name || r.source_name || 'غير محدد', r.title || '', r.source_url || '', ex(where, term), term]);
             });
             const ii = await safeAll(env,
               "SELECT id, title, caption, publisher, url, COALESCE(published_at, fetched_at) AS at FROM intake WHERE (title LIKE ? OR caption LIKE ?) AND date(COALESCE(published_at, fetched_at)) >= date(?) AND date(COALESCE(published_at, fetched_at)) <= date(?) ORDER BY at DESC LIMIT 300", like, like, since, until);
@@ -4298,7 +4309,7 @@ export default {
           return json({
             ok: false,
             configured: false,
-            reason: 'مساعد الذكاء الاصطناعي غير مفعّل: مفيش Workers AI binding على العامل ومفيش مفتاح خدمة على الخادم. المنصة ما بتحطش مفاتيح في المتصفح.',
+            reason: 'مساعد الذكاء الاصطناعي غير مفعّل: مفيش Workers AI binding على العامل ومفيش مفتاح خدمة على الخادم. مركز القيادة ما بيحطش مفاتيح في المتصفح.',
           });
         }
         // Workers AI من غير أي مفتاح خارجي: بنمررله وقائع حقيقية من D1 وبنسأله عليها،
@@ -4320,14 +4331,14 @@ export default {
               'عدد المواد الإخبارية في قاعدة البيانات: ' + ((newsAll && newsAll.n) || 0),
               'مواد دخلت آخر ٢٤ ساعة: ' + ((news24 && news24.n) || 0),
               'عدد الخيوط الإخبارية: ' + ((threads && threads.n) || 0),
-              'منشورات منشورة من المنصة: ' + ((posts && posts.n) || 0),
+              'منشورات منشورة من مركز القيادة: ' + ((posts && posts.n) || 0),
               'إجمالي متابعين الصفحات المرصودة: ' + fol + ' على ' + pages.length + ' صفحة',
               'مواد في قائمة المراجعة: ' + ((waiting && waiting.n) || 0),
               run ? ('آخر فحص دوري: ' + String(run.started_at || '') + ' · ' + String(run.reason || '') + ' · ' + (run.checked || 0) + ' فحص · ' + (run.failed || 0) + ' فشل') : 'مفيش فحص دوري مسجّل',
             ].join('\n');
             const r = await env.AI.run(AI_MODEL, {
               messages: [
-                { role: 'system', content: 'انت مساعد تحرير إعلامي مصري. بترد بالعربية المصرية، مختصر ومباشر. ممنوع تختلق أي رقم. لو السؤال محتاج رقم أو معلومة مش موجودة في الوقائع اللي معاك، قول بالحرف إن المعلومة دي مش عندك واقترح من فين تتجاب في المنصة.' },
+                { role: 'system', content: 'انت مساعد تحرير إعلامي مصري. بترد بالعربية المصرية، مختصر ومباشر. ممنوع تختلق أي رقم. لو السؤال محتاج رقم أو معلومة مش موجودة في الوقائع اللي معاك، قول بالحرف إن المعلومة دي مش عندك واقترح من فين تتجاب في مركز القيادة.' },
                 { role: 'user', content: 'الوقائع الحقيقية من قاعدة البيانات:\n' + facts + '\n\nسؤال المستخدم: ' + question },
               ],
               max_tokens: 900,
@@ -4859,7 +4870,7 @@ export default {
 // بعد نجاح التبديل يُمسح الرمز من شريط العنوان حتى لا يبقى في تاريخ المتصفح.
 const LOGIN_PAGE = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
-<title>دخول المالك — منصة مرصد</title>
+<title>دخول المالك — مركز القيادة الإعلامي</title>
 <style>
 :root{--gold:#d9a93a;--navy:#0a1428;--card:#12203d;--ln:#243a66;--tx:#eef1fa;--mut:#9aa8c6}
 *{box-sizing:border-box}body{margin:0;background:radial-gradient(120% 60% at 50% 0,#14305f 0,#0a1428 60%);color:var(--tx);
@@ -4873,7 +4884,7 @@ h1{font-size:20px;margin:14px 0 6px}#msg{color:var(--mut);font-size:14px;line-he
 a{color:var(--gold);font-size:14px;text-decoration:none}
 </style></head><body><div class="card">
 <div class="badge">MIRSAD PLATFORM</div>
-<h1>منصة مرصد</h1>
+<h1>مركز القيادة الإعلامي</h1>
 <p id="msg">جارٍ الدخول…</p>
 <div class="spin" id="spin"></div>
 <div id="act" style="margin-top:14px"></div>
@@ -4887,7 +4898,7 @@ async function me(tok){try{var r=await fetch('/api/me',{headers:{authorization:'
 (async function(){
   var cur=localStorage.getItem(K);
   if(cur&&await me(cur)){strip();say('أنت داخل بالفعل…');location.replace('/');return}
-  if(!t){stop();say('الرابط ناقص أو انتهى — اطلب رابط جديد من المالك.');document.getElementById('act').innerHTML='<a href="/">رجوع للمنصة</a>';return}
+  if(!t){stop();say('الرابط ناقص أو انتهى — اطلب رابط جديد من المالك.');document.getElementById('act').innerHTML='<a href="/">رجوع لمركز القيادة</a>';return}
   try{
     var r=await fetch('/api/auth/login-link',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({t:t})});
     var j=await r.json().catch(function(){return{}});
