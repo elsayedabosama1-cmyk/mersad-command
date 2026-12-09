@@ -148,6 +148,41 @@ const safeFirst = async (env, sql, ...args) => {
 
 // ---------- جدول «آخر حالة»: الداشبورد يقرا منه بدل ما يمسح item_checks كلها ----------
 let CHECK_LATEST_READY = false;
+let DAILY_READY = false;
+// لقطة يومية: صف واحد لكل (يوم، نطاق، مرجع) — أساس المقارنة بمخزون أمس وسلسلة المتابعين.
+async function ensureDailySnapshots(env) {
+  if (DAILY_READY) return;
+  DAILY_READY = true;
+  try {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS check_daily_meta (one INTEGER PRIMARY KEY, filled_at TEXT)').run();
+    const done = await env.DB.prepare('SELECT filled_at FROM check_daily_meta WHERE one = 1').first();
+    if (done && done.filled_at) return;
+    const sub = (col) => `(SELECT i.${col} FROM item_checks i WHERE i.scope = t.scope AND i.ref = t.ref AND date(i.checked_at) = t.day AND i.${col} IS NOT NULL ORDER BY i.checked_at DESC LIMIT 1)`;
+    await env.DB.prepare(
+      `INSERT OR REPLACE INTO check_daily (day, scope, ref, page, followers, views, reactions, comments, shares, taken_at)
+       SELECT t.day, t.scope, t.ref, ${sub('page')}, ${sub('followers')}, ${sub('views')}, ${sub('reactions')}, ${sub('comments')}, ${sub('shares')},
+              (SELECT MAX(i.checked_at) FROM item_checks i WHERE i.scope = t.scope AND i.ref = t.ref AND date(i.checked_at) = t.day)
+         FROM (SELECT DISTINCT date(checked_at) AS day, scope, ref FROM item_checks WHERE checked_at >= date('now','-90 days')) t`).run();
+    await env.DB.prepare('INSERT INTO check_daily_meta (one, filled_at) VALUES (1, ?) ON CONFLICT(one) DO UPDATE SET filled_at = excluded.filled_at').bind(now()).run();
+  } catch (e) { DAILY_READY = false; }
+}
+
+async function snapshotDaily(env) {
+  try {
+    await env.DB.prepare(
+      `INSERT INTO check_daily (day, scope, ref, page, followers, views, reactions, comments, shares, taken_at)
+       SELECT date('now'), scope, ref, page, followers, views, reactions, comments, shares, checked_at FROM check_latest
+       ON CONFLICT(day, scope, ref) DO UPDATE SET
+         page = COALESCE(excluded.page, check_daily.page),
+         followers = COALESCE(excluded.followers, check_daily.followers),
+         views = COALESCE(excluded.views, check_daily.views),
+         reactions = COALESCE(excluded.reactions, check_daily.reactions),
+         comments = COALESCE(excluded.comments, check_daily.comments),
+         shares = COALESCE(excluded.shares, check_daily.shares),
+         taken_at = COALESCE(excluded.taken_at, check_daily.taken_at)`).run();
+  } catch (e) { /* اللقطة ما توقفش الكرون */ }
+}
+
 async function noteCheck(env, r) {
   try {
     await env.DB.prepare(
@@ -746,6 +781,11 @@ async function ensureTrack(env) {
        followers INTEGER, views INTEGER, reactions INTEGER, comments INTEGER, shares INTEGER,
        prev_followers INTEGER, prev_views INTEGER, prev_reactions INTEGER, prev_comments INTEGER, prev_shares INTEGER,
        checked_at TEXT NOT NULL, prev_at TEXT, PRIMARY KEY (scope, ref))`,
+    `CREATE TABLE IF NOT EXISTS check_daily (
+       day TEXT NOT NULL, scope TEXT NOT NULL, ref TEXT NOT NULL, page TEXT,
+       followers INTEGER, views INTEGER, reactions INTEGER, comments INTEGER, shares INTEGER,
+       taken_at TEXT, PRIMARY KEY (day, scope, ref))`,
+    `CREATE INDEX IF NOT EXISTS check_daily_scope_day ON check_daily (scope, day)`,
     `CREATE TABLE IF NOT EXISTS track_runs (
        id INTEGER PRIMARY KEY AUTOINCREMENT, reason TEXT NOT NULL, started_at TEXT NOT NULL,
        finished_at TEXT, ok INTEGER, checked INTEGER, failed INTEGER, detail TEXT)`,
@@ -2115,6 +2155,17 @@ export default {
       const me = auth.user;
 
       if (path === '/api/me' && method === 'GET') return json({ user: me, session_expires_at: me.expires_at, session_days: SESSION_DAYS });
+
+      // تشغيل يدوي للقطة اليومية (للمالك): بيبني المخزون من تاريخ الفحوص لو لسه ما اتبناش، وبياخد لقطة النهارده.
+      if (path === '/api/admin/snapshot-daily' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureTrack(env);
+        await ensureDailySnapshots(env);
+        await snapshotDaily(env);
+        const tot = await safeFirst(env, 'SELECT count(*) AS n, count(DISTINCT day) AS days FROM check_daily');
+        const yest = await safeFirst(env, `SELECT count(*) AS n FROM check_daily WHERE day = date('now','-1 day')`);
+        return json({ ok: true, daily_rows: Number(tot && tot.n) || 0, days: Number(tot && tot.days) || 0, yesterday_rows: Number(yest && yest.n) || 0 });
+      }
 
 
       // إدارة روابط الدخول: إنشاء، عرض، إبطال. للمالك فقط، والرمز الخام يظهر مرة واحدة.
@@ -3693,25 +3744,32 @@ export default {
 
         // سلسلة حقيقية لإجمالي متابعين الصفحات لكل يوم فحص (آخر لقطة لكل صفحة في اليوم)
         const fSeries = await safeAll(env,
-          `WITH r AS (SELECT ref, followers, date(checked_at) AS d, checked_at,
-                ROW_NUMBER() OVER (PARTITION BY ref, date(checked_at) ORDER BY checked_at DESC) rn
-               FROM item_checks WHERE scope = 'page' AND followers IS NOT NULL AND checked_at >= datetime('now','-90 days'))
-             SELECT d AS day, SUM(followers) AS followers, COUNT(*) AS pages FROM r WHERE rn = 1 GROUP BY d ORDER BY d`);
+          `SELECT day, SUM(followers) AS followers, COUNT(*) AS pages FROM check_daily
+            WHERE scope = 'page' AND followers IS NOT NULL AND day >= date('now','-90 days') GROUP BY day ORDER BY day`);
 
         const waiting = await safeAll(env,
           "SELECT id, title, source_name, source_url, published_at FROM thread_items ORDER BY added_at DESC LIMIT 6");
         const acts = await safeAll(env,
           "SELECT id, reason, started_at, finished_at, ok, checked, failed, detail FROM track_runs ORDER BY id DESC LIMIT 6");
         const lastRun = acts[0] || null;
+        // مقارنة بمخزون أمس من اللقطة اليومية (المشاهدات والتفاعلات ماكانش لها سابق قبل كده)
+        const viewsPrevRow = await safeFirst(env, `SELECT SUM(views) AS v FROM check_daily WHERE scope = 'page' AND views IS NOT NULL AND day = date('now','-1 day')`);
+        const viewsPrev = viewsPrevRow && Number(viewsPrevRow.v) > 0 ? Number(viewsPrevRow.v) : null;
+        const interPrevRow = await safeFirst(env, `SELECT SUM(COALESCE(reactions,0)+COALESCE(comments,0)+COALESCE(shares,0)) AS v, COUNT(*) AS n FROM check_daily WHERE scope = 'post' AND day = date('now','-1 day')`);
+        const interPrev = interPrevRow && Number(interPrevRow.n) > 0 && Number(interPrevRow.v) > 0 ? Number(interPrevRow.v) : null;
+        const interDelta = interactions == null ? null : (interPrev != null ? delta(interactions, interPrev) : (!postPrev.length ? null : delta(interactions, interactionsPrev)));
+        const pubPrevRow = await safeFirst(env, "SELECT count(*) AS n FROM posts WHERE date(COALESCE(published_at, created_at)) < date('now')");
+        const pubPrev = Number(pubPrevRow && pubPrevRow.n) || 0;
+        const pubTotal = Number(published && published.n) || 0;
 
         return json({
           generated_at: now(),
           pages, pages_ok: !!acct.ok, pages_reason: acct.reason || null,
           kpi: {
             followers: { value: followers, delta: delta(followers, pagePrev.length ? followersPrev : null), label: 'متابعين (page_follows)' },
-            views: { value: views, delta: null, label: 'مشاهدات الصفحة (page_views_total)', pages_with_views: viewsNow.length },
-            interactions: { value: interactions, delta: (interactions == null || !postPrev.length) ? null : delta(interactions, interactionsPrev), label: 'تفاعلات على ' + nPosts + ' منشور مفحوص', known: interactionsKnown, posts_checked: nPosts, reason: interactionsKnown ? null : 'الفحص ما رجّعش أرقام تفاعل لسه' },
-            published: { value: Number(published && published.n) || 0, delta: null, label: 'منشور منشور فعلاً' },
+            views: { value: views, delta: viewsPrev != null ? delta(views, viewsPrev) : null, prev: viewsPrev, label: 'مشاهدات الصفحة (page_views_total)', pages_with_views: viewsNow.length },
+            interactions: { value: interactions, delta: interDelta, label: 'تفاعلات على ' + nPosts + ' منشور مفحوص', known: interactionsKnown, posts_checked: nPosts, reason: interactionsKnown ? null : 'الفحص ما رجّعش أرقام تفاعل لسه' },
+            published: { value: pubTotal, delta: pubPrev > 0 ? delta(pubTotal, pubPrev) : null, prev: pubPrev, label: 'منشور منشور فعلاً' },
             news: { value: Number(newsToday && newsToday.n) || 0, delta: delta(Number(newsToday && newsToday.n) || 0, Number(newsPrev && newsPrev.n) || null), label: 'مادة إخبارية في آخر ٢٤ ساعة' },
           },
           chart: { days, series: out, metric: 'منشورات منشورة في اليوم', followers: fSeries, followers_metric: 'إجمالي متابعين الصفحات في يوم الفحص' },
@@ -4976,7 +5034,7 @@ export default {
       return;
     }
     // الكرون الدوري: الفحص من العامل نفسه، من غير أي caller خارجي.
-    ctx.waitUntil((async () => { await ensureTrack(env).catch(() => {}); await ensureCheckLatest(env).catch(() => {}); })().then(() => runAllJobs(env, 'cron:' + cron)).catch(() => {}));
+    ctx.waitUntil((async () => { await ensureTrack(env).catch(() => {}); await ensureCheckLatest(env).catch(() => {}); await ensureDailySnapshots(env).catch(() => {}); })().then(() => runAllJobs(env, 'cron:' + cron)).then(() => snapshotDaily(env).catch(() => {})).catch(() => {}));
   },
 };
 
