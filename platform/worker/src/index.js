@@ -3654,34 +3654,48 @@ export default {
         const acct = await fbAccounts(env, false);
         const pages = (acct.pages || []).map((p) => ({ id: p.id, name: p.name, picture: p.picture, cover: p.cover, verified: p.verified, can_post: p.can_post }));
         const win = (n) => `datetime('now','-${n} days')`;
+        // مساران للمقارنة قبل التحويل: الافتراضي item_checks، و?reads=cl بيقرأ من check_latest
+        const useCl = url.searchParams.get('reads') === 'cl';
         const days = Number(url.searchParams.get('days')) || 7;
         const winSql = win([7, 30, 90].indexOf(days) >= 0 ? days : 7);
 
         // آخر فحص لكل صفحة، واللي قبله: الدلتا بتتحسب بس لو الفحص اللي قبله موجود
-        const pageNow = await safeAll(env,
+        const pageNow = useCl
+          ? await safeAll(env, `SELECT page, SUM(followers) AS followers, MAX(checked_at) AS at FROM check_latest WHERE scope = 'page' AND followers IS NOT NULL GROUP BY page`)
+          : await safeAll(env,
           `WITH r AS (SELECT page, ref, followers, checked_at, ROW_NUMBER() OVER (PARTITION BY page, ref ORDER BY checked_at DESC) rn
              FROM item_checks WHERE scope = 'page' AND followers IS NOT NULL)
            SELECT page, SUM(followers) AS followers, MAX(checked_at) AS at FROM r WHERE rn = 1 GROUP BY page`);
-        const pagePrev = await safeAll(env,
+        const pagePrev = useCl
+          ? await safeAll(env, `SELECT page, SUM(prev_followers) AS followers, MAX(prev_at) AS at FROM check_latest WHERE scope = 'page' AND prev_followers IS NOT NULL GROUP BY page`)
+          : await safeAll(env,
           `WITH r AS (SELECT page, ref, followers, checked_at, ROW_NUMBER() OVER (PARTITION BY page, ref ORDER BY checked_at DESC) rn
              FROM item_checks WHERE scope = 'page' AND followers IS NOT NULL)
            SELECT page, SUM(followers) AS followers, MAX(checked_at) AS at FROM r WHERE rn = 2 GROUP BY page`);
-        const postNow = await safeAll(env,
+        const postNow = useCl
+          ? await safeAll(env, `SELECT COALESCE(SUM(reactions),0) AS reactions, COALESCE(SUM(comments),0) AS comments, COALESCE(SUM(shares),0) AS shares, COUNT(reactions) + COUNT(comments) + COUNT(shares) AS known_n, MAX(checked_at) AS at FROM check_latest WHERE scope = 'post'`)
+          : await safeAll(env,
           `WITH r AS (SELECT ref, reactions, comments, shares, checked_at, ROW_NUMBER() OVER (PARTITION BY ref ORDER BY checked_at DESC) rn
              FROM item_checks WHERE scope = 'post')
            SELECT COALESCE(SUM(reactions),0) AS reactions, COALESCE(SUM(comments),0) AS comments, COALESCE(SUM(shares),0) AS shares,
                   COUNT(reactions) + COUNT(comments) + COUNT(shares) AS known_n, MAX(checked_at) AS at FROM r WHERE rn = 1`);
-        const postPrev = await safeAll(env,
+        const postPrev = useCl
+          ? await safeAll(env, `SELECT COALESCE(SUM(prev_reactions),0) AS reactions, COALESCE(SUM(prev_comments),0) AS comments, COALESCE(SUM(prev_shares),0) AS shares FROM check_latest WHERE scope = 'post' AND prev_at IS NOT NULL`)
+          : await safeAll(env,
           `WITH r AS (SELECT ref, reactions, comments, shares, checked_at, ROW_NUMBER() OVER (PARTITION BY ref ORDER BY checked_at DESC) rn
              FROM item_checks WHERE scope = 'post')
            SELECT COALESCE(SUM(reactions),0) AS reactions, COALESCE(SUM(comments),0) AS comments, COALESCE(SUM(shares),0) AS shares FROM r WHERE rn = 2`);
         const sumF = (rows) => rows.reduce((a, x) => a + (Number(x.followers) || 0), 0);        const inter = (row) => row ? (Number(row.reactions) || 0) + (Number(row.comments) || 0) + (Number(row.shares) || 0) : 0;
-        const viewsNow = await safeAll(env,
+        const viewsNow = useCl
+          ? await safeAll(env, `SELECT page, SUM(views) AS views, MAX(checked_at) AS at FROM check_latest WHERE scope = 'page' AND views IS NOT NULL GROUP BY page`)
+          : await safeAll(env,
           `WITH r AS (SELECT page, ref, views, checked_at, ROW_NUMBER() OVER (PARTITION BY page, ref ORDER BY checked_at DESC) rn
              FROM item_checks WHERE scope = 'page' AND views IS NOT NULL)
            SELECT page, SUM(views) AS views, MAX(checked_at) AS at FROM r WHERE rn = 1 GROUP BY page`);
         const views = viewsNow.reduce((a, x) => a + (Number(x.views) || 0), 0);
-        const postsChecked = await safeFirst(env, "SELECT count(DISTINCT ref) AS n FROM item_checks WHERE scope = 'post'");
+        const postsChecked = useCl
+          ? await safeFirst(env, "SELECT COUNT(*) AS n FROM check_latest WHERE scope = 'post'")
+          : await safeFirst(env, "SELECT count(DISTINCT ref) AS n FROM item_checks WHERE scope = 'post'");
         const nPosts = Number(postsChecked && postsChecked.n) || 0;
         const followers = sumF(pageNow);
         const interactionsKnown = Number(postNow[0] && postNow[0].known_n) > 0;
