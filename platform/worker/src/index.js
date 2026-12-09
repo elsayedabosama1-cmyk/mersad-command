@@ -2156,8 +2156,7 @@ export default {
         try { await ensureDailySnapshots(env); await snapshotDaily(env); } catch (e) { snapErr = String((e && e.message) || e); }
         const tot = await safeFirst(env, 'SELECT count(*) AS n, count(DISTINCT day) AS days FROM check_daily');
         const yest = await safeFirst(env, `SELECT count(*) AS n FROM check_daily WHERE day = date('now','-1 day')`);
-        const today = await safeAll(env, `SELECT scope, ref, followers, views, reactions, taken_at FROM check_daily WHERE day = date('now') ORDER BY scope, ref`);
-        return json({ ok: true, snap_error: snapErr, daily_rows: Number(tot && tot.n) || 0, days: Number(tot && tot.days) || 0, yesterday_rows: Number(yest && yest.n) || 0, today });
+        return json({ ok: true, snap_error: snapErr, daily_rows: Number(tot && tot.n) || 0, days: Number(tot && tot.days) || 0, yesterday_rows: Number(yest && yest.n) || 0 });
       }
 
 
@@ -3747,10 +3746,12 @@ export default {
         const lastRun = acts[0] || null;
         // مقارنة بمخزون أمس من اللقطة اليومية (المشاهدات والتفاعلات ماكانش لها سابق قبل كده)
         const viewsPrevRow = await safeFirst(env, `SELECT SUM(views) AS v FROM check_daily WHERE scope = 'page' AND views IS NOT NULL AND day = date('now','-1 day')`);
-        const viewsPrev = viewsPrevRow && Number(viewsPrevRow.v) > 0 ? Number(viewsPrevRow.v) : null;
+        const viewsPrev = viewsPrevRow && viewsPrevRow.v != null ? Number(viewsPrevRow.v) : null;
         const interPrevRow = await safeFirst(env, `SELECT SUM(COALESCE(reactions,0)+COALESCE(comments,0)+COALESCE(shares,0)) AS v, COUNT(*) AS n FROM check_daily WHERE scope = 'post' AND day = date('now','-1 day')`);
-        const interPrev = interPrevRow && Number(interPrevRow.n) > 0 && Number(interPrevRow.v) > 0 ? Number(interPrevRow.v) : null;
-        const interDelta = interactions == null ? null : (interPrev != null ? delta(interactions, interPrev) : (!postPrev.length ? null : delta(interactions, interactionsPrev)));
+        const interPrev = interPrevRow && Number(interPrevRow.n) > 0 ? Number(interPrevRow.v) : null;
+        // مقارنة صفر مقابل صفر = «بلا تغيير»، مش «مفيش فترة سابقة»
+        const deltaZ = (cur, prev) => (prev == null || cur == null) ? null : (prev === 0 ? (cur === 0 ? 0 : null) : delta(cur, prev));
+        const interDelta = interactions == null ? null : (interPrev != null ? deltaZ(interactions, interPrev) : (!postPrev.length ? null : delta(interactions, interactionsPrev)));
         const pubPrevRow = await safeFirst(env, "SELECT count(*) AS n FROM posts WHERE date(COALESCE(published_at, created_at)) < date('now')");
         const pubPrev = Number(pubPrevRow && pubPrevRow.n) || 0;
         const pubTotal = Number(published && published.n) || 0;
@@ -3760,9 +3761,9 @@ export default {
           pages, pages_ok: !!acct.ok, pages_reason: acct.reason || null,
           kpi: {
             followers: { value: followers, delta: delta(followers, pagePrev.length ? followersPrev : null), label: 'متابعين (page_follows)' },
-            views: { value: views, delta: viewsPrev != null ? delta(views, viewsPrev) : null, prev: viewsPrev, label: 'مشاهدات الصفحة (page_views_total)', pages_with_views: viewsNow.length },
+            views: { value: views, delta: viewsPrev != null ? deltaZ(views, viewsPrev) : null, prev: viewsPrev, label: 'مشاهدات الصفحة (page_views_total)', pages_with_views: viewsNow.length },
             interactions: { value: interactions, delta: interDelta, label: 'تفاعلات على ' + nPosts + ' منشور مفحوص', known: interactionsKnown, posts_checked: nPosts, reason: interactionsKnown ? null : 'الفحص ما رجّعش أرقام تفاعل لسه' },
-            published: { value: pubTotal, delta: pubPrev > 0 ? delta(pubTotal, pubPrev) : null, prev: pubPrev, label: 'منشور منشور فعلاً' },
+            published: { value: pubTotal, delta: pubPrev != null ? deltaZ(pubTotal, pubPrev) : null, prev: pubPrev, label: 'منشور منشور فعلاً' },
             news: { value: Number(newsToday && newsToday.n) || 0, delta: delta(Number(newsToday && newsToday.n) || 0, Number(newsPrev && newsPrev.n) || null), label: 'مادة إخبارية في آخر ٢٤ ساعة' },
           },
           chart: { days, series: out, metric: 'منشورات منشورة في اليوم', followers: fSeries, followers_metric: 'إجمالي متابعين الصفحات في يوم الفحص' },
