@@ -36,6 +36,8 @@ jobs:
           test -s destinations.sql
           echo "sources inserts: $(grep -c 'INSERT INTO' sources.sql || true)"
           echo "destinations inserts: $(grep -c 'INSERT INTO' destinations.sql || true)"
+      - name: restore check — the dumps must parse and hold the expected rows
+        run: node platform/scripts/verify-dump.mjs counts.json sources.sql destinations.sql
       - uses: actions/upload-artifact@v4
         with:
           name: d1-config-backup-${{ github.run_id }}
