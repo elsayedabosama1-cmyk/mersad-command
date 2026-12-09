@@ -1946,7 +1946,9 @@ export default {
     if (ck && res && res.status === 200) {
       const copy = res.clone();
       const hd = new Headers(copy.headers);
-      hd.set('cache-control', 'public, max-age=45');
+      const HEAVY = ['/api/dashboard', '/api/news', '/api/forecast', '/api/items', '/api/intel'];
+      const ttl = HEAVY.indexOf(u0.pathname) >= 0 ? 180 : 45;
+      hd.set('cache-control', 'public, max-age=' + ttl);
       hd.delete('x-d1-rows');
       hd.set('x-cache', 'MISS');
       ctx.waitUntil(caches.default.put(ck, new Response(copy.body, { status: 200, headers: hd })));
