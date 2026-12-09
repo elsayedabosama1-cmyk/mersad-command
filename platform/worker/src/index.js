@@ -168,19 +168,19 @@ async function ensureDailySnapshots(env) {
 }
 
 async function snapshotDaily(env) {
-  try {
-    await env.DB.prepare(
-      `INSERT INTO check_daily (day, scope, ref, page, followers, views, reactions, comments, shares, taken_at)
-       SELECT date('now'), scope, ref, page, followers, views, reactions, comments, shares, checked_at FROM check_latest
-       ON CONFLICT(day, scope, ref) DO UPDATE SET
-         page = COALESCE(excluded.page, check_daily.page),
-         followers = COALESCE(excluded.followers, check_daily.followers),
-         views = COALESCE(excluded.views, check_daily.views),
-         reactions = COALESCE(excluded.reactions, check_daily.reactions),
-         comments = COALESCE(excluded.comments, check_daily.comments),
-         shares = COALESCE(excluded.shares, check_daily.shares),
-         taken_at = COALESCE(excluded.taken_at, check_daily.taken_at)`).run();
-  } catch (e) { /* اللقطة ما توقفش الكرون */ }
+  await env.DB.prepare(
+    `INSERT INTO check_daily (day, scope, ref, page, followers, views, reactions, comments, shares, taken_at)
+     SELECT day, scope, ref, page, followers, views, reactions, comments, shares, taken_at FROM (
+       SELECT date('now') AS day, scope, ref, page, followers, views, reactions, comments, shares, checked_at AS taken_at FROM check_latest
+     )
+     ON CONFLICT(day, scope, ref) DO UPDATE SET
+       page = COALESCE(excluded.page, check_daily.page),
+       followers = COALESCE(excluded.followers, check_daily.followers),
+       views = COALESCE(excluded.views, check_daily.views),
+       reactions = COALESCE(excluded.reactions, check_daily.reactions),
+       comments = COALESCE(excluded.comments, check_daily.comments),
+       shares = COALESCE(excluded.shares, check_daily.shares),
+       taken_at = COALESCE(excluded.taken_at, check_daily.taken_at)`).run();
 }
 
 async function noteCheck(env, r) {
