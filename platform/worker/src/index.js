@@ -2160,11 +2160,12 @@ export default {
       if (path === '/api/admin/snapshot-daily' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
         await ensureTrack(env);
-        await ensureDailySnapshots(env);
-        await snapshotDaily(env);
+        let snapErr = null;
+        try { await ensureDailySnapshots(env); await snapshotDaily(env); } catch (e) { snapErr = String((e && e.message) || e); }
         const tot = await safeFirst(env, 'SELECT count(*) AS n, count(DISTINCT day) AS days FROM check_daily');
         const yest = await safeFirst(env, `SELECT count(*) AS n FROM check_daily WHERE day = date('now','-1 day')`);
-        return json({ ok: true, daily_rows: Number(tot && tot.n) || 0, days: Number(tot && tot.days) || 0, yesterday_rows: Number(yest && yest.n) || 0 });
+        const today = await safeAll(env, `SELECT scope, ref, followers, views, reactions, taken_at FROM check_daily WHERE day = date('now') ORDER BY scope, ref`);
+        return json({ ok: true, snap_error: snapErr, daily_rows: Number(tot && tot.n) || 0, days: Number(tot && tot.days) || 0, yesterday_rows: Number(yest && yest.n) || 0, today });
       }
 
 
