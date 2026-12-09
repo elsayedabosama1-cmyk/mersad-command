@@ -1,0 +1,47 @@
+name: backup d1 (before a migration)
+# نسخة احتياطية آمنة لريبو عام: أعداد الصفوف لكل جدول في اللوج، وتصدير جدولي إعدادات صغيرين بس.
+# مفيش أي محتوى (أخبار/إصدارات/موافقات) بيتنزّل أو بيترفع كـartifact.
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: 'سبب النسخة الاحتياطية'
+        required: false
+        default: 'قبل تطبيق migration'
+concurrency:
+  group: backup-d1
+  cancel-in-progress: false
+jobs:
+  counts:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      MIRSAD_BACKUP_DIR: ${{ github.workspace }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: the token secret must exist
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN is missing in this repository secrets"
+            exit 1
+          fi
+          echo "token present: ${#CLOUDFLARE_API_TOKEN} characters"
+      - name: row counts per table + export the two small config tables
+        working-directory: platform/worker
+        run: node ../../platform/scripts/d1-backup.mjs
+      - name: the config exports must contain rows
+        run: |
+          ls -l sources.sql destinations.sql
+          test -s sources.sql
+          test -s destinations.sql
+          echo "sources inserts: $(grep -c 'INSERT INTO' sources.sql || true)"
+          echo "destinations inserts: $(grep -c 'INSERT INTO' destinations.sql || true)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: d1-config-backup-${{ github.run_id }}
+          path: |
+            sources.sql
+            destinations.sql
+            counts.json
+            tables.txt
+          retention-days: 1
