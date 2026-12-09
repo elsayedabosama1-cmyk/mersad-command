@@ -176,15 +176,19 @@ async function noteCheck(env, r) {
 }
 async function ensureCheckLatest(env) {
   if (CHECK_LATEST_READY) return;
+  CHECK_LATEST_READY = true;
   try {
-    const n = await env.DB.prepare('SELECT count(*) AS n FROM check_latest').first();
-    if (n && Number(n.n) > 0) { CHECK_LATEST_READY = true; return; }
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS check_latest_meta (one INTEGER PRIMARY KEY, filled_at TEXT)').run();
+    const done = await env.DB.prepare('SELECT filled_at FROM check_latest_meta WHERE one = 1').first();
+    if (done && done.filled_at) return;
+    // آخر قيمة غير فاضية لكل عمود على حدة — مش آخر صف، لأن الفحص الفاشل بيكتب NULL.
+    const sub = (col) => `(SELECT i.${col} FROM item_checks i WHERE i.scope = t.scope AND i.ref = t.ref AND i.${col} IS NOT NULL ORDER BY i.checked_at DESC LIMIT 1)`;
     await env.DB.prepare(
-      `INSERT INTO check_latest (scope, ref, page, item_id, platform, followers, views, reactions, comments, shares, checked_at)
-       SELECT scope, ref, page, item_id, platform, followers, views, reactions, comments, shares, checked_at FROM (
-         SELECT scope, ref, page, item_id, platform, followers, views, reactions, comments, shares, checked_at,
-                ROW_NUMBER() OVER (PARTITION BY scope, ref ORDER BY checked_at DESC) rn FROM item_checks) WHERE rn = 1
-       ON CONFLICT(scope, ref) DO NOTHING`).run();
+      `INSERT OR REPLACE INTO check_latest (scope, ref, page, item_id, platform, followers, views, reactions, comments, shares, checked_at)
+       SELECT t.scope, t.ref, ${sub('page')}, ${sub('item_id')}, ${sub('platform')}, ${sub('followers')}, ${sub('views')},
+              ${sub('reactions')}, ${sub('comments')}, ${sub('shares')},
+              (SELECT MAX(i.checked_at) FROM item_checks i WHERE i.scope = t.scope AND i.ref = t.ref)
+         FROM (SELECT DISTINCT scope, ref FROM item_checks) t`).run();
     await env.DB.prepare(
       `UPDATE check_latest SET
          prev_followers = (SELECT i.followers FROM item_checks i WHERE i.scope = check_latest.scope AND i.ref = check_latest.ref AND i.followers IS NOT NULL AND i.checked_at < check_latest.checked_at ORDER BY i.checked_at DESC LIMIT 1),
@@ -193,8 +197,8 @@ async function ensureCheckLatest(env) {
          prev_comments = (SELECT i.comments FROM item_checks i WHERE i.scope = check_latest.scope AND i.ref = check_latest.ref AND i.comments IS NOT NULL AND i.checked_at < check_latest.checked_at ORDER BY i.checked_at DESC LIMIT 1),
          prev_shares = (SELECT i.shares FROM item_checks i WHERE i.scope = check_latest.scope AND i.ref = check_latest.ref AND i.shares IS NOT NULL AND i.checked_at < check_latest.checked_at ORDER BY i.checked_at DESC LIMIT 1),
          prev_at = (SELECT MAX(i.checked_at) FROM item_checks i WHERE i.scope = check_latest.scope AND i.ref = check_latest.ref AND i.checked_at < check_latest.checked_at)`).run();
-  } catch (e) { /* الباك-فيل هيتكرر في الطلب اللي بعده */ }
-  CHECK_LATEST_READY = true;
+    await env.DB.prepare('INSERT INTO check_latest_meta (one, filled_at) VALUES (1, ?) ON CONFLICT(one) DO UPDATE SET filled_at = excluded.filled_at').bind(now()).run();
+  } catch (e) { CHECK_LATEST_READY = false; }
 }
 
 // ---------- استوديو المونتاج: المشاريع تُحفظ في D1 ----------
@@ -4957,7 +4961,7 @@ export default {
       return;
     }
     // الكرون الدوري: الفحص من العامل نفسه، من غير أي caller خارجي.
-    ctx.waitUntil(runAllJobs(env, 'cron:' + cron).catch(() => {}));
+    ctx.waitUntil((async () => { await ensureTrack(env).catch(() => {}); await ensureCheckLatest(env).catch(() => {}); })().then(() => runAllJobs(env, 'cron:' + cron)).catch(() => {}));
   },
 };
 
