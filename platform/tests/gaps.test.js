@@ -37,6 +37,7 @@ test('a topic we did publish is not a gap', () => {
   const { db, u, dollar, add } = setup();
   add(dollar, 6, 'مصدر ب');
   const published = db.prepare("SELECT id FROM content_items WHERE source_name = 'مصدر ب' LIMIT 1").get();
+  db.prepare("INSERT INTO approvals (item_id, version, decision, decided_by) VALUES (?,1,'approved',?)").run(published.id, u);
   db.prepare("UPDATE content_items SET status = 'published' WHERE id = ?").run(published.id);
   const out = gaps.detect(db, u, { windowHours: 24, date: '2026-12-07' });
   assert.equal(out.created.length, 0);

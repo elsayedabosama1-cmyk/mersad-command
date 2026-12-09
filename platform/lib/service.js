@@ -171,7 +171,7 @@ export function publish(db, actor, itemId, { destinationId, externalId = null, u
     if (!dest.active) throw new Error('destination is not active');
     if (dest.publish_mode === 'draft_only') throw new Error('destination is draft only');
 
-    if (dest.approval_required === 1) {
+    {
       const ok = db
         .prepare(
           `SELECT 1 FROM approvals

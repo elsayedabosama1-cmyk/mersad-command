@@ -798,6 +798,41 @@ const applySchemaAndSeed = async (env) => {
   return { schema: schema.length, triggers_skipped: triggers.length, seeded };
 };
 let INIT_DONE = false;
+/* =========================================================================
+   النشر بموافقة بشرية فقط (الدفعة ١): عمود مراجعة للمصادر، وحارس في قاعدة البيانات
+   يمنع أي انتقال لحالة «منشور» من غير صف موافقة على نفس الإصدار.
+   الحارس على الانتقال بس (OLD <> published) فالأخبار المنشورة قبل كده ما بتتلمسش،
+   ومسارات التجميد والأرشفة والإلغاء (بتكتب حالات تانية) ما بتتأثرش.
+   ========================================================================= */
+let REVIEW_FIRST_READY = false;
+async function ensureReviewFirst(env) {
+  if (REVIEW_FIRST_READY) return;
+  try { await env.DB.prepare("ALTER TABLE sources ADD COLUMN review_mode TEXT NOT NULL DEFAULT 'review'").run(); } catch (_) { /* العمود موجود */ }
+  try {
+    // الختم بيتكتب مرة واحدة: التحويل بيتنفّذ أول مرة بس، فأي اختيار بعد كده للمالك ما بيتمسحش.
+    const mark = await env.DB.prepare("INSERT OR IGNORE INTO app_settings (key, value, updated_at) VALUES ('review_first_v1','1',?)").bind(now()).run();
+    const first = !!(mark && mark.meta && mark.meta.changes);
+    if (first) {
+      await env.DB.prepare("UPDATE sources SET review_mode = 'review'").run();
+      await env.DB.prepare('UPDATE destinations SET approval_required = 1').run();
+      await env.DB.prepare("UPDATE destinations SET publish_mode = 'manual' WHERE publish_mode = 'auto'").run();
+    }
+  } catch (_) { /* جدول الإعدادات مش جاهز بعد */ }
+  let hasApprovals = null;
+  try { hasApprovals = await env.DB.prepare("SELECT 1 AS ok FROM sqlite_master WHERE type = 'table' AND name = 'approvals'").first(); } catch (_) {}
+  for (const sql of hasApprovals ? [
+    `CREATE TRIGGER IF NOT EXISTS ci_publish_guard_insert BEFORE INSERT ON content_items
+       WHEN NEW.status = 'published'
+        AND NOT EXISTS (SELECT 1 FROM approvals WHERE item_id = NEW.id AND version = NEW.current_version AND decision = 'approved')
+     BEGIN SELECT RAISE(ABORT, 'publish requires approval'); END`,
+    `CREATE TRIGGER IF NOT EXISTS ci_publish_guard_update BEFORE UPDATE OF status ON content_items
+       WHEN NEW.status = 'published' AND OLD.status <> 'published'
+        AND NOT EXISTS (SELECT 1 FROM approvals WHERE item_id = NEW.id AND version = NEW.current_version AND decision = 'approved')
+     BEGIN SELECT RAISE(ABORT, 'publish requires approval'); END`,
+  ] : []) { try { await env.DB.prepare(sql).run(); } catch (_) { /* موجود */ } }
+  REVIEW_FIRST_READY = true;
+}
+
 async function ensureInit(env) {
   if (INIT_DONE) return null;
   try {
@@ -2136,7 +2171,7 @@ export default {
 
     try {
       if (path.startsWith('/api/') && env.DB) {
-        try { await ensureInit(env); await ensureModules(env); }
+        try { await ensureInit(env); await ensureModules(env); await ensureReviewFirst(env); }
         catch (e) {
           const m = String((e && e.message) || e);
           if (e && e.db_unavailable) return json({ error: 'قاعدة البيانات مش متاحة دلوقتي، جرّب بعد شوية', detail: m }, 503);
@@ -2315,6 +2350,11 @@ export default {
       // للمالك فقط. replace=true يستبدل كل المحتوى (التحميل الحقيقي الأول بدل بيانات البذرة)،
       // وprune=true يحذف ما ليس في الحمولة (يُستخدم لإزالة عناصر الاختبار).
       if (path === '/api/sync' && method === 'POST') {
+        // حالة الخبر الجاي من الاستيراد: «منشور» أو «مجدول» بيدخلوا مراجعة، مش نشر.
+        const importStatus = (st) => {
+          const v = String(st || 'pending_approval');
+          return v === 'published' || v === 'scheduled' ? 'pending_approval' : v;
+        };
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
         const items = Array.isArray(body.items) ? body.items : [];
         const sources = Array.isArray(body.sources) ? body.sources : [];
@@ -2331,8 +2371,9 @@ export default {
         }
         for (const s of sources) {
           stmts.push({
-            sql: 'INSERT OR REPLACE INTO sources (id,name,url,kind,trust_score,active,created_at) VALUES (?,?,?,?,?,?,?)',
-            args: [Number(s.id), String(s.name), String(s.url), String(s.kind), s.trust_score == null ? null : Number(s.trust_score), s.active == null ? 1 : Number(s.active), String(s.created_at || now())],
+            sql: 'INSERT OR REPLACE INTO sources (id,name,url,kind,trust_score,active,created_at,review_mode) VALUES (?,?,?,?,?,?,?,?)',
+            // الاستيراد ما بيمنحش نشر تلقائي: أي مصدر جاي من مزامنة بيدخل وضع المراجعة.
+            args: [Number(s.id), String(s.name), String(s.url), String(s.kind), s.trust_score == null ? null : Number(s.trust_score), s.active == null ? 1 : Number(s.active), String(s.created_at || now()), 'review'],
           });
         }
         for (const d of dests) {
@@ -2348,10 +2389,11 @@ export default {
           stmts.push({
             sql: `INSERT INTO content_items (id,story_id,destination_id,kind,title,body,status,current_version,created_by,created_at,updated_at,source_url,source_name,observed_at,verification,story_ref)
                   VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET story_id=excluded.story_id,destination_id=excluded.destination_id,
-                  kind=excluded.kind,title=excluded.title,body=excluded.body,status=excluded.status,current_version=excluded.current_version,
+                  kind=excluded.kind,title=excluded.title,body=excluded.body,
+                  status=CASE WHEN content_items.status IN ('published','frozen') THEN content_items.status ELSE excluded.status END,current_version=excluded.current_version,
                   created_at=excluded.created_at,updated_at=excluded.updated_at,source_url=excluded.source_url,source_name=excluded.source_name,
                   observed_at=excluded.observed_at,verification=excluded.verification,story_ref=excluded.story_ref`,
-            args: [Number(it.id), it.story_id == null ? null : Number(it.story_id), it.destination_id == null ? null : Number(it.destination_id), String(it.kind), String(it.title), String(it.body || ''), String(it.status || 'draft'), Number(it.current_version || 1), it.created_by == null ? null : Number(it.created_by), String(it.created_at || now()), String(it.updated_at || it.created_at || now()), it.source_url == null ? null : String(it.source_url), it.source_name == null ? null : String(it.source_name), it.observed_at == null ? null : String(it.observed_at), String(it.verification || 'checking'), it.story_ref == null ? null : String(it.story_ref)],
+            args: [Number(it.id), it.story_id == null ? null : Number(it.story_id), it.destination_id == null ? null : Number(it.destination_id), String(it.kind), String(it.title), String(it.body || ''), importStatus(it.status), Number(it.current_version || 1), it.created_by == null ? null : Number(it.created_by), String(it.created_at || now()), String(it.updated_at || it.created_at || now()), it.source_url == null ? null : String(it.source_url), it.source_name == null ? null : String(it.source_name), it.observed_at == null ? null : String(it.observed_at), String(it.verification || 'checking'), it.story_ref == null ? null : String(it.story_ref)],
           });
         }
         const skipped = [];
@@ -3053,7 +3095,7 @@ export default {
           .bind(itemId, item.current_version)
           .first();
         if (badRights && badRights.n > 0) { status = 'blocked'; reason = 'الحقوق غير مبرأة: يوجد مقطع غير مبرأ مرتبط بهذا العنصر'; }
-        else if (dest.approval_required === 1 && !ap) { status = 'blocked'; reason = 'بانتظار الموافقة على الإصدار الحالي'; }
+        else if (!ap) { status = 'blocked'; reason = 'بانتظار الموافقة على الإصدار الحالي'; }
         else if (dest.publish_mode === 'draft_only') { status = 'blocked'; reason = 'الوجهة للمسودات فقط'; }
         const r = await env.DB.prepare('INSERT INTO publish_queue (item_id, destination_id, run_at, status, reason) VALUES (?,?,?,?,?)')
           .bind(itemId, destId, runAt, status, reason)
@@ -3124,7 +3166,7 @@ export default {
         if (badRights && badRights.n > 0) return json({ error: 'الحقوق غير مبرأة: فيه مقطع غير مبرأ مرتبط بالعنصر ده' }, 409);
         const ap = await env.DB.prepare("SELECT 1 AS ok FROM approvals WHERE item_id = ? AND version = ? AND decision = 'approved'")
           .bind(itemId, item.current_version).first();
-        if (dest.approval_required === 1 && !ap) return json({ error: 'بانتظار الموافقة على الإصدار الحالي' }, 409);
+        if (!ap) return json({ error: 'بانتظار الموافقة على الإصدار الحالي' }, 409);
         if (dest.publish_mode === 'draft_only') return json({ error: 'الوجهة للمسودات فقط' }, 409);
         const target = await fbTarget(env, dest);
         if (target.error) return json({ error: target.error }, target.status || 409);
@@ -3467,7 +3509,7 @@ export default {
         if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
         if (!dest.active) return json({ error: 'الوجهة غير مفعّلة' }, 409);
         if (dest.publish_mode === 'draft_only') return json({ error: 'الوجهة للمسودات فقط' }, 409);
-        if (dest.approval_required === 1) {
+        {
           const ok = await env.DB.prepare("SELECT 1 AS ok FROM approvals WHERE item_id = ? AND version = ? AND decision = 'approved'")
             .bind(id, item.current_version).first();
           if (!ok) return json({ error: 'النشر مرفوض: الإصدار الحالي (' + item.current_version + ') مالوش موافقة. لازم موافقته على نفس الإصدار الأول.' }, 409);
@@ -3658,8 +3700,9 @@ export default {
         if (!/^https?:\/\//i.test(url)) return json({ error: 'الرابط لازم يبدأ بـ http' }, 400);
         const mx = await env.DB.prepare('SELECT coalesce(max(id),0) AS n FROM sources').first();
         const id = Number(mx.n) + 1;
-        await env.DB.prepare('INSERT INTO sources (id,name,url,kind,trust_score,active,created_at) VALUES (?,?,?,?,?,1,?)')
-          .bind(id, name, url, String(body.kind || 'rss'), null, now()).run();
+        const reviewMode = String(body.review_mode) === 'auto' ? 'auto' : 'review';
+        await env.DB.prepare('INSERT INTO sources (id,name,url,kind,trust_score,active,created_at,review_mode) VALUES (?,?,?,?,?,1,?,?)')
+          .bind(id, name, url, String(body.kind || 'rss'), null, now(), reviewMode).run();
         await env.DB.prepare("INSERT INTO source_overrides (op,source_id,payload,at) VALUES ('add',?,?,?)")
           .bind(id, JSON.stringify({ name, url, kind: String(body.kind || 'rss') }), now()).run();
         await audit(env, me.email, 'source.add', 'sources', id, name);

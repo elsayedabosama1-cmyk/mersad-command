@@ -11,6 +11,7 @@ function fresh(n = 6) {
   const a = Number(db.prepare("INSERT INTO users (email, name, role) VALUES ('e@x.y','Editor','owner')").run().lastInsertRowid);
   for (let i = 0; i < n; i += 1) {
     const id = co.createItem(db, a, { title: `خبر المحلة ${i}`, body: 'قال مسؤول محلي إن شبكة الكهرباء عادت إلى العمل في المحلة بعد ساعات انقطاع. وأضاف أن الصيانة استغرقت يوماً كاملاً.' });
+    db.prepare("INSERT INTO approvals (item_id, version, decision, decided_by) VALUES (?,1,'approved',?)").run(id, a);
     db.prepare("UPDATE content_items SET status='published' WHERE id=?").run(id);
   }
   return { db, a };

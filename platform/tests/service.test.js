@@ -92,7 +92,7 @@ test('النشر ممنوع قبل الموافقة على وجهة تتطلب �
   db.close();
 });
 
-test('وجهة لا تتطلب موافقة تنشر مباشرة، ووجهة draft_only لا تنشر', () => {
+test('النشر بموافقة بشرية بس: وجهة من غير شرط موافقة برضه ما بتنشرش، وdraft_only ما بتنشرش', () => {
   const { db, owner, editor } = setup();
   const site = createDestination(db, owner, {
     key: 'mirsad-web',
@@ -102,6 +102,8 @@ test('وجهة لا تتطلب موافقة تنشر مباشرة، ووجهة d
     publishMode: 'auto',
   });
   const id = createItem(db, editor, { destinationId: site, title: 'ع', body: 'ن' });
+  assert.throws(() => publish(db, editor, id, { destinationId: site }), /approval required/);
+  decide(db, owner, id, { decision: 'approved' });
   assert.ok(publish(db, editor, id, { destinationId: site }) > 0);
 
   const draftOnly = createDestination(db, owner, {
