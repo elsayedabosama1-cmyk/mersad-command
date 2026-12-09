@@ -2229,6 +2229,7 @@ export default {
       // تخزين إعداد (زي مفتاح يوتيوب) من غير ما يرجع في الرد.
       if (path === '/api/admin/settings' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureTrack(env);
         const sk = String(body.key || '').trim();
         const sv = String(body.value == null ? '' : body.value);
         if (!sk) return json({ error: 'key required' }, 400);
@@ -2240,6 +2241,7 @@ export default {
       // تحديث أرقام قناة يوتيوب من الـAPI (للمالك).
       if (path === '/api/admin/refresh-youtube' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensureTrack(env);
         return json(await refreshYouTubeAsset(env));
       }
 
