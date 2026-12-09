@@ -1,0 +1,43 @@
+name: rename worker
+on:
+  workflow_dispatch:
+    inputs:
+      from_name:
+        description: current worker name
+        default: mersadplatform
+      to_name:
+        description: new worker name
+        default: media-command-center
+jobs:
+  rename:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      ACCOUNT: e4f656a59c1a3a202978a47f955b15b4
+      FROM_NAME: ${{ inputs.from_name }}
+      TO_NAME: ${{ inputs.to_name }}
+    steps:
+      - name: token present
+        run: echo "token length ${#CLOUDFLARE_API_TOKEN}"
+      - name: list workers
+        run: |
+          curl -s -m 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/workers?per_page=50" \
+            -o out.json -w "list_http=%{http_code}\n"
+          head -c 3000 out.json; echo
+      - name: get worker
+        run: |
+          curl -s -m 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/workers/$FROM_NAME" \
+            -w "\nget_http=%{http_code}\n" | head -c 2000
+      - name: rename
+        run: |
+          curl -s -m 60 -X PATCH -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H "Content-Type: application/json" \
+            --data "{\"name\":\"$TO_NAME\"}" \
+            "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/workers/$FROM_NAME" \
+            -w "\npatch_http=%{http_code}\n" | head -c 2000
+      - name: confirm
+        run: |
+          curl -s -m 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$ACCOUNT/workers/workers/$TO_NAME" \
+            -w "\nconfirm_http=%{http_code}\n" | head -c 2000
