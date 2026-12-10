@@ -5417,7 +5417,7 @@ function strip(){try{history.replaceState({},'','/login')}catch(e){}}
 async function me(tok){try{var r=await fetch('/api/me',{headers:{authorization:'Bearer '+tok}});return r.ok}catch(e){return false}}
 (async function(){
   var cur=localStorage.getItem(K);
-  if(cur&&await me(cur)){strip();say('أنت داخل بالفعل…');location.replace('/');return}
+  if(cur&&await me(cur)){strip();say('أنت داخل بالفعل…');location.replace('/console');return}
   if(!t){stop();say('الرابط ناقص أو انتهى — اطلب رابط جديد من المالك.');document.getElementById('act').innerHTML='<a href="/">رجوع لمركز القيادة</a>';return}
   try{
     var r=await fetch('/api/auth/login-link',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({t:t})});
@@ -5425,7 +5425,7 @@ async function me(tok){try{var r=await fetch('/api/me',{headers:{authorization:'
     if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
     localStorage.setItem(K,j.token);strip();
     say('تم الدخول: '+(j.user&&j.user.role==='owner'?'المالك':(j.user&&j.user.name)||''));
-    location.replace('/');
+    location.replace('/console');
   }catch(e){
     stop();say('الرابط انتهى أو مش صالح — اطلب رابط جديد من المالك.');
     document.getElementById('act').innerHTML='<span style="color:#9aa8c6;font-size:12px">'+String(e.message||"").slice(0,80)+'</span>';
