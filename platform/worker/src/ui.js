@@ -1087,6 +1087,24 @@ function intelCasesLoad(){
   host.innerHTML=s+'</div><div id="intelCaseDetail"></div>';
  }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل مكتب التحقيقات: '+esc(e.message)+'</div></div>'});
 }
+
+function intelForensicsLoad(){
+ var host=q('#intelForensics');if(!host)return;
+ api('/api/intel/forensics/jobs').then(function(d){
+  var jobs=d.jobs||[],cap=d.capabilities||{};
+  var s='<div class="card"><h3>فحص الوسائط والأدلة الرقمية</h3><div class="sub">حساب SHA-256 وحجم الملف ونوعه. الملف يُقرأ مؤقتًا ولا تُخزّن نسخة منه. البصمة لا تثبت أن الصورة أو الفيديو أصلي أو مفبرك.</div>'+
+   '<div class="m"><span class="chip '+(cap.sha256?'ok':'warn')+'">SHA-256 '+(cap.sha256?'متاح':'غير متاح')+'</span><span class="chip">تحليل EXIF غير مفعّل</span><span class="chip">التشابه البصري غير مفعّل</span><span class="chip">البحث العكسي غير مفعّل</span></div>'+
+   '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:7px;margin-top:10px"><input id="forensicFile" type="file" accept="image/*,video/*"><input id="forensicItem" type="number" min="1" placeholder="رقم المادة المرتبطة (اختياري)"></div>'+
+   '<div class="btns"><button class="act" data-act="forensic-upload">احسب البصمة وسجّل الفحص</button></div></div>'+
+   '<div class="card"><h3>سجل الفحوصات ('+ar(jobs.length)+')</h3>';
+  if(!jobs.length)s+='<div class="empty">لا توجد ملفات مفحوصة حتى الآن.</div>';
+  jobs.forEach(function(j){s+='<div class="it"><b>'+esc(j.source_path)+'</b><div class="m"><span class="chip">'+esc(j.kind)+'</span><span class="chip">'+ar(j.byte_size)+' بايت</span><span class="chip">'+(j.review_note?'تمت مراجعة الملاحظة':'بانتظار ملاحظة تحريرية')+'</span></div>'+
+   '<div class="sub" dir="ltr" style="overflow-wrap:anywhere">'+esc(j.sha256)+'</div>'+
+   '<div class="sub">أنشأه: '+esc(j.created_by_name||'غير معروف')+' · '+esc(j.created_at)+'</div>'+
+   '<div class="btns"><button class="ghost" data-act="forensic-detail" data-id="'+j.id+'">تفاصيل الفحص</button><button class="ghost" data-act="forensic-review" data-id="'+j.id+'">إضافة ملاحظة مراجعة</button></div><div class="sub" id="forensicDetail-'+j.id+'"></div></div>'});
+  host.innerHTML=s+'</div>';
+ }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل سجل الفحوصات: '+esc(e.message)+'</div></div>'});
+}
 function intel(){
  setTab('intel');loading();
  api('/api/intel').then(function(d){
@@ -1120,6 +1138,7 @@ function intel(){
   s+='<div id="intelEarly"></div>';
   s+='<div id="intelGraph"></div>';
   s+='<div id="intelCases"></div>';
+  s+='<div id="intelForensics"></div>';
   s+='<details class="card" open><summary>رادار القصص ('+ar(d.stories.length)+')</summary>';
   if(!d.stories.length)s+='<div class="empty">لا قصص في الرصد.</div>';
   d.stories.forEach(function(x){
@@ -1219,6 +1238,7 @@ function intel(){
   if(q('#intelEarly'))intelEarlyLoad();
   if(q('#intelGraph'))intelGraphLoad();
   if(q('#intelCases'))intelCasesLoad();
+  if(q('#intelForensics'))intelForensicsLoad();
  }).catch(function(e){fail('المركز الاستخباراتي',e)});
 }
 
@@ -2609,6 +2629,10 @@ document.addEventListener('click',function(ev){
  if(act==='case-answer'){var answer=prompt('اكتب إجابة السؤال بعد التحقق:','');if(!answer||!answer.trim())return;b.disabled=true;api('/api/intel/cases/'+id+'/questions/'+b.getAttribute('data-qid')+'/answer',{method:'POST',body:{answer:answer}}).then(function(){toast('تم حفظ الإجابة');intelCaseDetailLoad(id)}).catch(function(e){toast(e.message,1);b.disabled=false});return}
  if(act==='case-access-log'){var target=q('#caseAccessLog-'+id);if(!target)return;target.textContent='جاري تحميل سجل الوصول...';api('/api/intel/cases/'+id+'/access-log').then(function(r){target.innerHTML=(r.entries||[]).map(function(x){return '<div class="sub">'+esc(x.at)+' · مستخدم #'+ar(x.user_id)+' · '+esc(x.action)+' · '+(x.allowed?'مسموح':'مرفوض')+'</div>'}).join('')||'لا توجد سجلات.'}).catch(function(e){target.textContent=e.message});return}
  if(act==='case-member-add'){var user_id=Number((q('#caseMember-'+id)||{}).value),role=(q('#caseMemberRole-'+id)||{}).value||'viewer';if(!user_id){toast('رقم المستخدم مطلوب.',1);return}b.disabled=true;api('/api/intel/cases/'+id+'/members',{method:'POST',body:{user_id:user_id,role:role}}).then(function(){toast('تم تحديث عضوية القضية');intelCaseDetailLoad(id)}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+
+ if(act==='forensic-upload'){var input=q('#forensicFile'),file=input&&input.files&&input.files[0];if(!file){toast('اختر صورة أو فيديو أولاً.',1);return}if(file.size>10*1024*1024){toast('الحد الأقصى 10 ميجابايت.',1);return}var fd=new FormData();fd.append('file',file);var item=Number((q('#forensicItem')||{}).value)||'';if(item)fd.append('item_id',String(item));b.disabled=true;fetch('/api/intel/forensics/jobs',{method:'POST',headers:token()?{authorization:'Bearer '+token()}: {},body:fd}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})}).then(function(r){toast('تم حساب البصمة وتسجيل الفحص: '+r.sha256);intelForensicsLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='forensic-detail'){var target=q('#forensicDetail-'+id);if(!target)return;target.textContent='جاري تحميل التفاصيل...';api('/api/intel/forensics/jobs/'+id).then(function(r){var j=r.job;var out='<div class="sub">النوع: '+esc(j.kind)+' · الحجم: '+ar(j.byte_size)+' بايت · الحالة: '+esc(j.status)+'</div>';(r.results||[]).forEach(function(x){out+='<div class="it"><b>'+esc(x.method)+'</b><div class="sub" dir="ltr">'+esc(x.result)+'</div><div class="sub">حدود الطريقة: '+esc(x.limitations||'غير محددة')+'</div></div>'});if(r.review)out+='<div class="sub">ملاحظة المراجعة: '+esc(r.review.note)+'</div>';target.innerHTML=out}).catch(function(e){target.textContent=e.message});return}
+ if(act==='forensic-review'){var note=prompt('اكتب ملاحظة تحريرية عن سياق الملف أو ما يحتاج تحققًا إضافيًا. لا تصدر حكمًا بأنه مفبرك أو أصلي:','');if(!note||!note.trim())return;api('/api/intel/forensics/jobs/'+id+'/review',{method:'POST',body:{note:note}}).then(function(){toast('تم حفظ ملاحظة المراجعة');intelForensicsLoad()}).catch(function(e){toast(e.message,1)});return}
  if(act==='tab'){location.hash='#/'+id;return}
  if(act==='chart-days'){chartDays(Number(id));return}
  if(act==='open-account'){location.hash='#/home/'+id;return}
