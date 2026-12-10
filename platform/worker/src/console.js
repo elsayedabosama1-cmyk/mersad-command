@@ -222,26 +222,39 @@ function mapCard(m){
  var LON0=24.6,LON1=36.9,LAT0=22.0,LAT1=31.8;
  var W=100,H=100;
  var mx=Math.max.apply(null,pts.map(function(p){return p.n}));
- var lay=pts.map(function(p){
+ // تجميع النقاط المتلاصقة في مجموعة واحدة عشان التسميات ما تتراكبش
+ var raw=pts.map(function(p){
   var x=(p.lon-LON0)/(LON1-LON0)*W, y=(1-(p.lat-LAT0)/(LAT1-LAT0))*H;
-  return {p:p,x:x,y:y,r:1.6+5.2*Math.sqrt(p.n/mx)}}).sort(function(a,b){return a.y-b.y||a.x-b.x});
- // توزيع التسميات: نجرب فوق النقطة، ولو هتتراكب مع تسمية سابقة ننزل تحتها أو نبعدها رأسيًا
+  return {p:p,x:x,y:y,kind:p.kind}});
+ var parent=raw.map(function(_,i){return i});
+ function find(i){while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i]}return i}
+ for(var i=0;i<raw.length;i++)for(var j=i+1;j<raw.length;j++){
+  var dx=raw[i].x-raw[j].x,dy=raw[i].y-raw[j].y;
+  if(Math.sqrt(dx*dx+dy*dy)<4.5){var a=find(i),b=find(j);if(a!==b)parent[b]=a}}
+ var groups={};
+ raw.forEach(function(o,i){var k=find(i);(groups[k]=groups[k]||[]).push(o)});
+ var lay=Object.keys(groups).map(function(k){
+  var g=groups[k], n=0, sx=0, sy=0, gov=false;
+  g.forEach(function(o){n+=o.p.n;sx+=o.x*o.p.n;sy+=o.y*o.p.n;if(o.p.kind==='محافظة')gov=true});
+  var names=g.map(function(o){return o.p.name}).sort(function(a,b){return 0});
+  var lbl=names.length<=3?names.join('، '):names.slice(0,2).join('، ')+' +'+(names.length-2);
+  return {x:sx/n,y:sy/n,n:n,kind:gov?'محافظة':'مدينة',label:lbl+' · '+n,r:1.6+5.2*Math.sqrt(n/mx)}})
+  .sort(function(a,b){return a.y-b.y||a.x-b.x});
  var placed=[];
  lay.forEach(function(o){
-  var w=Math.max(6,(o.p.name.length+3)*1.55);
+  var w=Math.max(6,(o.label.length+2)*1.5);
   var cand=[o.y-o.r-1.4, o.y+o.r+2.8];
-  var dy=0;
-  for(var s=0;s<8;s++){dy=s*2.9;for(var k=0;k<cand.length;k++){
+  for(var s=0;s<10;s++){var dy=s*3.4;for(var k=0;k<cand.length;k++){
    var ly=Math.max(3.2,Math.min(97,cand[k]+(k?-dy:dy)));
-   var clash=placed.some(function(q){return Math.abs(q.x-o.x)<(q.w+w)/2+1.5&&Math.abs(q.y-ly)<3.1});
+   var clash=placed.some(function(q){return Math.abs(q.x-o.x)<(q.w+w)/2+1.5&&Math.abs(q.y-ly)<3.2});
    if(!clash){o.ly=ly;o.w=w;placed.push({x:o.x,y:ly,w:w});return}
   }}
   o.ly=Math.max(3.2,Math.min(97,o.y-o.r-1.4));o.w=w;placed.push({x:o.x,y:o.ly,w:w})});
  var svg=lay.map(function(o){
-  var p=o.p, c=p.kind==='محافظة'?'#2f6fe4':'#e8a13a';
+  var c=o.kind==='محافظة'?'#2f6fe4':'#e8a13a';
   var line=Math.abs(o.ly-(o.y-o.r))>1?'<line x1="'+o.x.toFixed(2)+'" y1="'+(o.y-(o.ly<o.y?o.r:0)-0.6).toFixed(2)+'" x2="'+o.x.toFixed(2)+'" y2="'+(o.ly+(o.ly<o.y?1.1:-0.6)).toFixed(2)+'" stroke="'+c+'" stroke-width=".3" stroke-opacity=".7"/>':'';
   return '<circle cx="'+o.x.toFixed(2)+'" cy="'+o.y.toFixed(2)+'" r="'+o.r.toFixed(2)+'" fill="'+c+'" fill-opacity=".55" stroke="'+c+'" stroke-width=".5"/>'+line+
-         '<text x="'+o.x.toFixed(2)+'" y="'+o.ly.toFixed(2)+'" font-size="3" fill="#e9effb" text-anchor="middle" style="paint-order:stroke;stroke:#0b1424;stroke-width:.6">'+esc(p.name)+' · '+p.n+'</text>'}).join('');
+         '<text x="'+o.x.toFixed(2)+'" y="'+o.ly.toFixed(2)+'" font-size="3" fill="#e9effb" text-anchor="middle" style="paint-order:stroke;stroke:#0b1424;stroke-width:.6">'+esc(o.label)+'</text>'}).join('');
  var tag='موسّم: '+(m.tagged==null?'—':m.tagged)+' من '+(m.total==null?'—':m.total)+' خبر · غير موسّم: '+(m.total!=null&&m.tagged!=null?(m.total-m.tagged):'—');
  return '<div class="card">'+head+'<div class="map" style="min-height:262px"><div class="grid-bg"></div>'+
   '<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%">'+svg+'</svg>'+
