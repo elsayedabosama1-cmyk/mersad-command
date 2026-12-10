@@ -61,21 +61,21 @@ jobs:
           node --check worker/src/index.js
 
       - name: apply the schema to the staging database (idempotent)
-        run: npx --yes wrangler@3 d1 execute DB --remote --env staging --file=d1/001_schema.sql --yes
+        run: npx --yes wrangler@3 d1 execute DB --remote --env staging --config worker/wrangler.toml --file=d1/001_schema.sql --yes
 
       - name: seed the staging database once (skipped when users already exist)
         run: |
-          n=$(npx --yes wrangler@3 d1 execute DB --remote --env staging --json --command "SELECT count(*) AS n FROM users" | jq -r '.[0].results[0].n')
+          n=$(npx --yes wrangler@3 d1 execute DB --remote --env staging --config worker/wrangler.toml --json --command "SELECT count(*) AS n FROM users" | jq -r '.[0].results[0].n')
           echo "staging users: $n"
           if [ "$n" = "0" ]; then
-            npx --yes wrangler@3 d1 execute DB --remote --env staging --file=d1/002_seed.sql --yes
+            npx --yes wrangler@3 d1 execute DB --remote --env staging --config worker/wrangler.toml --file=d1/002_seed.sql --yes
             echo "seeded"
           else
             echo "already seeded, skipping"
           fi
 
       - name: deploy the staging worker
-        run: npx --yes wrangler@3 deploy --env staging
+        run: npx --yes wrangler@3 deploy --env staging --config worker/wrangler.toml
 
       - name: the staging worker must answer
         run: |
