@@ -955,16 +955,40 @@ function actionAr(a){
  return M[a]||a;
 }
 
+
+function passkeyBytes(s){s=String(s||'').replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';var b=atob(s),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
+function passkeyB64u(buf){var a=new Uint8Array(buf),s='';for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replaceAll('=','').replaceAll('+','-').replaceAll('/','_')}
+async function passkeyEnroll(){
+ if(!navigator.credentials||!window.PublicKeyCredential){toast('المتصفح لا يدعم مفاتيح المرور.',1);return}
+ try{
+  var o=await api('/api/auth/passkeys/register/options',{method:'POST',body:{}});
+  o.challenge=passkeyBytes(o.challenge);o.user.id=passkeyBytes(o.user.id);
+  (o.excludeCredentials||[]).forEach(function(x){x.id=passkeyBytes(x.id)});
+  var credential=await navigator.credentials.create({publicKey:o});
+  if(!credential)throw new Error('لم يتم إنشاء مفتاح المرور');
+  var response=credential.response,transports=response.getTransports?response.getTransports():[];
+  await api('/api/auth/passkeys/register/verify',{method:'POST',body:{label:(q('#passkeyLabel')||{}).value||'جهاز جديد',
+   credential:{id:credential.id,rawId:passkeyB64u(credential.rawId),type:credential.type,response:{
+    clientDataJSON:passkeyB64u(response.clientDataJSON),attestationObject:passkeyB64u(response.attestationObject),transports:transports}}}});
+  toast('تم تسجيل مفتاح المرور على هذا الجهاز');settings();
+ }catch(e){toast('تعذر تسجيل مفتاح المرور: '+e.message,1)}
+}
 /* ---------- ١٢. الإعدادات ---------- */
 function settings(){
  setTab('settings');loading();
- Promise.all([api('/api/settings'),api('/api/platform')]).then(function(r){
-  var d=r[0],p=r[1];
+ Promise.all([api('/api/settings'),api('/api/platform'),api('/api/auth/passkeys'),api('/api/auth/sessions')]).then(function(r){
+  var d=r[0],p=r[1],passkeys=(r[2].passkeys||[]),sessions=(r[3].sessions||[]);
   var s='<div class="card"><h3>الحساب</h3><div class="kv"><b>الاسم</b><span>'+esc(d.user.name||'غير متاح')+'</span>'+
    '<b>البريد</b><span dir="ltr">'+esc(d.user.email)+'</span><b>الدور</b><span>'+esc(d.user.role)+'</span>'+
    '<b>انتهاء الجلسة</b><span>'+fmt(d.session_expires_at)+' ('+ar(d.session_days)+' يوماً)</span>'+
    '<b>جلسات مفتوحة</b><span>'+ar(d.sessions)+'</span></div></div>';
-  s+='<div class="sec">روابط الدخول</div>';
+  s+='<div class="card"><h3>الدخول بمفتاح المرور والبصمة</h3><div class="sub">يمكن للجهاز استخدام بصمة الإصبع أو الوجه أو قفل الشاشة وفق ما يدعمه. المنصة لا تصل إلى بيانات البصمة ولا تخزنها.</div>'+
+    '<input id="passkeyLabel" placeholder="اسم الجهاز، مثل هاتفي الأساسي">'+
+    '<div class="btns"><button class="act" data-act="passkey-add">إضافة بصمة/مفتاح مرور لهذا الجهاز</button></div>'+
+    '<div class="sub">المفاتيح المسجلة: '+ar(passkeys.length)+'</div>'+
+    (passkeys.length?passkeys.map(function(k){return '<div class="it"><b>'+esc(k.label)+'</b><div class="sub">أُضيف: '+fmt(k.created_at)+' · آخر استخدام: '+(k.last_used_at?fmt(k.last_used_at):'لم يستخدم بعد')+'</div><div class="btns"><button class="ghost" data-act="passkey-rename" data-id="'+esc(k.credential_id)+'">إعادة تسمية</button><button class="ghost" data-act="passkey-revoke" data-id="'+esc(k.credential_id)+'">إبطال</button></div></div>'}).join(''):'<div class="empty">لا توجد مفاتيح مرور مسجلة حتى الآن.</div>')+'</div>';
+   s+='<div class="card"><h3>الجلسات المفتوحة</h3>'+sessions.map(function(x){return '<div class="it"><div class="m"><span class="chip '+(x.current?'ok':'')+'">'+(x.current?'الجلسة الحالية':'جلسة أخرى')+'</span><span>'+fmt(x.created_at)+'</span></div><div class="sub">تنتهي: '+fmt(x.expires_at)+'</div>'+(x.current?'':'<button class="ghost" data-act="session-revoke" data-id="'+esc(x.id)+'">إبطال الجلسة</button>')+'</div>'}).join('')+'</div>';
+   s+='<div class="sec">روابط الدخول</div>';
   d.links.forEach(function(l){
    s+='<div class="card"><div class="m"><span class="chip '+(l.revoked_at?'bad':'ok')+'">'+(l.revoked_at?'مُبطل':'صالح')+'</span>'+
     '<span>'+esc(l.label||'بلا اسم')+'</span><span>استُخدم '+ar(l.use_count)+' مرة</span>'+
@@ -2918,6 +2942,11 @@ document.addEventListener('click',function(ev){
   api('/api/forecast/run',{method:'POST',body:{}}).then(function(r){b.disabled=false;toast(r.ok?('اتولد '+ar(r.created||0)+' توقع'):('ماحصلش: '+(r.reason||'سبب غير معروف')));forecastView()}).catch(function(e){b.disabled=false;toast(e.message,1)});return}
  if(act==='fc-score'){b.disabled=true;toast('بيراجع المستحق…');
   api('/api/forecast/score',{method:'POST',body:{}}).then(function(r){b.disabled=false;toast('اتصصح '+ar(r.scored||0)+' توقع من '+ar(r.due||0)+' مستحق');forecastView()}).catch(function(e){b.disabled=false;toast(e.message,1)});return}
+
+ if(act==='passkey-add'){passkeyEnroll();return}
+ if(act==='passkey-rename'){var label=prompt('اسم الجهاز الجديد:','');if(!label||!label.trim())return;api('/api/auth/passkeys/'+encodeURIComponent(id)+'/label',{method:'POST',body:{label:label}}).then(function(){toast('تم تغيير اسم المفتاح');settings()}).catch(function(e){toast(e.message,1)});return}
+ if(act==='passkey-revoke'){if(!confirm('إبطال مفتاح المرور المحدد؟ سيظل رابط الدخول الاحتياطي متاحًا.'))return;api('/api/auth/passkeys/'+encodeURIComponent(id)+'/revoke',{method:'POST',body:{}}).then(function(){toast('تم إبطال مفتاح المرور');settings()}).catch(function(e){toast(e.message,1)});return}
+ if(act==='session-revoke'){if(!confirm('إبطال هذه الجلسة على الجهاز الآخر؟'))return;api('/api/auth/sessions/revoke',{method:'POST',body:{id:id}}).then(function(){toast('تم إبطال الجلسة');settings()}).catch(function(e){toast(e.message,1)});return}
  if(act==='logout'){
   api('/api/sessions',{method:'DELETE',body:{}}).then(function(){localStorage.removeItem(K);boot()})
    .catch(function(){localStorage.removeItem(K);boot()});return}
