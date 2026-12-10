@@ -245,6 +245,19 @@ test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, pri
     r=await call(env,ownerToken,'/api/intel/followups?status=closed');assert.ok(r.body.tasks.some(x=>x.id===followId));
   });
 
+
+  await t.test('editorial AI suggestions remain suggestions and database lookups stay source-grounded',async()=>{
+    const text='افتتاح مشروع تطوير طريق المحلة بتكلفة ١٢٠ مليون جنيه اليوم بحضور المسؤولين.';
+    for(const mode of ['titles','hashtags','keywords','summary']){
+      const r=await call(env,ownerToken,'/api/ai/assist',{method:'POST',body:{mode,text}});
+      assert.equal(r.status,200);assert.equal(r.body.ok,true);assert.ok(Array.isArray(r.body.items));
+    }
+    const advanced=await call(env,ownerToken,'/api/ai/assist',{method:'POST',body:{mode:'rewrite',text}});
+    assert.equal(advanced.status,200);assert.equal(advanced.body.ok,false,'rewrite must not silently fabricate when no AI provider is configured');
+    const prior=await call(env,ownerToken,'/api/ai/assist',{method:'POST',body:{mode:'previous_coverage',text:'شركة المحلة'}});
+    assert.equal(prior.status,200);assert.equal(prior.body.source,'database');
+  });
+
   await t.test('global search is paginated and only lists cases the user can access',async()=>{
     const r=await call(env,viewerToken,'/api/search?q=النقل&page=1&limit=5');
     assert.equal(r.status,200);assert.equal(r.body.page,1);assert.equal(r.body.limit,5);
