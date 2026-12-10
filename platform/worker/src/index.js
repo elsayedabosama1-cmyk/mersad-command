@@ -4,6 +4,7 @@
 
 import { PAGE } from './ui.js';
 import { CONSOLE_HTML } from './console.js';
+import { locate } from './geo.js';
 
 const enc = new TextEncoder();
 // حد Cloudflare Workers لتكرارات PBKDF2 هو 100000، وأي قيمة أعلى ترفض الطلب كله.
@@ -2293,6 +2294,32 @@ export default {
 
       if (path === '/api/me' && method === 'GET') return json({ user: me, session_expires_at: me.expires_at, session_days: SESSION_DAYS });
 
+      // ===== التوسيم الجغرافي للأخبار =====
+      // بيضيف أعمدة الموقع مرة واحدة، وبعدين بيوسّم دفعة من الأخبار اللي لسه من غير موقع.
+      // اللي مافيهوش اسم مكان معروف بيتسجّل geo_at بلا إحداثيات: مش بيتحط على الخريطة ولا بيتحوّل للقاهرة.
+      if (path === '/api/news/geo' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        for (const col of ['geo_name TEXT', 'geo_kind TEXT', 'geo_lat REAL', 'geo_lon REAL', 'geo_at TEXT']) {
+          try { await env.DB.prepare('ALTER TABLE news_items ADD COLUMN ' + col).run(); } catch (e) { /* موجود */ }
+        }
+        const lim = Math.max(1, Math.min(500, Number(body.limit) || 200));
+        const rows = await env.DB.prepare(
+          'SELECT id, title, body FROM news_items WHERE geo_at IS NULL ORDER BY id LIMIT ?'
+        ).bind(lim).all();
+        const list = rows.results || [];
+        let hit = 0;
+        const st = [];
+        for (const r of list) {
+          const g = locate((r.title || '') + ' ' + String(r.body || '').slice(0, 800));
+          if (g) hit++;
+          st.push(env.DB.prepare('UPDATE news_items SET geo_name=?, geo_kind=?, geo_lat=?, geo_lon=?, geo_at=? WHERE id=?')
+            .bind(g ? g.name : null, g ? g.kind : null, g ? g.lat : null, g ? g.lon : null, now(), r.id));
+        }
+        for (let i = 0; i < st.length; i += 40) await env.DB.batch(st.slice(i, i + 40));
+        const left = await env.DB.prepare('SELECT count(*) AS n FROM news_items WHERE geo_at IS NULL').first();
+        return json({ ok: true, scanned: list.length, located: hit, remaining: Number(left && left.n) || 0 });
+      }
+
       // ===== بيانات لوحة القيادة =====
       // كل رقم هنا مقروء من جدول حقيقي. أي قيمة مش موجودة بترجع null، والواجهة بتكتب «غير متاح».
       if (path === '/api/console' && method === 'GET') {
@@ -2345,7 +2372,23 @@ export default {
             items: (alertRows || []).map((a) => ({ sev: a.severity === 'urgent' ? 'urgent' : a.severity === 'important' ? 'imp' : a.severity === 'normal' ? 'norm' : 'low', title: a.title, at: a.created_at })),
             note: 'جدول التنبيهات فاضي: مفيش أي تنبيه اتسجل. المنصة مش بتولّد تنبيهات تلقائيًا لسه.',
           },
-          map: { available: false, reason: 'الأخبار مش متوسّمة بموقع، فمفيش نقاط حقيقية تتحط على الخريطة. محتاجة توسيم جغرافي للأخبار الأول.' },
+          map: await (async () => {
+            const pts = await many(`SELECT geo_name AS name, geo_kind AS kind, geo_lat AS lat, geo_lon AS lon, count(*) AS n
+                                      FROM news_items WHERE geo_lat IS NOT NULL AND geo_lon IS NOT NULL
+                                      GROUP BY geo_name, geo_kind, geo_lat, geo_lon ORDER BY n DESC LIMIT 40`);
+            const tagged = await val('SELECT count(*) n FROM news_items WHERE geo_lat IS NOT NULL');
+            const total = await val('SELECT count(*) n FROM news_items');
+            const seen = await val('SELECT count(*) n FROM news_items WHERE geo_at IS NOT NULL');
+            const points = (pts || []).map((p) => ({ name: p.name, kind: p.kind, lat: Number(p.lat), lon: Number(p.lon), n: Number(p.n) || 0 }));
+            return {
+              available: points.length > 0,
+              points,
+              tagged: tagged == null ? null : Number(tagged),
+              total: total == null ? null : Number(total),
+              scanned: seen == null ? null : Number(seen),
+              reason: points.length ? null : (seen ? 'التوسيم اشتغل بس مفيش ولا خبر فيه اسم مكان معروف لحد دلوقتي.' : 'التوسيم الجغرافي لسه ما اشتغلش على الأخبار.'),
+            };
+          })(),
           trends: {
             available: (dayRows || []).length > 1,
             series: (dayRows || []).map((d) => ({ day: d.day, views: Number(d.v) || 0, inter: Number(d.i) || 0, comments: Number(d.c) || 0 })),
