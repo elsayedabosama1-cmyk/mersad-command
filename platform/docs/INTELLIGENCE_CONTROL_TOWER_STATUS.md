@@ -1,0 +1,76 @@
+# MIRṢAD Intelligence & Control Tower — Delivery Status
+
+Last verified against branch `work/intelligence-control-tower`. This is an implementation record, not a deployment statement.
+
+## Implemented on the feature branch
+
+### Early warning
+- D1-backed topic creation and content-item linking.
+- Spike scan compares a recent window with the preceding seven-window baseline.
+- Minimum evidence and baseline thresholds; same-day deduplication.
+- Warning evidence rows, level and confidence.
+- Human confirmation/dismissal requires a review note and writes an audit entry.
+- No automatic publication.
+
+### Knowledge graph
+- D1-backed entities, source evidence, mentions, and relationships.
+- Entity and relationship review queues with accept/reject notes.
+- Mention extraction uses literal entity-name/alias matching in the selected content item only.
+- Relationship creation requires accepted entities and a source URL or content item.
+- Owner-only merge/split operations preserve evidence and audit the mutation.
+- No inferred sensitive relationships.
+
+### Investigation desk
+- Case creation and membership-based access.
+- Every case read attempt is recorded in the access log.
+- Global platform roles do not bypass case membership.
+- Protected-source evidence is visible only to a member whose case-level role is `owner`; it is hidden from case viewers and collaborators.
+- Evidence, questions, answers, timeline, member management, and access-log reads are API-backed and audited.
+
+### Media forensics
+- Browser upload is read in Worker memory (maximum 10 MB) to calculate SHA-256, byte size, and coarse media type.
+- The uploaded bytes are not stored; only the fingerprint and metadata are saved.
+- A human review note can be recorded.
+- Explicit limitations are shown: SHA-256 equality is not proof of authenticity; EXIF analysis, perceptual similarity, reverse-image search, and persistent original-file storage are not enabled in this Worker implementation.
+- No automated “fake/original” verdict.
+
+### Coverage gaps and follow-ups
+- Coverage scan uses linked external-source materials and the platform's approved/published items.
+- Gaps have a status and deduplication key.
+- A reviewed gap can be converted into an explicitly written follow-up task.
+- Follow-ups require a real external event when created directly; no tasks are generated merely from a number in text.
+- Assignment, due date, sent/answered/closed transitions, response text, and audit entries are supported.
+
+### Global search
+- Server-side D1 query with page/limit, date range, source, author, status, content kind, platform, and sort parameters.
+- Searches content, news, intake/radar items, claims, tasks, assets, graph entities, warnings, coverage gaps, follow-ups, and only those investigation cases the current user is a member of.
+- UI includes filters, pagination, mobile-visible controls, and Ctrl+K.
+- Some filters are domain-specific: platform applies to intake/radar rows; author and content kind apply to content rows. Search does not expose protected case evidence.
+
+### Editorial suggestions
+- Added local-rule suggestions for titles, hashtags, keywords, and summary.
+- Added optional Workers AI / configured provider modes for rewrite, shorten, SEO, entity extraction, reel outline, and infographic outline.
+- Added database-backed similar-content and previous-coverage candidates.
+- Suggestions are not silently written into the original text. Rewrite/shorten require an explicit accept action; other suggestions are inserted only after the user selects them.
+- Provider-dependent modes report unavailable when no AI binding/key is configured.
+
+## Explicitly not complete / not enabled
+
+### Passkeys / biometric sign-in
+- The deployed Worker currently uses bearer sessions and owner login links; this is passwordless link authentication, not WebAuthn.
+- No biometric templates are collected or stored.
+- Passkey registration/assertion verification, multi-device credential management, and session revocation UI are not yet implemented. They must not be represented as available until cryptographic verification, origin/RP binding, replay protection, sign-counter handling, recovery, and tests are complete.
+
+### Forensics beyond fingerprinting
+- EXIF, perceptual similarity, video frame analysis, and reverse-image search remain unavailable in the Worker. The existing Node/SQLite forensic library is not imported into the Worker because it depends on Node filesystem/process APIs.
+
+### Release
+- Changes remain on `work/intelligence-control-tower` and PR #7.
+- No merge to `main`, no production deployment, no production D1 migration, and no live publishing were performed.
+- Runtime D1 tables are created lazily by the Worker on first use; production availability is not claimed until a separately approved deployment and smoke test.
+
+## Verification
+
+- Added Worker integration tests with a D1-compatible SQLite test adapter.
+- Coverage includes authorization, warning thresholds/deduplication/review, no auto-publication, graph provenance/review/merge/split, case membership and protected evidence, forensic fingerprint limitations, gap conversion, follow-up deduplication/assignment/state transitions, and search access boundaries.
+- Latest verified CI result recorded separately from deployment state. A passing CI run proves branch tests, not that the production Worker has been deployed.
