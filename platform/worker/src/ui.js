@@ -981,6 +981,29 @@ function settings(){
 }
 
 /* ---------- التوجيه ---------- */
+
+function intelEarlyLoad(){
+ var host=q('#intelEarly');if(!host)return;
+ host.innerHTML='<div class="sub">جاري تحميل الموضوعات والإنذارات...</div>';
+ Promise.all([api('/api/intel/topics'),api('/api/intel/warnings?status=all')]).then(function(pair){
+  var topics=pair[0].topics||[],warnings=pair[1].warnings||[];
+  var s='<div class="card"><h3>الإنذار المبكر</h3><div class="sub">أنشئ موضوع رصد، اربط به موادًا موثقة، ثم شغّل الفحص. كل إنذار يحتاج مراجعة بشرية ولا يُنشر تلقائيًا.</div>'+
+  '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:10px"><input id="intelTopicTitle" placeholder="اسم الموضوع" maxlength="180"><input id="intelTopicSlug" placeholder="معرّف بالإنجليزية مثل mahalla-roads" maxlength="80"><input id="intelTopicKeys" placeholder="كلمات مفتاحية" maxlength="500"></div>'+
+  '<div class="btns" style="margin-top:8px"><button class="act" data-act="intel-topic-add">إضافة موضوع رصد</button></div></div>';
+  s+='<div class="card"><h3>موضوعات الرصد ('+ar(topics.length)+')</h3>';
+  if(!topics.length)s+='<div class="empty">لا توجد موضوعات بعد.</div>';
+  topics.forEach(function(t){s+='<div class="it"><b>'+esc(t.title)+'</b><div class="m"><span class="chip">'+esc(t.slug)+'</span><span class="chip">'+ar(t.item_count||0)+' مادة مرتبطة</span></div>'+
+   '<div class="grid" style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;margin-top:8px"><input id="intelItem-'+t.id+'" type="number" min="1" placeholder="رقم المادة لربطها"><button class="ghost" data-act="intel-link-item" data-id="'+t.id+'">ربط المادة</button></div>'+
+   '<div class="btns"><button class="act" data-act="intel-scan" data-id="'+t.id+'">شغّل فحص آخر 24 ساعة</button></div></div>'});
+  s+='</div><div class="card"><h3>الإنذارات ('+ar(warnings.length)+')</h3><div class="m">';
+  (pair[1].counts||[]).forEach(function(x){s+='<span class="chip">'+esc(x.status)+': '+ar(x.n)+'</span>'});
+  if(pair[1].accuracy!=null)s+='<span class="chip">نسبة التأكيد: '+ar(pair[1].accuracy)+'%</span>';
+  s+='</div>';if(!warnings.length)s+='<div class="empty">لا توجد إنذارات مسجلة.</div>';
+  warnings.forEach(function(w){var pending=w.status==='pending_review';s+='<div class="it"><b>'+esc(w.headline)+'</b><div class="m"><span class="chip">'+esc(w.level)+'</span><span class="chip">'+esc(w.topic_title)+'</span><span class="chip">'+esc(w.status)+'</span><span class="chip">ثقة '+ar(Math.round(Number(w.confidence)*100))+'%</span><span class="chip">'+ar(w.evidence_count||0)+' أدلة</span></div>'+
+   '<div class="btns"><button class="ghost" data-act="intel-evidence" data-id="'+w.id+'">عرض الأدلة</button>'+(pending?'<button class="act" data-act="intel-review" data-id="'+w.id+'" data-v="confirmed">تأكيد</button><button class="ghost" data-act="intel-review" data-id="'+w.id+'" data-v="dismissed">رفض الإنذار</button>':'')+'</div><div class="sub" id="intelEvidence-'+w.id+'"></div></div>'});
+  host.innerHTML=s+'</div>';
+ }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل الإنذار المبكر: '+esc(e.message)+'</div></div>'});
+}
 function intel(){
  setTab('intel');loading();
  api('/api/intel').then(function(d){
@@ -1011,6 +1034,7 @@ function intel(){
    '<button class="ghost" data-act="tab" data-id="tasks">المهام المفتوحة</button></div>'+
    '<div class="sub" style="margin-top:7px">المؤشرات محسوبة من البيانات المسجلة وقت فتح الصفحة؛ لا تمثل تنبؤًا أو تقييمًا آليًا للمصداقية.</div></section>';
 
+  s+='<div id="intelEarly"></div>';
   s+='<details class="card" open><summary>رادار القصص ('+ar(d.stories.length)+')</summary>';
   if(!d.stories.length)s+='<div class="empty">لا قصص في الرصد.</div>';
   d.stories.forEach(function(x){
@@ -1107,6 +1131,7 @@ function intel(){
   s+='</details>';
 
   q('#app').innerHTML=s;
+  if(q('#intelEarly'))intelEarlyLoad();
  }).catch(function(e){fail('المركز الاستخباراتي',e)});
 }
 
@@ -2476,6 +2501,12 @@ window.addEventListener('hashchange',route);
 document.addEventListener('click',function(ev){
  var b=ev.target.closest('[data-act]');if(!b)return;
  var act=b.getAttribute('data-act'),id=b.getAttribute('data-id'),v=b.getAttribute('data-v');
+
+ if(act==='intel-topic-add'){var title=(q('#intelTopicTitle')||{}).value||'',slug=(q('#intelTopicSlug')||{}).value||'',keywords=(q('#intelTopicKeys')||{}).value||'';if(!title.trim()||!slug.trim()){toast('اكتب اسم الموضوع والمعرّف الإنجليزي.',1);return}b.disabled=true;api('/api/intel/topics',{method:'POST',body:{title:title,slug:slug,keywords:keywords}}).then(function(){toast('تم إنشاء موضوع الرصد');intelEarlyLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='intel-link-item'){var field=q('#intelItem-'+id),itemId=Number(field&&field.value);if(!itemId){toast('اكتب رقم مادة صحيحًا.',1);return}b.disabled=true;api('/api/intel/topics/'+id+'/items',{method:'POST',body:{item_id:itemId}}).then(function(){toast('تم ربط المادة بالموضوع');intelEarlyLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='intel-scan'){if(!confirm('تشغيل فحص آخر 24 ساعة؟ لن يتم نشر أي شيء تلقائيًا.'))return;b.disabled=true;api('/api/intel/warnings/scan',{method:'POST',body:{topic_id:Number(id),window_hours:24}}).then(function(r){toast(r.raised?'تم إنشاء إنذار للمراجعة':r.reason==='insufficient_evidence'?'الأدلة غير كافية':r.reason==='baseline_too_thin'?'خط الأساس غير كافٍ':r.reason==='already_raised_today'?'إنذار اليوم مسجل بالفعل':'لم تتجاوز البيانات عتبة الإنذار');intelEarlyLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='intel-review'){var decision=v,note=prompt(decision==='confirmed'?'ملاحظة التأكيد (اختياري):':'سبب الرفض (اختياري):','');if(note===null)return;if(!confirm(decision==='confirmed'?'تأكيد الإنذار بعد مراجعة الأدلة؟':'رفض الإنذار بعد مراجعة الأدلة؟'))return;b.disabled=true;api('/api/intel/warnings/'+id+'/review',{method:'POST',body:{decision:decision,note:note}}).then(function(){toast('تم حفظ المراجعة البشرية');intelEarlyLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='intel-evidence'){var target=q('#intelEvidence-'+id);if(!target)return;target.textContent='جاري تحميل الأدلة...';api('/api/intel/warnings/'+id+'/evidence').then(function(r){var items=r.evidence||[];target.innerHTML=items.length?items.map(function(x){return '<div class="sub">• '+esc(x.kind)+': '+esc(x.detail)+'</div>'}).join(''):'لا توجد أدلة مسجلة.'}).catch(function(e){target.textContent='تعذر تحميل الأدلة: '+e.message});return}
  if(act==='tab'){location.hash='#/'+id;return}
  if(act==='chart-days'){chartDays(Number(id));return}
  if(act==='open-account'){location.hash='#/home/'+id;return}
