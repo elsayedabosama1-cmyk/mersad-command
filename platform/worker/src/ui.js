@@ -1283,7 +1283,7 @@ function intel(){
   });
   s+='<div class="btns"><button class="ghost" data-act="tab" data-id="rights">افتح سجل الحقوق</button></div></details>';
 
-  s+='<details class="card"><summary>الوحدات الخمس والثلاثون</summary>';
+  s+='<details class="card"><summary>الوحدات التشغيلية ('+ar(d.modules.length)+')</summary>';
   d.modules.forEach(function(m){
    s+='<div class="it"><div style="font-weight:600">'+ar(m.n)+'. '+esc(m.ar)+'</div>'+
     '<div class="m" style="margin:5px 0">'+(m.state==='live'
