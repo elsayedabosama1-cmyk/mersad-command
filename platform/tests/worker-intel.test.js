@@ -93,6 +93,9 @@ test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, pri
     const regAtt=cbor(new Map([['fmt','none'],['authData',regAuth],['attStmt',new Map()]]));
     let r=await call(env,ownerToken,'/api/auth/passkeys/register/options',{method:'POST',body:{}});
     assert.equal(r.status,200);
+    const regHandle=r.body.user.id;
+    const second=await call(env,ownerToken,'/api/auth/passkeys/register/options',{method:'POST',body:{}});
+    assert.notEqual(second.body.user.id,regHandle,'المقبض لازم يتغير كل محاولة، عشان مفتاح يتيمه على الجهاز ما يمنعش التسجيل');
     const regClient=new TextEncoder().encode(JSON.stringify({type:'webauthn.create',challenge:r.body.challenge,origin:'https://mersad.test',crossOrigin:false}));
     r=await call(env,ownerToken,'/api/auth/passkeys/register/verify',{method:'POST',body:{label:'هاتف الاختبار',credential:{
       id:b64url(credentialId),rawId:b64url(credentialId),type:'public-key',response:{clientDataJSON:b64url(regClient),attestationObject:b64url(regAtt),transports:['internal']}}}});
@@ -114,7 +117,7 @@ test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, pri
     const wrongOrigin=await call(env,'','/api/auth/passkeys/login/verify',{method:'POST',body:{credential:{id:b64url(credentialId),rawId:b64url(credentialId),type:'public-key',response:{clientDataJSON:b64url(wrongClient),authenticatorData:b64url(authData),signature:b64url(wrongSig)}}}});
     assert.equal(wrongOrigin.status,401,'origin binding must reject cross-origin assertions');
     const assertion={credential:{id:b64url(credentialId),rawId:b64url(credentialId),type:'public-key',response:{
-      clientDataJSON:b64url(clientRaw),authenticatorData:b64url(authData),signature:b64url(signature),userHandle:b64url(new TextEncoder().encode(String(owner)))}}};
+      clientDataJSON:b64url(clientRaw),authenticatorData:b64url(authData),signature:b64url(signature),userHandle:regHandle}}};
     r=await call(env,'','/api/auth/passkeys/login/verify',{method:'POST',body:assertion});
     assert.equal(r.status,200);
     const logged=await call(env,r.body.token,'/api/me');assert.equal(logged.status,200);

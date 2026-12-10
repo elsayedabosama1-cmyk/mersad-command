@@ -109,10 +109,14 @@ async function ensurePasskeys(env){
       credential_id TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       public_key TEXT NOT NULL,algorithm INTEGER NOT NULL,sign_count INTEGER NOT NULL DEFAULT 0,
       transports TEXT NOT NULL DEFAULT '',label TEXT NOT NULL DEFAULT 'جهاز جديد',
+      user_handle TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),last_used_at TEXT,revoked_at TEXT
     )`),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS passkey_user_active ON passkey_credentials(user_id,revoked_at)')
   ]);
+  // قواعد قديمة: SQLite مش بيعرف ADD COLUMN IF NOT EXISTS، فبنحاول ونتجاهل لو موجود.
+  await env.DB.prepare('ALTER TABLE passkey_credentials ADD COLUMN user_handle TEXT').run().catch(() => {});
+  await env.DB.prepare('ALTER TABLE passkey_challenges ADD COLUMN user_handle TEXT').run().catch(() => {});
 }
 async function verifyWebAuthnClient(raw,expectedType,challenge,origin){
   const client=JSON.parse(new TextDecoder().decode(raw));
@@ -2646,7 +2650,7 @@ export default {
           if(!credentialId||credentialId.length>2048)return json({error:'invalid credential id'},401);
           const stored=await env.DB.prepare('SELECT * FROM passkey_credentials WHERE credential_id=? AND revoked_at IS NULL').bind(credentialId).first();
           if(!stored)return json({error:'passkey not found or revoked'},401);
-          if(response.userHandle){const handle=b64url(fromB64url(response.userHandle));if(handle!==b64url(enc.encode(String(stored.user_id))))return json({error:'passkey user handle mismatch'},401)}
+          if(response.userHandle){const handle=b64url(fromB64url(response.userHandle)),want=stored.user_handle||b64url(enc.encode(String(stored.user_id)));if(handle!==want)return json({error:'passkey user handle mismatch'},401)}
           const authData=fromB64url(response.authenticatorData),sig=fromB64url(response.signature);
           const rp=await verifyRpHash(authData,url.hostname);
           const clientHash=new Uint8Array(await crypto.subtle.digest('SHA-256',clientRaw));
@@ -2745,9 +2749,12 @@ export default {
         await ensurePasskeys(env);
         await env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(now()).run();
         const challenge=b64url(crypto.getRandomValues(new Uint8Array(32))),expires=new Date(Date.now()+5*60*1000).toISOString();
-        await env.DB.prepare("INSERT INTO passkey_challenges (challenge,user_id,purpose,expires_at) VALUES (?,?,'register',?)").bind(challenge,me.id,expires).run();
+        // مقبض المستخدم عشوائي لكل محاولة: مفتاح يتيمه على الجهاز لنفس الحساب ما يمنعش التسجيل الجديد
+        // (خطأ InvalidStateError كان بيحصل لأن المقبض كان ثابت = رقم المستخدم).
+        const userHandle=b64url(crypto.getRandomValues(new Uint8Array(16)));
+        await env.DB.prepare("INSERT INTO passkey_challenges (challenge,user_id,purpose,expires_at,user_handle) VALUES (?,?,'register',?,?)").bind(challenge,me.id,expires,userHandle).run();
         const existing=await env.DB.prepare('SELECT credential_id,transports FROM passkey_credentials WHERE user_id=? AND revoked_at IS NULL').bind(me.id).all();
-        return json({challenge,rp:{id:url.hostname,name:'MIRṢAD — مرصد'},user:{id:b64url(enc.encode(String(me.id))),name:me.email,displayName:me.name},
+        return json({challenge,rp:{id:url.hostname,name:'MIRṢAD — مرصد'},user:{id:userHandle,name:me.email,displayName:me.name},
           pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],timeout:60000,attestation:'none',
           authenticatorSelection:{residentKey:'required',requireResidentKey:true,userVerification:'required'},
           excludeCredentials:existing.results.map(x=>({type:'public-key',id:x.credential_id,transports:String(x.transports||'').split(',').filter(Boolean)}))});
@@ -2775,8 +2782,9 @@ export default {
           const transports=Array.isArray(response.transports)?response.transports.filter(x=>['usb','nfc','ble','internal','hybrid'].includes(x)).join(','):'';
           const consumed=await env.DB.prepare("UPDATE passkey_challenges SET consumed_at=datetime('now') WHERE challenge=? AND consumed_at IS NULL").bind(challenge.challenge).run();
           if(Number(consumed.meta.changes)!==1)return json({error:'challenge already consumed'},401);
-          await env.DB.prepare('INSERT INTO passkey_credentials (credential_id,user_id,public_key,algorithm,sign_count,transports,label) VALUES (?,?,?,?,?,?,?)')
-            .bind(credentialId,me.id,JSON.stringify(jwk),algorithm,rp.signCount,transports,label).run();
+          const storedHandle=challenge.user_handle||b64url(enc.encode(String(me.id)));
+          await env.DB.prepare('INSERT INTO passkey_credentials (credential_id,user_id,public_key,algorithm,sign_count,transports,label,user_handle) VALUES (?,?,?,?,?,?,?,?)')
+            .bind(credentialId,me.id,JSON.stringify(jwk),algorithm,rp.signCount,transports,label,storedHandle).run();
           await audit(env,me.email,'auth.passkey_register','passkey_credentials',credentialId.slice(0,14),label);
           return json({ok:true,label,credential_id:credentialId.slice(0,14)},201);
         }catch(e){return json({error:'Passkey registration failed: '+String(e.message||e)},400)}
@@ -2992,6 +3000,16 @@ export default {
           state,
         });
         return json({ url: 'https://accounts.google.com/o/oauth2/v2/auth?' + p.toString(), connected: !!(await getSetting(env, 'youtube_refresh_token')) });
+      }
+
+      // إعادة ضبط مفاتيح المرور للمالك: يلغي كل المفاتيح المسجلة ويمسح التحديات العالقة.
+      if (path === '/api/admin/passkeys/reset' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        await ensurePasskeys(env);
+        const r = await env.DB.prepare("UPDATE passkey_credentials SET revoked_at=datetime('now') WHERE user_id=? AND revoked_at IS NULL").bind(me.id).run();
+        await env.DB.prepare('DELETE FROM passkey_challenges WHERE user_id=?').bind(me.id).run();
+        await audit(env, me.email, 'auth.passkey_reset', 'passkey_credentials', null, String(Number(r.meta.changes) || 0));
+        return json({ ok: true, revoked: Number(r.meta.changes) || 0 });
       }
 
       // تسجيل كود استرجاع (للمالك): الصفحة بتولّد الكود في المتصفح وتبعت الـhash بس، فالسر ما بيمشيش في الشبكة.
@@ -6761,7 +6779,8 @@ button{width:100%;padding:12px;border:1px solid var(--gold);border-radius:10px;b
 <div class="badge">MIRSAD PLATFORM</div>
 <h1>تسجيل البصمة</h1>
 <p id="msg">جارٍ التحقق…</p>
-<div id="step1" style="display:none"><button id="regbtn" onclick="register()">سجّل البصمة أو مفتاح المرور</button></div>
+<div id="step1" style="display:none"><button id="regbtn" onclick="register()">سجّل البصمة أو مفتاح المرور</button>
+<button id="resetbtn" onclick="resetKeys()" style="background:#0e1a33;border-color:#243a66;font-size:13px">امسح المفاتيح القديمة وابدأ من جديد</button></div>
 <div id="step0" style="display:none;margin-top:16px;border-top:1px solid #243a66;padding-top:14px;text-align:right">
 <div class="warn">لو معاك كود استرجاع جاهز (مثلاً من الخزنة)، اكتبه هنا مرة واحدة. اللي بيتحفظ هو ال-hash بس.</div>
 <input id="inpcode" placeholder="كود الاسترجاع" style="width:100%;padding:11px;border-radius:10px;border:1px solid #243a66;background:#0e1a33;color:#eef1fa;font-size:15px;text-align:center;letter-spacing:1px;margin-top:8px">
@@ -6797,7 +6816,24 @@ async function register(){
   if(!v.ok)throw new Error(j.error||('HTTP '+v.status));
   await makeRecovery();
   say('تم تسجيل البصمة.');
- }catch(e){say('تعذر التسجيل: '+String(e.message||e));b.disabled=false}
+ }catch(e){say('تعذر التسجيل: '+friendly(e));b.disabled=false}
+}
+function friendly(e){
+ var n=String((e&&e.name)||''),m=String((e&&e.message)||e);
+ if(n==='InvalidStateError'||m.indexOf('already registered')>-1)return 'الموبايل فيه مفتاح قديم لنفس الحساب مش متسجل عندنا. اضغط "امسح المفاتيح القديمة وابدأ من جديد" وجرّب. لو رجع نفس الكلام، امسح المفتاح من إعدادات الجهاز الأول.';
+ if(n==='NotAllowedError')return 'ما تمّش التحقق في الوقت المحدد. جرّب تاني وخلّي البصمة جاهزة.';
+ if(n==='SecurityError')return 'المتصفح رفض العملية. اتأكد إنك فاتح الصفحة على نفس الدومين بالظبط.';
+ return m;
+}
+async function resetKeys(){
+ if(!confirm('هيمسح كل المفاتيح المسجلة على السيرفر. نكمل؟'))return;
+ try{
+  var r=await fetch('/api/admin/passkeys/reset',{method:'POST',headers:hdr(),body:'{}'});
+  var j=await r.json().catch(function(){return{}});
+  if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+  say('اتمسح '+(j.revoked||0)+' مفتاح من السيرفر. سجّل البصمة من جديد.');
+  setTimeout(function(){location.reload()},1200);
+ }catch(e){say('تعذر المسح: '+String(e.message||e))}
 }
 async function makeRecovery(){
  var st=await (await fetch('/api/admin/recovery-code',{headers:hdr()})).json().catch(function(){return{}});
