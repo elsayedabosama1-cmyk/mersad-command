@@ -383,6 +383,7 @@ function shellWire(){
  var m=q('#menu');if(m)m.onclick=function(){document.body.classList.toggle('open')};
  var b=q('#bd');if(b)b.onclick=function(){document.body.classList.remove('open')};
  document.addEventListener('keydown',function(e){if(e.key==='Escape')document.body.classList.remove('open')});
+ document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='k'){e.preventDefault();var h=q('#hq');if(h){h.focus();h.select()}else{location.hash='#/search/';}}});
  var tb=q('#themebtn');if(tb)tb.onclick=themeToggle;
  var bl=q('#bell');if(bl)bl.onclick=function(){
   var w=ST.dash&&ST.dash.waiting?ST.dash.waiting.length:null;
