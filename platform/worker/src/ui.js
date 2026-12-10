@@ -266,6 +266,25 @@ function netReason(e){
  return m||String(e);
 }
 // تصغير الصور في المتصفح قبل الرفع: صورة الموبايل الكبيرة هي اللي بتقطّع الرفع.
+function cropImg(f,fit){
+ var R={'4:5':[1080,1350],'1:1':[1080,1080],'1.91:1':[1080,566]}[fit];
+ if(!R||!f||!/^image\//.test(f.type||''))return shrinkImg(f);
+ return new Promise(function(res){
+  var img=new Image(),url=URL.createObjectURL(f);
+  img.onload=function(){try{
+   var w=img.naturalWidth,h=img.naturalHeight,tr=R[0]/R[1],sw=w,sh=h;
+   if(w/h>tr)sw=Math.round(h*tr);else sh=Math.round(w/tr);
+   var c=document.createElement('canvas');c.width=R[0];c.height=R[1];
+   var x=c.getContext('2d');x.imageSmoothingQuality='high';
+   x.drawImage(img,Math.round((w-sw)/2),Math.round((h-sh)/2),sw,sh,0,0,R[0],R[1]);
+   c.toBlob(function(bl){URL.revokeObjectURL(url);
+    if(!bl)return res(f);
+    res(new File([bl],(f.name||'photo').replace(/\.[^.]+$/,'')+'.jpg',{type:'image/jpeg'}));},'image/jpeg',0.9);
+  }catch(e){URL.revokeObjectURL(url);res(f)}};
+  img.onerror=function(){URL.revokeObjectURL(url);res(f)};
+  img.src=url;
+ });
+}
 function shrinkImg(f){
  return new Promise(function(res){
   try{
@@ -515,7 +534,10 @@ function composeView(key){
    '<div class="sub" style="margin-top:4px">'+(ok?'الصفحة مربوطة والرمز عليه CREATE_CONTENT. اللي هتنشره هنا بيروح على الصفحات اللي بتعلّم عليها، وضغطة النشر هي موافقتك.':'الصفحة مش مربوطة: '+esc((page&&page.reason)||'السبب غير معروف')+' — تقدر تكتب وتشوف المعاينة، والنشر هيترفض بسببه.')+'</div>'+
    '<label>النص</label><textarea id="cpText" rows="6" placeholder="اكتب المنشور..."></textarea>'+
    '<label>صور (لحد ١٠ صور، مجموع ٤٠ ميجا)</label><input id="cpImg" type="file" accept="image/*" multiple>'+
+   '<label>مقاس الصور (بيتظبط قبل الرفع)</label><select id="cpFit"><option value="">بدون تعديل (الأصل)</option><option value="4:5">٤:٥ طولي (1080×1350)</option><option value="1:1">١:١ مربع (1080×1080)</option><option value="1.91:1">١٫٩١:١ عرضي (1080×566)</option></select>'+
    '<label>فيديو (ملف واحد، لحد ٩٥ ميجا)</label><input id="cpVid" type="file" accept="video/*">'+
+   '<label>رابط (اختياري، للمنشور النصي بيظهر كمعاينة، ومع الصور بيتضاف لآخر النص)</label><input id="cpLink" type="url" inputmode="url" placeholder="https://...">'+
+   '<label>تعليق أول بعد النشر (اختياري، للنص والصور)</label><textarea id="cpFirst" rows="2" placeholder="مثلا: الرابط الكامل أو الهاشتاجات"></textarea>'+
    '<div class="btns"><button class="ghost" data-act="ai" data-v="titles">اقترح عناوين</button>'+
    '<button class="ghost" data-act="ai" data-v="hashtags">اقترح هاشتاجات</button>'+
    '<button class="ghost" data-act="ai" data-v="rewrite">أعد الصياغة</button></div>'+
@@ -2489,6 +2511,8 @@ document.addEventListener('click',function(ev){
   if(!tx2.trim()&&(!imgs||!imgs.length)&&!vid){toast('اكتب نص أو ضيف صورة أو فيديو الأول',1);return}
   if(vid&&imgs&&imgs.length){toast('فيسبوك مش بيقبل صور وفيديو في نفس المنشور: اختار واحد',1);return}
   var list=imgs?[].slice.call(imgs):[];
+  var lk=((q('#cpLink')||{}).value||'').trim(),fc=((q('#cpFirst')||{}).value||'').trim(),fit=(q('#cpFit')||{}).value||'';
+  if(lk&&!/^https?:\/\/[^\s]+$/i.test(lk)){toast('الرابط لازم يبدأ بـ https://',1);return}
   var ck0=Date.now().toString(36)+Math.random().toString(36).slice(2,10);
   var hd={authorization:'Bearer '+token()};
   var results=keys.map(function(k){return {key:k,name:names[k]||k,state:'wait'}});
@@ -2504,7 +2528,7 @@ document.addEventListener('click',function(ev){
    results.forEach(function(r){
     h+='<div style="border-top:1px solid #1b2b4c;padding:7px 0"><div style="font-weight:600">'+esc(r.name)+'</div>';
     if(r.state==='ok'){
-     h+='<div class="sub" style="word-break:break-all">اتنشر: <a href="'+esc(r.url||'')+'" target="_blank" rel="noreferrer">'+esc(r.url||'')+'</a>'+(r.duplicate?' (كان اتنشر قبل كده)':'')+'</div>'+
+     h+='<div class="sub" style="word-break:break-all">اتنشر: <a href="'+esc(r.url||'')+'" target="_blank" rel="noreferrer">'+esc(r.url||'')+'</a>'+(r.duplicate?' (كان اتنشر قبل كده)':'')+(r.fc==='ok'?' · التعليق الأول اتنشر':(r.fc&&r.fc!=='ok'?' · التعليق الأول فشل: '+esc(r.fc):''))+'</div>'+
       (r.fbPostId?'<button class="chip" data-act="compose-delete" data-id="'+esc(String(r.fbPostId))+'" data-key="'+esc(r.key)+'">احذف من '+esc(r.name)+'</button>':'');
     }else if(r.state==='fail'){
      h+='<div class="sub" style="color:#ff8a8a">فشل: '+esc(r.reason||'سبب غير معروف')+'</div>';
@@ -2521,6 +2545,7 @@ document.addEventListener('click',function(ev){
    var ck=ck0+'-'+key,tried=false;
    function once(){
     var fd=new FormData();fd.append('key',key);fd.append('text',tx2);fd.append('ck',ck);
+    if(lk)fd.append('link',lk);if(fc)fd.append('first_comment',fc);
     for(var i=0;i<files.length;i++)fd.append('images',files[i],files[i].name||('image'+i+'.jpg'));
     return uploadWithTimeout('/api/compose/publish',{method:'POST',headers:hd,body:fd},120000).then(parse);
    }
@@ -2533,13 +2558,13 @@ document.addEventListener('click',function(ev){
    return uploadWithTimeout('/api/compose/video?key='+encodeURIComponent(key)+'&text='+encodeURIComponent(tx2)+'&name='+encodeURIComponent(vid.name),{method:'POST',headers:Object.assign({'content-type':vid.type||'video/mp4'},hd),body:vid},180000).then(parse);
   }
   b.disabled=true;draw();
-  Promise.all(list.map(shrinkImg)).then(function(files){
+  Promise.all(list.map(function(f){return fit?cropImg(f,fit):shrinkImg(f)})).then(function(files){
    var i=0;
    function step(){
     if(i>=results.length)return Promise.resolve();
     var r=results[i++];r.state='run';draw();
     var p=vid?sendVideo(r.key):sendTo(r.key,files);
-    return p.then(function(j){r.state='ok';r.url=j.url||'';r.fbPostId=j.fbPostId||'';r.duplicate=!!j.duplicate;draw();return step()},
+    return p.then(function(j){r.state='ok';r.url=j.url||'';r.fbPostId=j.fbPostId||'';r.duplicate=!!j.duplicate;r.fc=j.firstComment||'';draw();return step()},
       function(e){r.state='fail';r.reason=netReason(e);draw();return step()});
    }
    return step().then(function(){

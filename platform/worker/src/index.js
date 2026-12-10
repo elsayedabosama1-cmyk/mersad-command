@@ -3360,11 +3360,14 @@ export default {
         await fbTrace(env, me.email, 'parsed', 'images=' + form.getAll('images').length + ' textlen=' + String(form.get('text') || '').length);
         const destKey = String(form.get('key') || '');
         const text = String(form.get('text') || '').trim().slice(0, 6000);
+        const link = String(form.get('link') || '').trim().slice(0, 2000);
+        if (link && !/^https?:\/\/\S+$/i.test(link)) return json({ error: 'الرابط لازم يبدأ بـ https://' }, 400);
+        const firstComment = String(form.get('first_comment') || '').trim().slice(0, 8000);
         const images = form.getAll('images').filter((f) => f && typeof f === 'object' && f.size > 0);
         const dest = await env.DB.prepare('SELECT * FROM destinations WHERE key = ?').bind(destKey).first();
         if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
         if (dest.kind !== 'facebook_page') return json({ error: 'الإنشاء المباشر متاح لصفحات فيسبوك بس' }, 409);
-        if (!text && !images.length) return json({ error: 'اكتب نص أو ضيف صورة الأول' }, 400);
+        if (!text && !images.length && !link) return json({ error: 'اكتب نص أو ضيف صورة الأول' }, 400);
         if (images.length > 10) return json({ error: 'فيسبوك بيقبل ١٠ صور كحد أقصى في المنشور الواحد' }, 400);
         const totalBytes = images.reduce((n, f) => n + (f.size || 0), 0);
         if (totalBytes > 40 * 1024 * 1024) return json({ error: 'مجموع الصور أكبر من ٤٠ ميجا. قلّل عدد الصور أو صغّرها.' }, 413);
@@ -3410,7 +3413,7 @@ export default {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
               body: JSON.stringify({
-                message: text,
+                message: link ? (text ? text + '\n\n' + link : link) : text,
                 attached_media: mediaIds.map((id) => ({ media_fbid: id })),
                 access_token: page.access_token,
               }),
@@ -3427,7 +3430,7 @@ export default {
             const fr = await fetch(FB_API + '/' + pid + '/feed', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ message: text, access_token: page.access_token }),
+              body: JSON.stringify(Object.assign({ message: text, access_token: page.access_token }, link ? { link } : {})),
             });
             const fj = await fr.json().catch(() => ({}));
             if (!fr.ok || fj.error || !fj.id) {
@@ -3439,7 +3442,23 @@ export default {
           }
           const fbUrl = 'https://www.facebook.com/' + String(extId);
           const postId = await composeDone(env, me, dest, itemId, extId, fbUrl, images.length ? 'photos' : 'text');
-          return json({ ok: true, postId, itemId, fbPostId: String(extId), external: true, platform: 'facebook', url: fbUrl }, 201);
+          // التعليق الأول: لو فشل المنشور نفسه بيفضل منشور، وبنرجّع السبب بس.
+          let firstCommentState = '';
+          if (firstComment) {
+            try {
+              const cr = await fetch(FB_API + '/' + encodeURIComponent(String(extId)) + '/comments', {
+                method: 'POST',
+                headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ message: firstComment, access_token: page.access_token }),
+              });
+              const cj = await cr.json().catch(() => ({}));
+              firstCommentState = (cr.ok && cj.id) ? 'ok' : String((cj.error && cj.error.message) || ('HTTP ' + cr.status)).slice(0, 200);
+            } catch (e) {
+              firstCommentState = String((e && e.message) || e).slice(0, 200);
+            }
+            await fbTrace(env, me.email, 'first_comment', firstCommentState === 'ok' ? 'ok' : 'fail');
+          }
+          return json({ ok: true, postId, itemId, fbPostId: String(extId), external: true, platform: 'facebook', url: fbUrl, firstComment: firstCommentState }, 201);
         } catch (e) {
           const why = String((e && e.message) || e);
           await fbTrace(env, me.email, 'exception', why.slice(0, 150));
