@@ -2739,8 +2739,8 @@ export default {
           });
           const j = await r.json().catch(() => ({}));
           if (!r.ok || !j.refresh_token) return ytDonePage('ما تمّش الربط', 'جوجل ما رجّعتش تصريح دائم: ' + String(j.error || r.status), false);
-          await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind('youtube_refresh_token', String(j.refresh_token)).run();
-          await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind('youtube_refresh_at', now()).run();
+          await setSetting(env, 'youtube_refresh_token', String(j.refresh_token));
+          await setSetting(env, 'youtube_refresh_at', now());
           await audit(env, 'youtube-oauth', 'youtube.connected', 'app_settings', null, 'refresh token stored');
           return ytDonePage('تم ربط القناة', 'مرصد بقى قادر ينشر على قناة يوتيوب. تقدر تقفل الصفحة وترجع للوحة.', true);
         } catch (e) {
@@ -2765,14 +2765,14 @@ export default {
         if (fails >= 10) return json({ error: 'too many attempts, try later' }, 429);
         const got = await sha256hex(raw);
         if (got !== String(hashRow.value)) {
-          await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind('recovery_fails', JSON.stringify({ n: fails + 1, at: since })).run();
+          await setSetting(env, 'recovery_fails', JSON.stringify({ n: fails + 1, at: since }));
           await audit(env, 'anonymous', 'auth.recovery_fail', 'app_settings', null, null).catch(() => {});
           return fail('invalid recovery code');
         }
         const owner = await env.DB.prepare("SELECT id, email, name, role FROM users WHERE role = 'owner' AND active = 1 ORDER BY id LIMIT 1").first();
         if (!owner) return json({ error: 'owner not found' }, 404);
-        await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind('recovery_code_used_at', now()).run();
-        await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind('recovery_fails', '{}').run();
+        await setSetting(env, 'recovery_code_used_at', now());
+        await setSetting(env, 'recovery_fails', '{}');
         const s = await openSession(env, owner, 'auth.recovery_code');
         return json({ token: s.token, expires_at: s.expires_at, session_days: SESSION_DAYS, user: { id: owner.id, email: owner.email, name: owner.name, role: owner.role }, note: 'الكود اتحرق. بعد الدخول سجّل بصمة جديدة وكود استرجاع جديد.' });
       }
@@ -3068,7 +3068,7 @@ export default {
           h = await sha256hex(plain);
         }
         if (!/^[0-9a-f]{64}$/.test(h)) return json({ error: 'hash must be sha256 hex' }, 400);
-        await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind('recovery_code_hash', h).run();
+        await setSetting(env, 'recovery_code_hash', h);
         await env.DB.prepare("DELETE FROM app_settings WHERE key IN ('recovery_code_used_at','recovery_fails')").run();
         await audit(env, me.email, 'auth.recovery_code_set', 'app_settings', null, null);
         return json({ ok: true });
