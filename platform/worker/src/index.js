@@ -3956,6 +3956,79 @@ export default {
             return json({ok:true,id:entityId,status:'pending_review'},201);
           } catch(e) { return json({error:'الكيان موجود بالفعل أو تعذر حفظه'},409); }
         }
+
+        if(path==='/api/intel/graph/mentions/extract'&&method==='POST'){
+          if(!canEditGraph)return json({error:'editor permission required'},403);
+          const itemId=Number(body.item_id),item=await env.DB.prepare('SELECT id,title,body FROM content_items WHERE id=?').bind(itemId).first();
+          if(!item)return json({error:'content item not found'},404);
+          const textValue=String(item.title||'')+'\n'+String(item.body||'');
+          const {results:entities}=await env.DB.prepare(`SELECT e.id,e.name,e.aliases FROM intel_graph_entities e
+            JOIN intel_graph_entity_review r ON r.entity_id=e.id
+            WHERE e.merged_into IS NULL AND r.status='accepted'`).all();
+          const found=[];
+          for(const entity of entities){
+            const forms=[entity.name,...String(entity.aliases||'').split('|').map(x=>x.trim()).filter(Boolean)];
+            const hit=forms.find(x=>x&&textValue.includes(x));
+            if(!hit)continue;
+            const ins=await env.DB.prepare('INSERT OR IGNORE INTO intel_graph_mentions (entity_id,item_id,surface) VALUES (?,?,?)').bind(entity.id,itemId,hit).run();
+            if(Number(ins.meta.changes)===1)found.push({entity_id:entity.id,name:entity.name,surface:hit});
+          }
+          await audit(env,me.email,'intel.graph.mentions.extract','content_items',itemId,'matched '+found.length);
+          return json({ok:true,item_id:itemId,mentions:found,note:'مطابقة حرفية للأسماء والأسماء البديلة فقط؛ لا تعني إثبات علاقة أو حقيقة.'});
+        }
+        if((m=path.match(/^\/api\/intel\/graph\/entities\/(\d+)\/merge$/))&&method==='POST'){
+          if(me.role!=='owner')return json({error:'owner permission required'},403);
+          const sourceId=Number(m[1]),targetId=Number(body.target_id),note=String(body.note||'').trim().slice(0,1000);
+          if(!targetId||sourceId===targetId||!note)return json({error:'كيان مستهدف مختلف وملاحظة الدمج مطلوبان'},400);
+          const rows=await env.DB.prepare(`SELECT e.*,COALESCE(r.status,'pending_review') AS review_status
+            FROM intel_graph_entities e LEFT JOIN intel_graph_entity_review r ON r.entity_id=e.id WHERE e.id IN (?,?)`).bind(sourceId,targetId).all();
+          const source=rows.results.find(x=>x.id===sourceId),target=rows.results.find(x=>x.id===targetId);
+          if(!source||!target)return json({error:'entity not found'},404);
+          if(source.kind!==target.kind||source.merged_into||target.merged_into||source.review_status!=='accepted'||target.review_status!=='accepted')
+            return json({error:'لا يمكن الدمج إلا بين كيانين مقبولين من النوع نفسه وغير مدمجين'},409);
+          const aliases=new Set([...String(target.aliases||'').split('|'),...String(source.aliases||'').split('|'),source.name].map(x=>x.trim()).filter(Boolean));
+          aliases.delete(target.name);
+          await env.DB.batch([
+            env.DB.prepare('UPDATE intel_graph_entities SET aliases=? WHERE id=?').bind([...aliases].join('|'),targetId),
+            env.DB.prepare(`UPDATE intel_graph_relationships SET status='rejected',reviewed_by=?,reviewed_at=datetime('now'),review_note=?
+              WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)`).bind(me.email,'علاقة داخلية نتجت عن دمج الكيانين: '+note,sourceId,targetId,targetId,sourceId),
+            env.DB.prepare('UPDATE intel_graph_relationships SET from_id=? WHERE from_id=? AND to_id<>?').bind(targetId,sourceId,targetId),
+            env.DB.prepare('UPDATE intel_graph_relationships SET to_id=? WHERE to_id=? AND from_id<>?').bind(targetId,sourceId,targetId),
+            env.DB.prepare('INSERT OR IGNORE INTO intel_graph_mentions (entity_id,item_id,surface) SELECT ?,item_id,surface FROM intel_graph_mentions WHERE entity_id=?').bind(targetId,sourceId),
+            env.DB.prepare('DELETE FROM intel_graph_mentions WHERE entity_id=?').bind(sourceId),
+            env.DB.prepare('UPDATE intel_graph_evidence SET entity_id=? WHERE entity_id=?').bind(targetId,sourceId),
+            env.DB.prepare('UPDATE intel_graph_entities SET merged_into=? WHERE id=?').bind(targetId,sourceId)
+          ]);
+          await audit(env,me.email,'intel.graph.entity.merge','intel_graph_entities',sourceId,'into '+targetId+': '+note);
+          return json({ok:true,merged:sourceId,into:targetId,aliases:[...aliases]});
+        }
+        if((m=path.match(/^\/api\/intel\/graph\/entities\/(\d+)\/split$/))&&method==='POST'){
+          if(me.role!=='owner')return json({error:'owner permission required'},403);
+          const sourceId=Number(m[1]),name=String(body.name||'').trim().slice(0,180),note=String(body.note||'').trim().slice(0,1000);
+          const mentionIds=Array.isArray(body.mention_ids)?body.mention_ids.map(Number).filter(x=>Number.isInteger(x)&&x>0).slice(0,100):[];
+          const itemId=Number(body.item_id)||null,urlRef=String(body.source_url||'').trim();
+          const source=await env.DB.prepare(`SELECT e.*,COALESCE(r.status,'pending_review') AS review_status FROM intel_graph_entities e
+            LEFT JOIN intel_graph_entity_review r ON r.entity_id=e.id WHERE e.id=? AND e.merged_into IS NULL`).bind(sourceId).first();
+          if(!source)return json({error:'entity not found'},404);
+          if(source.review_status!=='accepted'||!name||!note||!mentionIds.length||(!itemId&&!/^https?:\/\//i.test(urlRef)))
+            return json({error:'كيان مقبول واسم جديد وسبب ومجموعة إشارات ودليل مطلوبون'},400);
+          const marks=mentionIds.map(()=>'?').join(',');
+          const count=await env.DB.prepare('SELECT count(*) AS n FROM intel_graph_mentions WHERE entity_id=? AND id IN ('+marks+')').bind(sourceId,...mentionIds).first();
+          if(Number(count.n)!==mentionIds.length)return json({error:'بعض الإشارات لا تخص الكيان الأصلي'},400);
+          if(itemId&&!await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first())return json({error:'evidence item not found'},404);
+          try{
+            const ins=await env.DB.prepare('INSERT INTO intel_graph_entities (kind,name,aliases,notes,created_by) VALUES (?,?,?,?,?)')
+              .bind(source.kind,name,String(body.aliases||'').slice(0,1000),note,me.email).run();
+            const newId=ins.meta.last_row_id;
+            await env.DB.batch([
+              env.DB.prepare("INSERT INTO intel_graph_entity_review (entity_id,status) VALUES (?,'pending_review')").bind(newId),
+              env.DB.prepare('INSERT INTO intel_graph_evidence (entity_id,item_id,source_url,excerpt,created_by) VALUES (?,?,?,?,?)').bind(newId,itemId,urlRef||null,note,me.email),
+              env.DB.prepare('UPDATE intel_graph_mentions SET entity_id=? WHERE entity_id=? AND id IN ('+marks+')').bind(newId,sourceId,...mentionIds)
+            ]);
+            await audit(env,me.email,'intel.graph.entity.split','intel_graph_entities',sourceId,'new '+newId+': '+note);
+            return json({ok:true,id:newId,status:'pending_review',moved_mentions:mentionIds.length},201);
+          }catch(e){return json({error:'تعذر إنشاء الكيان المنفصل؛ ربما الاسم مستخدم بالفعل'},409)}
+        }
         if ((m=path.match(/^\/api\/intel\/graph\/entities\/(\d+)\/review$/)) && method==='POST') {
           if (!canEditGraph) return json({error:'editor permission required'},403);
           const id=Number(m[1]),decision=String(body.decision||''),note=String(body.note||'').trim().slice(0,1000);
