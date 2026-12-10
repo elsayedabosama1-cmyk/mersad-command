@@ -5288,7 +5288,7 @@ export default {
         const q=String(url.searchParams.get('q')||'').trim().slice(0,120);
         if(q.length<2)return json({ok:false,reason:'اكتب حرفين على الأقل.'},400);
         await ensureIntelWarnings(env); await ensureIntelGraph(env);
-        await ensureIntelCoverage(env); await ensureIntelCases(env);
+        await ensureIntelCoverage(env); await ensureIntelCases(env); await ensureModules(env);
         const page=Math.max(1,Math.min(10000,Number(url.searchParams.get('page'))||1));
         const limit=Math.max(5,Math.min(100,Number(url.searchParams.get('limit'))||20));
         const offset=(page-1)*limit,like='%'+q+'%';
@@ -5312,53 +5312,64 @@ export default {
         const cw=cWhere.join(' AND ');
         const content=await safeAll(env,`SELECT id,title,status,kind,created_at,source_name FROM content_items WHERE ${cw} ORDER BY created_at ${sort} LIMIT ? OFFSET ?`,...cArgs,limit,offset);
         const contentN=await safeFirst(env,`SELECT count(*) AS n FROM content_items WHERE ${cw}`,...cArgs);
-        push('content','المحتوى',contentN&&contentN.n,content.map(r=>({id:r.id,label:r.title||('محتوى #'+r.id),sub:String(r.kind||'')+' · '+String(r.status||'')+' · '+String(r.created_at||'').slice(0,10)})),'#/content');
+        push('content','المحتوى',contentN&&contentN.n,content.map(r=>({id:r.id,label:r.title||('محتوى #'+r.id),sub:String(r.kind||'')+' · '+String(r.status||'')+' · '+String(r.created_at||'').slice(0,10),route:'#/content/'+r.id})),'#/content');
         const nWhere=['(title LIKE ? OR source_name LIKE ?)'],nArgs=[like,like];
         if(from){nWhere.push('date(published_at)>=date(?)');nArgs.push(from)}
         if(to){nWhere.push('date(published_at)<=date(?)');nArgs.push(to)}
         if(source){nWhere.push('source_name LIKE ?');nArgs.push('%'+source+'%')}
-        if(platform)nWhere.push('1=1');
+
         const nw=nWhere.join(' AND ');
         const news=await safeAll(env,`SELECT id,title,source_name,published_at FROM news_items WHERE ${nw} ORDER BY published_at ${sort} LIMIT ? OFFSET ?`,...nArgs,limit,offset);
         const newsN=await safeFirst(env,`SELECT count(*) AS n FROM news_items WHERE ${nw}`,...nArgs);
-        push('news','الأخبار',newsN&&newsN.n,news.map(r=>({id:r.id,label:r.title,sub:String(r.source_name||'')+' · '+String(r.published_at||'').slice(0,16)})),'#/news');
+
+        const iWhere=['(title LIKE ? OR caption LIKE ? OR publisher LIKE ?)'],iArgs=[like,like,like];
+        if(platform){iWhere.push('platform=?');iArgs.push(platform)}
+        if(from){iWhere.push('date(COALESCE(published_at,fetched_at))>=date(?)');iArgs.push(from)}
+        if(to){iWhere.push('date(COALESCE(published_at,fetched_at))<=date(?)');iArgs.push(to)}
+        if(source){iWhere.push('publisher LIKE ?');iArgs.push('%'+source+'%')}
+        if(status){iWhere.push('state=?');iArgs.push(status)}
+        const iw=iWhere.join(' AND ');
+        const intakeRows=await safeAll(env,`SELECT id,title,publisher,platform,state,published_at FROM intake WHERE ${iw} ORDER BY fetched_at ${sort} LIMIT ? OFFSET ?`,...iArgs,limit,offset);
+        const intakeN=await safeFirst(env,`SELECT count(*) AS n FROM intake WHERE ${iw}`,...iArgs);
+        push('intake','مواد الرصد والاستقبال',intakeN&&intakeN.n,intakeRows.map(r=>({id:r.id,label:r.title||('مادة رصد #'+r.id),sub:String(r.publisher||'')+' · '+String(r.platform||'')+' · '+String(r.state||''),route:'#/radar'})),'#/radar');
+        push('news','الأخبار',newsN&&newsN.n,news.map(r=>({id:r.id,label:r.title,sub:String(r.source_name||'')+' · '+String(r.published_at||'').slice(0,16),route:'#/news'})),'#/news');
         const clWhere=['text LIKE ?'],clArgs=[like];if(status){clWhere.push('status=?');clArgs.push(status)}
         const clw=clWhere.join(' AND '),cl=await safeAll(env,`SELECT id,text,status FROM claims WHERE ${clw} ORDER BY id ${sort} LIMIT ? OFFSET ?`,...clArgs,limit,offset);
         const clN=await safeFirst(env,`SELECT count(*) AS n FROM claims WHERE ${clw}`,...clArgs);
-        push('claims','الادعاءات',clN&&clN.n,cl.map(r=>({id:r.id,label:String(r.text||'').slice(0,120),sub:String(r.status||'')})),'#/claims');
+        push('claims','الادعاءات',clN&&clN.n,cl.map(r=>({id:r.id,label:String(r.text||'').slice(0,120),sub:String(r.status||''),route:'#/claims/'+r.id})),'#/claims');
         const tkWhere=['body LIKE ?'],tkArgs=[like];if(status){tkWhere.push('status=?');tkArgs.push(status)}
         const tkw=tkWhere.join(' AND '),tk=await safeAll(env,`SELECT id,body,status,due_on FROM tasks WHERE ${tkw} ORDER BY id ${sort} LIMIT ? OFFSET ?`,...tkArgs,limit,offset);
         const tkN=await safeFirst(env,`SELECT count(*) AS n FROM tasks WHERE ${tkw}`,...tkArgs);
-        push('tasks','المهام',tkN&&tkN.n,tk.map(r=>({id:r.id,label:String(r.body||'').slice(0,120),sub:String(r.status||'')+(r.due_on?' · '+String(r.due_on).slice(0,10):'')})),'#/tasks');
+        push('tasks','المهام',tkN&&tkN.n,tk.map(r=>({id:r.id,label:String(r.body||'').slice(0,120),sub:String(r.status||'')+(r.due_on?' · '+String(r.due_on).slice(0,10):''),route:'#/tasks/'+r.id})),'#/tasks');
         const asWhere=['(name LIKE ? OR key LIKE ?)'],asArgs=[like,like];if(kind){asWhere.push('kind=?');asArgs.push(kind)}
         const asw=asWhere.join(' AND '),as=await safeAll(env,`SELECT key,name,kind FROM assets WHERE ${asw} ORDER BY name LIMIT ? OFFSET ?`,...asArgs,limit,offset);
         const asN=await safeFirst(env,`SELECT count(*) AS n FROM assets WHERE ${asw}`,...asArgs);
-        push('assets','الصفحات والأصول',asN&&asN.n,as.map(r=>({id:r.key,label:r.name,sub:String(r.kind||'')})),'#/assets');
+        push('assets','الصفحات والأصول',asN&&asN.n,as.map(r=>({id:r.key,label:r.name,sub:String(r.kind||''),route:'#/assets'})),'#/assets');
         const entWhere=['(e.name LIKE ? OR e.aliases LIKE ?)'],entArgs=[like,like];if(status)entWhere.push("COALESCE(rv.status,'pending_review')=?"),entArgs.push(status);
         const ew=entWhere.join(' AND ');
         const entities=await safeAll(env,`SELECT e.id,e.name,e.kind,COALESCE(rv.status,'pending_review') AS status FROM intel_graph_entities e LEFT JOIN intel_graph_entity_review rv ON rv.entity_id=e.id WHERE ${ew} ORDER BY e.id DESC LIMIT ? OFFSET ?`,...entArgs,limit,offset);
         const entitiesN=await safeFirst(env,`SELECT count(*) AS n FROM intel_graph_entities e LEFT JOIN intel_graph_entity_review rv ON rv.entity_id=e.id WHERE ${ew}`,...entArgs);
-        push('entities','كيانات الرسم المعرفي',entitiesN&&entitiesN.n,entities.map(r=>({id:r.id,label:r.name,sub:r.kind+' · '+r.status})),'#/intel');
+        push('entities','كيانات الرسم المعرفي',entitiesN&&entitiesN.n,entities.map(r=>({id:r.id,label:r.name,sub:r.kind+' · '+r.status,route:'#/intel'})),'#/intel');
         const wWhere=['w.headline LIKE ?'],wArgs=[like];if(status&&['pending_review','confirmed','dismissed'].includes(status)){wWhere.push('w.status=?');wArgs.push(status)}
         const ww=wWhere.join(' AND ');
         const warns=await safeAll(env,`SELECT w.id,w.headline,w.level,w.status,t.title AS topic FROM early_warnings w JOIN intel_topics t ON t.id=w.topic_id WHERE ${ww} ORDER BY w.created_at ${sort} LIMIT ? OFFSET ?`,...wArgs,limit,offset);
         const warnsN=await safeFirst(env,`SELECT count(*) AS n FROM early_warnings w JOIN intel_topics t ON t.id=w.topic_id WHERE ${ww}`,...wArgs);
-        push('warnings','الإنذارات',warnsN&&warnsN.n,warns.map(r=>({id:r.id,label:r.headline,sub:r.level+' · '+r.status+' · '+r.topic})),'#/intel');
+        push('warnings','الإنذارات',warnsN&&warnsN.n,warns.map(r=>({id:r.id,label:r.headline,sub:r.level+' · '+r.status+' · '+r.topic,route:'#/intel'})),'#/intel');
         const gapWhere=['t.title LIKE ?'],gapArgs=[like];if(status&&['open','converted','dismissed'].includes(status)){gapWhere.push('g.status=?');gapArgs.push(status)}
         const gw=gapWhere.join(' AND ');
         const gaps=await safeAll(env,`SELECT g.id,t.title,g.status,g.score FROM intel_coverage_gaps g JOIN intel_topics t ON t.id=g.topic_id WHERE ${gw} ORDER BY g.score DESC LIMIT ? OFFSET ?`,...gapArgs,limit,offset);
         const gapsN=await safeFirst(env,`SELECT count(*) AS n FROM intel_coverage_gaps g JOIN intel_topics t ON t.id=g.topic_id WHERE ${gw}`,...gapArgs);
-        push('gaps','فجوات التغطية',gapsN&&gapsN.n,gaps.map(r=>({id:r.id,label:r.title,sub:r.status+' · درجة '+r.score})),'#/intel');
+        push('gaps','فجوات التغطية',gapsN&&gapsN.n,gaps.map(r=>({id:r.id,label:r.title,sub:r.status+' · درجة '+r.score,route:'#/intel'})),'#/intel');
         const fuWhere=['f.body LIKE ?'],fuArgs=[like];if(status&&['open','sent','answered','closed'].includes(status)){fuWhere.push('f.status=?');fuArgs.push(status)}
         const fuw=fuWhere.join(' AND ');
         const followups=await safeAll(env,`SELECT f.id,f.body,f.status,f.kind FROM intel_followup_tasks f WHERE ${fuw} ORDER BY f.id ${sort} LIMIT ? OFFSET ?`,...fuArgs,limit,offset);
         const followupsN=await safeFirst(env,`SELECT count(*) AS n FROM intel_followup_tasks f WHERE ${fuw}`,...fuArgs);
-        push('followups','المتابعات',followupsN&&followupsN.n,followups.map(r=>({id:r.id,label:r.body,sub:r.kind+' · '+r.status})),'#/intel');
+        push('followups','المتابعات',followupsN&&followupsN.n,followups.map(r=>({id:r.id,label:r.body,sub:r.kind+' · '+r.status,route:'#/intel'})),'#/intel');
         const cases=await safeAll(env,`SELECT c.id,c.code,c.title,c.status FROM investigation_cases c JOIN investigation_members m ON m.case_id=c.id
           WHERE m.user_id=? AND (c.code LIKE ? OR c.title LIKE ? OR COALESCE(c.summary,'') LIKE ?) ORDER BY c.id ${sort} LIMIT ? OFFSET ?`,me.id,like,like,like,limit,offset);
         const casesN=await safeFirst(env,`SELECT count(*) AS n FROM investigation_cases c JOIN investigation_members m ON m.case_id=c.id
           WHERE m.user_id=? AND (c.code LIKE ? OR c.title LIKE ? OR COALESCE(c.summary,'') LIKE ?)`,me.id,like,like,like);
-        push('cases','القضايا المصرّح بها',casesN&&casesN.n,cases.map(r=>({id:r.id,label:r.code+' — '+r.title,sub:r.status})),'#/intel');
+        push('cases','القضايا المصرّح بها',casesN&&casesN.n,cases.map(r=>({id:r.id,label:r.code+' — '+r.title,sub:r.status,route:'#/intel'})),'#/intel');
         const total=groups.reduce((n,g)=>n+g.count,0);
         const probe=await safeFirst(env,'SELECT count(*) AS n FROM news_items');
         return json({ok:true,q,total,page,limit,has_more:groups.some(g=>g.has_more),filters:{from,to,status,source,author,platform,kind,sort},groups,db_ok:!!(probe&&Number(probe.n)>0),db_items:probe?Number(probe.n):null});
