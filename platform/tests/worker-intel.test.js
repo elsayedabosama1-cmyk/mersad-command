@@ -109,7 +109,7 @@ test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, pri
     const signed=joinBytes(authData,clientHash);
     const signature=new Uint8Array(await webcrypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keyPair.privateKey,signed));
     const assertion={credential:{id:b64url(credentialId),rawId:b64url(credentialId),type:'public-key',response:{
-      clientDataJSON:b64url(clientRaw),authenticatorData:b64url(authData),signature:b64url(signature)}}};
+      clientDataJSON:b64url(clientRaw),authenticatorData:b64url(authData),signature:b64url(signature),userHandle:b64url(new TextEncoder().encode(String(owner)))}}};
     r=await call(env,'','/api/auth/passkeys/login/verify',{method:'POST',body:assertion});
     assert.equal(r.status,200);
     const logged=await call(env,r.body.token,'/api/me');assert.equal(logged.status,200);
