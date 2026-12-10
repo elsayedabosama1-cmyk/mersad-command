@@ -1105,6 +1105,29 @@ function intelForensicsLoad(){
   host.innerHTML=s+'</div>';
  }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل سجل الفحوصات: '+esc(e.message)+'</div></div>'});
 }
+
+function intelCoverageLoad(){
+ var host=q('#intelCoverage');if(!host)return;
+ Promise.all([api('/api/intel/gaps?status=all'),api('/api/intel/followups?status=all')]).then(function(pair){
+  var gaps=pair[0].gaps||[],tasks=pair[1].tasks||[];
+  var s='<div class="card"><h3>فجوات التغطية</h3><div class="sub">الفجوة تعني أن مصادرنا المرصودة تتناول موضوعًا ولم نجد له تغطية معتمدة أو منشورة في الفترة نفسها. لا تعني اتهامًا أو تقصيرًا مثبتًا.</div>'+
+   '<div class="btns"><button class="act" data-act="coverage-scan">افحص فجوات آخر 24 ساعة</button></div></div>'+
+   '<div class="card"><h3>قائمة الفجوات ('+ar(gaps.length)+')</h3>';
+  if(!gaps.length)s+='<div class="empty">لا توجد فجوات مسجلة.</div>';
+  gaps.forEach(function(g){s+='<div class="it"><b>'+esc(g.topic_title)+'</b><div class="m"><span class="chip">'+esc(g.status)+'</span><span class="chip">'+ar(g.external_items)+' مادة خارجية</span><span class="chip">'+ar(g.external_sources)+' مصدر</span><span class="chip">'+ar(g.our_items)+' تغطية معتمدة</span><span class="chip">درجة '+ar(g.score)+'</span></div>'+
+   '<div class="sub">نافذة الرصد: '+ar(g.window_hours)+' ساعة · '+esc(g.created_at)+'</div>'+
+   (g.status==='open'?'<div class="btns"><button class="act" data-act="gap-convert" data-id="'+g.id+'">تحويل لمهمة متابعة</button><button class="ghost" data-act="gap-dismiss" data-id="'+g.id+'">استبعاد الفجوة</button></div>':'')+'</div>'});
+  s+='</div><div class="card"><h3>مهام المتابعة ('+ar(tasks.length)+')</h3>';
+  if(!tasks.length)s+='<div class="empty">لا توجد مهام متابعة مسجلة.</div>';
+  tasks.forEach(function(t){s+='<div class="it"><b>'+esc(t.body)+'</b><div class="m"><span class="chip">'+esc(t.kind)+'</span><span class="chip">'+esc(t.status)+'</span><span class="chip">'+esc(t.reason)+'</span></div>'+
+   '<div class="sub">المسؤول: '+esc(t.assignee_name||'غير معيّن')+' · الاستحقاق: '+esc(t.due_on||'غير محدد')+'</div>'+
+   (t.response?'<div class="sub">الرد: '+esc(t.response)+'</div>':'')+
+   '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:6px;margin-top:7px"><input id="followAssignee-'+t.id+'" type="number" min="1" placeholder="رقم المسؤول"><input id="followDue-'+t.id+'" type="date"></div>'+
+   '<div class="btns"><button class="ghost" data-act="follow-assign" data-id="'+t.id+'">تعيين وموعد</button>'+
+   (t.status==='open'?'<button class="act" data-act="follow-advance" data-id="'+t.id+'" data-v="sent">تسجيل الإرسال</button>':t.status==='sent'?'<button class="act" data-act="follow-advance" data-id="'+t.id+'" data-v="answered">تسجيل الرد</button>':t.status==='answered'?'<button class="act" data-act="follow-advance" data-id="'+t.id+'" data-v="closed">إغلاق المهمة</button>':'')+'</div></div>'});
+  host.innerHTML=s+'</div>';
+ }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل الفجوات والمتابعات: '+esc(e.message)+'</div></div>'});
+}
 function intel(){
  setTab('intel');loading();
  api('/api/intel').then(function(d){
@@ -1139,6 +1162,7 @@ function intel(){
   s+='<div id="intelGraph"></div>';
   s+='<div id="intelCases"></div>';
   s+='<div id="intelForensics"></div>';
+  s+='<div id="intelCoverage"></div>';
   s+='<details class="card" open><summary>رادار القصص ('+ar(d.stories.length)+')</summary>';
   if(!d.stories.length)s+='<div class="empty">لا قصص في الرصد.</div>';
   d.stories.forEach(function(x){
@@ -1239,6 +1263,7 @@ function intel(){
   if(q('#intelGraph'))intelGraphLoad();
   if(q('#intelCases'))intelCasesLoad();
   if(q('#intelForensics'))intelForensicsLoad();
+  if(q('#intelCoverage'))intelCoverageLoad();
  }).catch(function(e){fail('المركز الاستخباراتي',e)});
 }
 
@@ -2633,6 +2658,12 @@ document.addEventListener('click',function(ev){
  if(act==='forensic-upload'){var input=q('#forensicFile'),file=input&&input.files&&input.files[0];if(!file){toast('اختر صورة أو فيديو أولاً.',1);return}if(file.size>10*1024*1024){toast('الحد الأقصى 10 ميجابايت.',1);return}var fd=new FormData();fd.append('file',file);var item=Number((q('#forensicItem')||{}).value)||'';if(item)fd.append('item_id',String(item));b.disabled=true;fetch('/api/intel/forensics/jobs',{method:'POST',headers:token()?{authorization:'Bearer '+token()}: {},body:fd}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})}).then(function(r){toast('تم حساب البصمة وتسجيل الفحص: '+r.sha256);intelForensicsLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
  if(act==='forensic-detail'){var target=q('#forensicDetail-'+id);if(!target)return;target.textContent='جاري تحميل التفاصيل...';api('/api/intel/forensics/jobs/'+id).then(function(r){var j=r.job;var out='<div class="sub">النوع: '+esc(j.kind)+' · الحجم: '+ar(j.byte_size)+' بايت · الحالة: '+esc(j.status)+'</div>';(r.results||[]).forEach(function(x){out+='<div class="it"><b>'+esc(x.method)+'</b><div class="sub" dir="ltr">'+esc(x.result)+'</div><div class="sub">حدود الطريقة: '+esc(x.limitations||'غير محددة')+'</div></div>'});if(r.review)out+='<div class="sub">ملاحظة المراجعة: '+esc(r.review.note)+'</div>';target.innerHTML=out}).catch(function(e){target.textContent=e.message});return}
  if(act==='forensic-review'){var note=prompt('اكتب ملاحظة تحريرية عن سياق الملف أو ما يحتاج تحققًا إضافيًا. لا تصدر حكمًا بأنه مفبرك أو أصلي:','');if(!note||!note.trim())return;api('/api/intel/forensics/jobs/'+id+'/review',{method:'POST',body:{note:note}}).then(function(){toast('تم حفظ ملاحظة المراجعة');intelForensicsLoad()}).catch(function(e){toast(e.message,1)});return}
+
+ if(act==='coverage-scan'){if(!confirm('فحص فجوات التغطية لآخر 24 ساعة؟ سيُسجّل فرصًا تحريرية فقط ولن ينشئ مهامًا تلقائيًا.'))return;b.disabled=true;api('/api/intel/gaps/scan',{method:'POST',body:{window_hours:24}}).then(function(r){toast('الفحص انتهى: '+ar(r.created.length)+' فجوة جديدة');intelCoverageLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='gap-convert'){var body=prompt('اكتب مهمة متابعة تحريرية محددة لهذه الفجوة:','');if(!body||!body.trim())return;var kind=prompt('نوع المهمة: question أو missing_info أو comment_request أو assignment','question')||'question';if(!confirm('تحويل الفجوة إلى مهمة متابعة؟'))return;api('/api/intel/gaps/'+id+'/convert',{method:'POST',body:{body:body,kind:kind}}).then(function(){toast('تم تحويل الفجوة لمهمة متابعة');intelCoverageLoad()}).catch(function(e){toast(e.message,1)});return}
+ if(act==='gap-dismiss'){if(!confirm('استبعاد الفجوة من القائمة المفتوحة؟'))return;api('/api/intel/gaps/'+id+'/dismiss',{method:'POST',body:{note:'استبعاد تحريري'}}).then(function(){toast('تم استبعاد الفجوة');intelCoverageLoad()}).catch(function(e){toast(e.message,1)});return}
+ if(act==='follow-assign'){var assignee=Number((q('#followAssignee-'+id)||{}).value),due_on=(q('#followDue-'+id)||{}).value||null;if(!assignee){toast('رقم المسؤول مطلوب.',1);return}api('/api/intel/followups/'+id+'/assign',{method:'POST',body:{assignee:assignee,due_on:due_on}}).then(function(){toast('تم تعيين المهمة');intelCoverageLoad()}).catch(function(e){toast(e.message,1)});return}
+ if(act==='follow-advance'){var to=v,response='';if(to==='answered'){response=prompt('اكتب الرد الذي وصل أو نتيجة المتابعة:','')||'';if(!response.trim())return}if(!confirm('تحديث حالة المهمة إلى '+to+'؟'))return;api('/api/intel/followups/'+id+'/advance',{method:'POST',body:{to:to,response:response}}).then(function(){toast('تم تحديث المهمة');intelCoverageLoad()}).catch(function(e){toast(e.message,1)});return}
  if(act==='tab'){location.hash='#/'+id;return}
  if(act==='chart-days'){chartDays(Number(id));return}
  if(act==='open-account'){location.hash='#/home/'+id;return}
