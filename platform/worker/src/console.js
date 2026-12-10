@@ -194,8 +194,7 @@ function alerts(){
   return '<div class="al"><div class="tag s-'+esc(x.sev)+'">'+esc(x.badge||'!')+'</div><div><div class="tx">'+esc(x.title)+'</div><div class="mt">'+esc(hm(x.at))+(x.note?' · '+esc(x.note):'')+'</div></div></div>'}).join('');
  if(!rows)rows='<div class="empty">'+(a.note||'مفيش تنبيهات مسجّلة في القاعدة.')+'</div>';
  var ac='<div class="card"><div class="ct">التنبيهات العاجلة <span class="more">'+(a.count?'عرض الكل':'')+'</span></div><div class="alerts">'+rows+'</div></div>';
- var m=D.map||{};
- var mc='<div class="card"><div class="ct">الخريطة التفاعلية للأحداث <span class="more">&#8853;</span></div><div class="map"><div class="grid-bg"></div><div class="mapc"><div><div class="big">غير متاح</div><div class="why">'+esc(m.reason||'مفيش بيانات جغرافية.')+'</div></div></div><div class="legend"><span><i style="background:#e2493f"></i>أزمة</span><span><i style="background:#e8a13a"></i>مهم</span><span><i style="background:#2f6fe4"></i>متابعة</span></div></div></div>';
+ var mc=mapCard(D.map||{});
  var t=D.trends||{};
  var tc='<div class="card"><div class="ct">تحليل الاتجاهات <span class="more">'+(t.delta_pct!=null?pct(t.delta_pct):'')+'</span></div>'+spark(t)+'<div class="chlg"><span><i style="background:#25c07a"></i>مشاهدات</span><span><i style="background:#2f6fe4"></i>تفاعل</span><span><i style="background:#e2493f"></i>تعليقات</span></div></div>';
  el('app').insertAdjacentHTML('beforeend','<div class="row2">'+ac+mc+'<div class="col">'+tc+topicsHTML()+'</div></div>');
@@ -214,6 +213,52 @@ function spark(t){
   return '<path d="'+d+'" fill="none" stroke="'+cols[ki]+'" stroke-width="2" stroke-linejoin="round"/>'}).join('');
  var grid='';for(var g=0;g<4;g++){var y=P+g*((H-2*P)/3);grid+='<line x1="'+P+'" y1="'+y+'" x2="'+(W-P)+'" y2="'+y+'" stroke="#ffffff10"/>'}
  return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'+grid+paths+'</svg>'}
+function mapCard(m){
+ var head='<div class="ct">الخريطة التفاعلية للأحداث <span class="more">&#8853;</span></div>';
+ var pts=(m.points||[]);
+ if(!m.available){
+  return '<div class="card">'+head+'<div class="map"><div class="grid-bg"></div><div class="mapc"><div><div class="big">غير متاح</div><div class="why">'+esc(m.reason||'مفيش بيانات جغرافية.')+'</div></div></div></div></div>';
+ }
+ var LON0=24.6,LON1=36.9,LAT0=22.0,LAT1=31.8;
+ var W=100,H=100;
+ var mx=Math.max.apply(null,pts.map(function(p){return p.n}));
+ // تجميع النقاط المتلاصقة في مجموعة واحدة عشان التسميات ما تتراكبش
+ var raw=pts.map(function(p){
+  var x=(p.lon-LON0)/(LON1-LON0)*W, y=(1-(p.lat-LAT0)/(LAT1-LAT0))*H;
+  return {p:p,x:x,y:y,kind:p.kind}});
+ var parent=raw.map(function(_,i){return i});
+ function find(i){while(parent[i]!==i){parent[i]=parent[parent[i]];i=parent[i]}return i}
+ for(var i=0;i<raw.length;i++)for(var j=i+1;j<raw.length;j++){
+  var dx=raw[i].x-raw[j].x,dy=raw[i].y-raw[j].y;
+  if(Math.sqrt(dx*dx+dy*dy)<4.5){var a=find(i),b=find(j);if(a!==b)parent[b]=a}}
+ var groups={};
+ raw.forEach(function(o,i){var k=find(i);(groups[k]=groups[k]||[]).push(o)});
+ var lay=Object.keys(groups).map(function(k){
+  var g=groups[k], n=0, sx=0, sy=0, gov=false;
+  g.forEach(function(o){n+=o.p.n;sx+=o.x*o.p.n;sy+=o.y*o.p.n;if(o.p.kind==='محافظة')gov=true});
+  var names=g.map(function(o){return o.p.name}).sort(function(a,b){return 0});
+  var lbl=names.length<=3?names.join('، '):names.slice(0,2).join('، ')+' +'+(names.length-2);
+  return {x:sx/n,y:sy/n,n:n,kind:gov?'محافظة':'مدينة',label:lbl+' · '+n,r:1.6+5.2*Math.sqrt(n/mx)}})
+  .sort(function(a,b){return a.y-b.y||a.x-b.x});
+ var placed=[];
+ lay.forEach(function(o){
+  var w=Math.max(6,(o.label.length+2)*1.5);
+  var cand=[o.y-o.r-1.4, o.y+o.r+2.8];
+  for(var s=0;s<10;s++){var dy=s*3.4;for(var k=0;k<cand.length;k++){
+   var ly=Math.max(3.2,Math.min(97,cand[k]+(k?-dy:dy)));
+   var clash=placed.some(function(q){return Math.abs(q.x-o.x)<(q.w+w)/2+1.5&&Math.abs(q.y-ly)<3.2});
+   if(!clash){o.ly=ly;o.w=w;placed.push({x:o.x,y:ly,w:w});return}
+  }}
+  o.ly=Math.max(3.2,Math.min(97,o.y-o.r-1.4));o.w=w;placed.push({x:o.x,y:o.ly,w:w})});
+ var svg=lay.map(function(o){
+  var c=o.kind==='محافظة'?'#2f6fe4':'#e8a13a';
+  var line=Math.abs(o.ly-(o.y-o.r))>1?'<line x1="'+o.x.toFixed(2)+'" y1="'+(o.y-(o.ly<o.y?o.r:0)-0.6).toFixed(2)+'" x2="'+o.x.toFixed(2)+'" y2="'+(o.ly+(o.ly<o.y?1.1:-0.6)).toFixed(2)+'" stroke="'+c+'" stroke-width=".3" stroke-opacity=".7"/>':'';
+  return '<circle cx="'+o.x.toFixed(2)+'" cy="'+o.y.toFixed(2)+'" r="'+o.r.toFixed(2)+'" fill="'+c+'" fill-opacity=".55" stroke="'+c+'" stroke-width=".5"/>'+line+
+         '<text x="'+o.x.toFixed(2)+'" y="'+o.ly.toFixed(2)+'" font-size="3" fill="#e9effb" text-anchor="middle" style="paint-order:stroke;stroke:#0b1424;stroke-width:.6">'+esc(o.label)+'</text>'}).join('');
+ var tag='موسّم: '+(m.tagged==null?'—':m.tagged)+' من '+(m.total==null?'—':m.total)+' خبر · غير موسّم: '+(m.total!=null&&m.tagged!=null?(m.total-m.tagged):'—');
+ return '<div class="card">'+head+'<div class="map" style="min-height:262px"><div class="grid-bg"></div>'+
+  '<svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position:absolute;inset:0;width:100%;height:100%">'+svg+'</svg>'+
+  '<div class="legend"><span><i style="background:#2f6fe4"></i>محافظة</span><span><i style="background:#e8a13a"></i>مدينة</span><span>'+esc(tag)+'</span></div></div></div>'}
 function topicsHTML(){
  var ts=D.topics||[];
  var rows=ts.map(function(t,i){
