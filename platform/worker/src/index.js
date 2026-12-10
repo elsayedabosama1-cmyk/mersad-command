@@ -740,6 +740,49 @@ async function ensureIntelGraph(env) {
   ]);
   INTEL_GRAPH_READY = true;
 }
+
+let INTEL_CASES_READY = false;
+async function ensureIntelCases(env) {
+  if (INTEL_CASES_READY) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS investigation_cases (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, title TEXT NOT NULL, summary TEXT,
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','active','dormant','closed')),
+      sensitivity TEXT NOT NULL DEFAULT 'restricted' CHECK(sensitivity IN ('internal','restricted','confidential')),
+      owner INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), closed_at TEXT
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS investigation_members (
+      case_id INTEGER NOT NULL REFERENCES investigation_cases(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id), role TEXT NOT NULL DEFAULT 'collaborator'
+        CHECK(role IN ('owner','collaborator','viewer')),
+      added_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY(case_id,user_id)
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS investigation_evidence (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL REFERENCES investigation_cases(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK(kind IN ('document','link','photo','video','note','interview')),
+      ref TEXT, description TEXT NOT NULL, protected_source INTEGER NOT NULL DEFAULT 0,
+      sha256 TEXT, added_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS investigation_questions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL REFERENCES investigation_cases(id) ON DELETE CASCADE,
+      body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','answered','dropped')),
+      answer TEXT, answered_by INTEGER REFERENCES users(id), answered_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS investigation_timeline (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL REFERENCES investigation_cases(id) ON DELETE CASCADE,
+      at_time TEXT NOT NULL, body TEXT NOT NULL, evidence_id INTEGER REFERENCES investigation_evidence(id) ON DELETE SET NULL,
+      created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS investigation_access_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL, user_id INTEGER,
+      action TEXT NOT NULL, allowed INTEGER NOT NULL, at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_case_members_user ON investigation_members(user_id,case_id)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_case_evidence_case ON investigation_evidence(case_id,protected_source)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_case_access_log ON investigation_access_log(case_id,at)')
+  ]);
+  INTEL_CASES_READY = true;
+}
 let MODULES_READY = false;
 async function ensureModules(env) {
   if (MODULES_READY) return;
@@ -3904,6 +3947,115 @@ export default {
             .bind(decision,me.email,note,id).run();
           await audit(env,me.email,'intel.graph.relationship.review','intel_graph_relationships',id,decision+': '+note);
           return json({ok:true,id,status:decision});
+        }
+      }
+
+
+      // ===== مكتب التحقيقات: العضوية على مستوى القضية، وليس امتياز المنصة =====
+      if (path.startsWith('/api/intel/cases')) {
+        await ensureIntelCases(env);
+        const logCaseAccess = async (caseId, action, allowed) => env.DB.prepare(
+          'INSERT INTO investigation_access_log (case_id,user_id,action,allowed) VALUES (?,?,?,?)'
+        ).bind(caseId,me.id,action,allowed?1:0).run();
+        const caseAccess = async (caseId, action) => {
+          const row=await env.DB.prepare(`SELECT c.id,c.code,c.title,c.summary,c.status,c.sensitivity,c.owner,m.role
+            FROM investigation_cases c JOIN investigation_members m ON m.case_id=c.id
+            WHERE c.id=? AND m.user_id=?`).bind(caseId,me.id).first();
+          await logCaseAccess(caseId,action,!!row);
+          return row;
+        };
+        if(path==='/api/intel/cases'&&method==='GET'){
+          const rows=await env.DB.prepare(`SELECT c.id,c.code,c.title,c.status,c.sensitivity,m.role,
+            (SELECT count(*) FROM investigation_evidence e WHERE e.case_id=c.id AND (e.protected_source=0 OR m.role='owner')) AS evidence_count,
+            (SELECT count(*) FROM investigation_questions q WHERE q.case_id=c.id AND q.status='open') AS open_questions
+            FROM investigation_cases c JOIN investigation_members m ON m.case_id=c.id
+            WHERE m.user_id=? ORDER BY c.status,c.id DESC`).bind(me.id).all();
+          return json({cases:rows.results});
+        }
+        if(path==='/api/intel/cases'&&method==='POST'){
+          if(!['owner','editor'].includes(me.role))return json({error:'editor permission required'},403);
+          const code=String(body.code||'').trim().slice(0,60),title=String(body.title||'').trim().slice(0,180);
+          const summary=String(body.summary||'').trim().slice(0,3000),sensitivity=String(body.sensitivity||'restricted');
+          if(!code||!title||!['internal','restricted','confidential'].includes(sensitivity))return json({error:'code, title and valid sensitivity are required'},400);
+          try{
+            const ins=await env.DB.prepare('INSERT INTO investigation_cases (code,title,summary,sensitivity,owner) VALUES (?,?,?,?,?)')
+              .bind(code,title,summary||null,sensitivity,me.id).run();
+            const id=ins.meta.last_row_id;
+            await env.DB.prepare("INSERT INTO investigation_members (case_id,user_id,role) VALUES (?,?,'owner')").bind(id,me.id).run();
+            await audit(env,me.email,'intel.case.create','investigation_cases',id,code+' '+sensitivity);
+            return json({ok:true,id},201);
+          }catch(e){return json({error:'تعذر إنشاء القضية؛ ربما الكود مستخدم بالفعل'},409)}
+        }
+        let cm=path.match(/^\/api\/intel\/cases\/(\d+)$/);
+        if(cm&&method==='GET'){
+          const id=Number(cm[1]),access=await caseAccess(id,'read:detail');
+          if(!access)return json({error:'case access denied'},403);
+          const evidence=await env.DB.prepare(`SELECT id,kind,ref,description,protected_source,sha256,created_at
+            FROM investigation_evidence WHERE case_id=? ${access.role==='owner'?'':'AND protected_source=0'} ORDER BY id`).bind(id).all();
+          const questions=await env.DB.prepare('SELECT id,body,status,answer,answered_at,created_at FROM investigation_questions WHERE case_id=? ORDER BY id').bind(id).all();
+          const timeline=await env.DB.prepare('SELECT id,at_time,body,evidence_id,created_at FROM investigation_timeline WHERE case_id=? ORDER BY at_time,id').bind(id).all();
+          const members=await env.DB.prepare(`SELECT u.id,u.name,u.email,m.role FROM investigation_members m JOIN users u ON u.id=m.user_id WHERE m.case_id=? ORDER BY m.role,u.name`).bind(id).all();
+          await audit(env,me.email,'intel.case.read','investigation_cases',id,'detail');
+          return json({case:access,evidence:evidence.results,questions:questions.results,timeline:timeline.results,members:members.results});
+        }
+        cm=path.match(/^\/api\/intel\/cases\/(\d+)\/(evidence|questions|timeline|members|access-log)$/);
+        if(cm){
+          const id=Number(cm[1]),resource=cm[2],access=await caseAccess(id,resource+':'+method.toLowerCase());
+          if(!access)return json({error:'case access denied'},403);
+          if(resource==='access-log'&&method==='GET'){
+            if(access.role!=='owner')return json({error:'case owner membership required'},403);
+            const rows=await env.DB.prepare('SELECT user_id,action,allowed,at FROM investigation_access_log WHERE case_id=? ORDER BY id DESC LIMIT 100').bind(id).all();
+            return json({entries:rows.results});
+          }
+          if(resource==='members'&&method==='POST'){
+            if(access.role!=='owner')return json({error:'case owner membership required'},403);
+            const userId=Number(body.user_id),role=String(body.role||'collaborator');
+            if(!userId||!['collaborator','viewer'].includes(role))return json({error:'valid user and member role required'},400);
+            if(!await env.DB.prepare('SELECT id FROM users WHERE id=? AND active=1').bind(userId).first())return json({error:'user not found'},404);
+            await env.DB.prepare('INSERT INTO investigation_members (case_id,user_id,role) VALUES (?,?,?) ON CONFLICT(case_id,user_id) DO UPDATE SET role=excluded.role').bind(id,userId,role).run();
+            await audit(env,me.email,'intel.case.member','investigation_members',id,'user '+userId+' '+role);
+            return json({ok:true,case_id:id,user_id:userId,role});
+          }
+          if(resource==='evidence'&&method==='POST'){
+            if(access.role==='viewer')return json({error:'viewer cannot add evidence'},403);
+            const kind=String(body.kind||''),description=String(body.description||'').trim();
+            const protectedSource=!!body.protected_source;
+            if(!['document','link','photo','video','note','interview'].includes(kind)||!description)return json({error:'valid evidence kind and description required'},400);
+            if(protectedSource&&access.role!=='owner')return json({error:'only the case owner member may register protected-source evidence'},403);
+            const ins=await env.DB.prepare('INSERT INTO investigation_evidence (case_id,kind,ref,description,protected_source,sha256,added_by) VALUES (?,?,?,?,?,?,?)')
+              .bind(id,kind,body.ref||null,description,protectedSource?1:0,body.sha256||null,me.id).run();
+            await audit(env,me.email,'intel.case.evidence','investigation_evidence',ins.meta.last_row_id,'protected='+protectedSource);
+            return json({ok:true,id:ins.meta.last_row_id},201);
+          }
+          if(resource==='questions'&&method==='POST'){
+            if(access.role==='viewer')return json({error:'viewer cannot add questions'},403);
+            const text=String(body.body||'').trim();if(!text)return json({error:'question body required'},400);
+            const ins=await env.DB.prepare('INSERT INTO investigation_questions (case_id,body) VALUES (?,?)').bind(id,text.slice(0,2000)).run();
+            await audit(env,me.email,'intel.case.question','investigation_questions',ins.meta.last_row_id,'created');
+            return json({ok:true,id:ins.meta.last_row_id},201);
+          }
+          if(resource==='timeline'&&method==='POST'){
+            if(access.role==='viewer')return json({error:'viewer cannot add timeline events'},403);
+            const atTime=String(body.at_time||'').trim(),text=String(body.body||'').trim(),evidenceId=Number(body.evidence_id)||null;
+            if(!atTime||!text)return json({error:'time and timeline text required'},400);
+            if(evidenceId&&!await env.DB.prepare('SELECT id FROM investigation_evidence WHERE id=? AND case_id=?').bind(evidenceId,id).first())return json({error:'evidence not found in this case'},404);
+            const ins=await env.DB.prepare('INSERT INTO investigation_timeline (case_id,at_time,body,evidence_id,created_by) VALUES (?,?,?,?,?)').bind(id,atTime,text.slice(0,2000),evidenceId,me.id).run();
+            await audit(env,me.email,'intel.case.timeline','investigation_timeline',ins.meta.last_row_id,'created');
+            return json({ok:true,id:ins.meta.last_row_id},201);
+          }
+        }
+        cm=path.match(/^\/api\/intel\/cases\/(\d+)\/questions\/(\d+)\/answer$/);
+        if(cm&&method==='POST'){
+          const id=Number(cm[1]),questionId=Number(cm[2]),access=await caseAccess(id,'question:answer');
+          if(!access)return json({error:'case access denied'},403);
+          if(access.role==='viewer')return json({error:'viewer cannot answer questions'},403);
+          const answer=String(body.answer||'').trim();if(!answer)return json({error:'answer required'},400);
+          const qrow=await env.DB.prepare("SELECT id,status FROM investigation_questions WHERE id=? AND case_id=?").bind(questionId,id).first();
+          if(!qrow)return json({error:'question not found'},404);
+          if(qrow.status!=='open')return json({error:'question already closed'},409);
+          await env.DB.prepare("UPDATE investigation_questions SET status='answered',answer=?,answered_by=?,answered_at=datetime('now') WHERE id=? AND case_id=?").bind(answer.slice(0,3000),me.id,questionId,id).run();
+          await audit(env,me.email,'intel.case.answer','investigation_questions',questionId,'answered');
+          return json({ok:true,id:questionId,status:'answered'});
         }
       }
 
