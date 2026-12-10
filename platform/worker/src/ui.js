@@ -517,9 +517,18 @@ function composeView(key){
    '<label>النص</label><textarea id="cpText" rows="6" placeholder="اكتب المنشور..."></textarea>'+
    '<label>صور (لحد ١٠ صور، مجموع ٤٠ ميجا)</label><input id="cpImg" type="file" accept="image/*" multiple>'+
    '<label>فيديو (ملف واحد، لحد ٩٥ ميجا)</label><input id="cpVid" type="file" accept="video/*">'+
-   '<div class="btns"><button class="ghost" data-act="ai" data-v="titles">اقترح عناوين</button>'+
-   '<button class="ghost" data-act="ai" data-v="hashtags">اقترح هاشتاجات</button>'+
-   '<button class="ghost" data-act="ai" data-v="rewrite">أعد الصياغة</button></div>'+
+   '<div class="btns"><button class="ghost" data-act="ai" data-v="titles">عناوين</button>'+
+   '<button class="ghost" data-act="ai" data-v="hashtags">هاشتاجات</button>'+
+   '<button class="ghost" data-act="ai" data-v="keywords">كلمات مفتاحية</button>'+
+   '<button class="ghost" data-act="ai" data-v="summary">اختصار/ملخص</button>'+
+   '<button class="ghost" data-act="ai" data-v="rewrite">إعادة صياغة</button>'+
+   '<button class="ghost" data-act="ai" data-v="shorten">نسخة أقصر</button>'+
+   '<button class="ghost" data-act="ai" data-v="seo">SEO</button>'+
+   '<button class="ghost" data-act="ai" data-v="entities">أسماء وأماكن</button>'+
+   '<button class="ghost" data-act="ai" data-v="duplicates">كشف تشابه</button>'+
+   '<button class="ghost" data-act="ai" data-v="previous_coverage">تغطيات سابقة</button>'+
+   '<button class="ghost" data-act="ai" data-v="reel">تصور ريل</button>'+
+   '<button class="ghost" data-act="ai" data-v="infographic">تصور إنفوجراف</button></div>'+
    '<div class="sub" id="cpAi" style="margin-top:6px"></div>'+
    '<div class="sec">الصفحات</div>'+
    '<div class="sub">علّم على الصفحات اللي المنشور يروحلها. كل صفحة بتتسجل لوحدها، والنشر بيمشي صفحة صفحة.</div>'+
@@ -2695,13 +2704,14 @@ document.addEventListener('click',function(ev){
   api('/api/ai/assist',{method:'POST',body:{mode:md,text:tx,page:(ST.acc&&ST.acc.account?ST.acc.account.name:'')}})
    .then(function(r){b.disabled=false;
     if(!r.ok){box.textContent=r.reason||r.error||'مفيش مساعدة متاحة';return}
-    if(md==='rewrite'){q('#cpText').value=r.text||tx;box.textContent='اتكتبت صياغة جديدة في مربع النص.';return}
-    var note=r.note||'';
-    var warn=(r.warnings&&r.warnings.length)?('<div class="sub" style="margin-top:6px">ملاحظات: '+r.warnings.map(function(w){return esc(w)}).join(' · ')+'</div>'):'';
+    if(md==='rewrite'||md==='shorten'){box.innerHTML='<div class="sub" style="margin-bottom:6px">'+esc(r.note||'اقتراح فقط — النص الأصلي لم يتغير.')+'</div><textarea id="cpAiRewrite" rows="5">'+esc(r.text||tx)+'</textarea><div class="btns"><button class="act" data-act="ai-accept-rewrite">اعتماد الاقتراح في مربع النص</button><button class="ghost" data-act="ai-reject-rewrite">رفض الاقتراح</button></div>';return}
+    var note=r.note||'',warn=(r.warnings&&r.warnings.length)?('<div class="sub" style="margin-top:6px">ملاحظات: '+r.warnings.map(function(w){return esc(w)}).join(' · ')+'</div>'):'';
     var cat=r.category?(' · التصنيف: '+esc(r.category)):'';
-    box.innerHTML='<div class="sub" style="margin-bottom:6px">'+esc(note)+cat+'</div>'+
-     '<div>'+(r.items||[]).map(function(x){return '<button class="chip" data-act="ai-use" data-v="'+esc(x)+'">'+esc(x)+'</button>'}).join(' ')+'</div>'+warn;})
+    var items=(r.items||[]).map(function(x){return (md==='duplicates'||md==='previous_coverage')?'<div class="it">'+esc(x)+'</div>':'<button class="chip" data-act="ai-use" data-v="'+esc(x)+'">'+esc(x)+'</button>'}).join(' ');
+    box.innerHTML='<div class="sub" style="margin-bottom:6px">'+esc(note)+cat+'</div><div>'+items+'</div>'+warn;})
    .catch(function(e){b.disabled=false;box.textContent='تعذّرت المساعدة: '+e.message});return}
+ if(act==='ai-accept-rewrite'){var proposal=(q('#cpAiRewrite')||{}).value||'',target=q('#cpText');if(!proposal.trim()||!target)return;if(!confirm('استبدال النص الحالي بالاقتراح الذي راجعته؟'))return;target.value=proposal;target.oninput&&target.oninput();var panel=q('#cpAi');if(panel)panel.innerHTML='<div class="sub">تم اعتماد الاقتراح يدويًا. يمكنك مواصلة التعديل قبل النشر.</div>';return}
+ if(act==='ai-reject-rewrite'){var panel=q('#cpAi');if(panel)panel.innerHTML='<div class="sub">تم رفض الاقتراح؛ النص الأصلي كما هو.</div>';return}
  if(act==='ai-use'){var v=b.getAttribute('data-v'),ta=q('#cpText');if(ta){ta.value=(ta.value?ta.value+'\n':'')+v;ta.oninput&&ta.oninput()}return}
  if(act==='compose-publish'){
   var msg=q('#cpMsg'),tx2=q('#cpText').value||'';
