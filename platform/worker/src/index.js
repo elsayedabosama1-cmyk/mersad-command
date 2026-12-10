@@ -3004,7 +3004,11 @@ export default {
         if (!itemId) return json({ error: 'item_id required' }, 400);
         const it = await env.DB.prepare('SELECT id, title, body, status, current_version FROM content_items WHERE id = ?').bind(itemId).first();
         if (!it) return json({ error: 'item not found' }, 404);
-        return json({ item: it });
+        // هل فيه موافقة على الإصدار الحالي؟ قاعدة posts_require_approval بترفض التسجيل من غيرها،
+        // فالواجهة بتعرض زرار الاعتماد قبل التسجيل بدل ما المستخدم ياخد 409 ويقف.
+        const ap = await env.DB.prepare("SELECT id FROM approvals WHERE item_id = ? AND version = ? AND decision = 'approved' ORDER BY id DESC LIMIT 1")
+          .bind(itemId, Number(it.current_version) || 1).first();
+        return json({ item: it, approved: !!ap });
       }
 
       // تسجيل نشر يدوي حصل بره المنصة: صف في posts بالحالة published وبدون external_id.

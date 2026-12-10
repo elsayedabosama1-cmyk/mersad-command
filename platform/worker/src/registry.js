@@ -18,6 +18,10 @@ export const REGISTRY_SECTION = `
         <button class="regbtn" id="regcopy" type="button">نسخ النص</button>
         <a class="regbtn" id="regopen" target="_blank" rel="noopener">افتح الوجهة</a>
       </div>
+      <div class="regapv" id="regapv">
+        <div class="regs" id="regapvm">المحتوى ده مش معتمد، والتسجيل محتاج موافقة على نفس إصداره. اعتمده الأول من هنا.</div>
+        <button class="regbtn" id="regapprove" type="button">اعتمد المحتوى</button>
+      </div>
       <label class="regl">رابط المنشور بعد النشر (اختياري)<input id="reglink" type="url" placeholder="https://www.facebook.com/groups/…/posts/…"></label>
       <div class="regacts"><button class="regbtn primary" id="regsave" type="button">تم النشر — سجّله</button></div>
       <div class="regs" id="regmsg"></div>
@@ -46,6 +50,8 @@ table.reg tr:last-child td{border-bottom:0}
 .regbtn:hover{border-color:#2f6fe4}
 .regbtn.primary{background:#1b3a6b;border-color:#2f6fe4}
 .regbtn[disabled]{opacity:.5;cursor:default}
+.regapv{display:none;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin:10px 0;padding:10px 12px;border:1px solid #f0b42955;border-radius:10px;background:#f0b42912}
+.regapv.on{display:flex}
 .regmodal{display:none;position:fixed;inset:0;background:#02060dd9;z-index:80;padding:24px;overflow:auto}
 .regmodal.on{display:block}
 .regbox{max-width:640px;margin:0 auto;background:var(--pnl);border:1px solid var(--ln);border-radius:14px;overflow:hidden}
@@ -152,16 +158,29 @@ table.reg tr:last-child td{border-bottom:0}
     }
     sel.innerHTML=h;
   }
+  // الموافقة شرط للتسجيل (قاعدة posts_require_approval). الواجهة بتمشي على الترتيب: اعتماد → نشر → تسجيل.
+  function setApproval(approved,why){
+    var box=document.getElementById('regapv');
+    var b=document.getElementById('regsave');
+    box.className=approved?'regapv':'regapv on';
+    b.disabled=!approved;
+    var t=document.getElementById('regapvm');
+    if(t)t.textContent=why||'المحتوى ده مش معتمد، والتسجيل محتاج موافقة على نفس إصداره. اعتمده الأول من هنا.';
+  }
   function preview(id){
     var box=document.getElementById('regtext');
-    if(!id){box.textContent='لسه مفيش محتوى مختار.';return}
+    if(!id){box.textContent='لسه مفيش محتوى مختار.';document.getElementById('regapv').className='regapv';document.getElementById('regsave').disabled=false;return}
     box.textContent='جارٍ التحميل…';
+    setApproval(false,'جارٍ التحقق من الاعتماد…');
     api('/api/destinations/manual-preview?item_id='+encodeURIComponent(id)).then(function(r){return r.json()}).then(function(j){
       if(j.error)throw new Error(j.error);
       var it=j.item||{};
       box.textContent=(it.title?it.title+'\\n\\n':'')+(it.body||'');
       box.setAttribute('data-text',(it.title?it.title+'\\n\\n':'')+(it.body||''));
-    }).catch(function(e){box.textContent='تعذر تحميل النص: '+String(e.message||e)});
+      if(it.status==='frozen'){setApproval(false,'المحتوى ده مجمّد، والتسجيل مرفوض حتى بعد الاعتماد.')}
+      else if(j.approved){setApproval(true)}
+      else{setApproval(false,'الإصدار '+esc(String(it.current_version||1))+' من المحتوى ده لسه مش معتمد. اعتمده الأول وبعدها سجّل النشر.')}
+    }).catch(function(e){box.textContent='تعذر تحميل النص: '+String(e.message||e);setApproval(false,'تعذر التحقق من الاعتماد: '+String(e.message||e))});
   }
   function save(){
     var sel=document.getElementById('regitem');
@@ -185,6 +204,16 @@ table.reg tr:last-child td{border-bottom:0}
     var done=function(){msg('اتنسخ. الصقه في '+cur.name+'.')};
     if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(txt).then(done,function(){msg('النسخ محتاج إذن من المتصفح',true)})}
     else{msg('النسخ مش متاح في المتصفح ده — حدد النص وانسخه يدوي',true)}
+  };
+  document.getElementById('regapprove').onclick=function(){
+    var id=document.getElementById('regitem').value;
+    if(!id){msg('اختار المحتوى الأول',true);return}
+    var b=this;
+    b.disabled=true;msg('بيتعتمد…');
+    api('/api/items/'+encodeURIComponent(id)+'/decisions',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({decision:'approved'})})
+      .then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})})
+      .then(function(){b.disabled=false;msg('اتعتمد. تقدر تسجّل النشر دلوقتي.');preview(id)})
+      .catch(function(e){b.disabled=false;msg(String(e.message||e),true)});
   };
   document.getElementById('regsave').onclick=save;
   load();

@@ -6,6 +6,7 @@ let role = 'owner';
 let destRow = null;
 let itemRow = null;
 let insertError = null;
+let approvalRow = null;
 const inserted = [];
 
 const db = {
@@ -18,6 +19,7 @@ const db = {
         }
         if (sql.indexOf('FROM destinations WHERE key') >= 0) return destRow;
         if (sql.indexOf('FROM content_items WHERE id') >= 0) return itemRow;
+        if (sql.indexOf('FROM approvals WHERE item_id') >= 0) return approvalRow;
         return null;
       },
       async run() {
@@ -67,6 +69,14 @@ itemRow = { id: 1, title: 'عنوان', body: 'نص', status: 'draft', current_v
 r = await call('/api/destinations/manual-preview?item_id=1');
 let j = await r.json();
 check('preview 200 بالمحتوى', r.status === 200 && j.item && j.item.id === 1 && j.item.current_version === 3, j);
+check('preview بلا موافقة → approved=false', j.approved === false, j);
+
+// ٢ب) معاينة عنصر معتمد على إصداره الحالي
+approvalRow = { id: 11 };
+r = await call('/api/destinations/manual-preview?item_id=1');
+j = await r.json();
+check('preview مع موافقة → approved=true', r.status === 200 && j.approved === true, j);
+approvalRow = null;
 
 // ٣) صفحة فيسبوك مرفوضة ٤٠٠
 destRow = { id: 1, key: 'fb-tagamoa', kind: 'facebook_page', name: 'صفحة' };
