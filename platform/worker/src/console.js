@@ -1,5 +1,7 @@
 // صفحة «لوحة القيادة» — التخطيط المعتمد من المالك (موك-أب ١٠ ديسمبر ٢٠٢٦).
 // كل رقم هنا بيجي من /api/console اللي بيقرا الجداول الحقيقية. اللي مالوش بيانات مكتوب «غير متاح».
+import { REGISTRY_SECTION } from './registry.js';
+
 export const CONSOLE_HTML = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>مرصد | لوحة القيادة</title>
@@ -141,6 +143,7 @@ font-size:11.5px;margin-top:8px;line-height:1.55}
 <div class="sidefoot"><div class="tgl" id="dm"><span>الوضع الليلي</span><span class="sw on" id="sw"></span></div>
 <div>مرصد v3.0.0 · <span id="ver">—</span></div></div></aside>
 <main class="main" id="app"></main>
+${REGISTRY_SECTION}
 </div>
 <script>
 var TK='mersad_token';

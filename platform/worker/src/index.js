@@ -152,6 +152,25 @@ const LINK_RE = /^ml_[a-f0-9]{48}$/;
 const randHex = (n) =>
   [...crypto.getRandomValues(new Uint8Array(n))].map((b) => b.toString(16).padStart(2, '0')).join('');
 let LINKS_READY = false;
+// أعمدة سجل الحالة (003_destinations_registry.sql). بتتضاف مرة واحدة لو ناقصة، وآمنة للتكرار.
+let _destRegistryReady = false;
+async function ensureDestRegistry(env) {
+  if (_destRegistryReady) return;
+  const { results } = await env.DB.prepare("SELECT name FROM pragma_table_info('destinations')").all();
+  const have = new Set((results || []).map((r) => r.name));
+  const cols = [
+    ['project', 'TEXT'],
+    ['connection_status', "TEXT NOT NULL DEFAULT 'unknown'"],
+    ['permission_status', "TEXT NOT NULL DEFAULT 'unknown'"],
+    ['status_note', 'TEXT'],
+    ['status_checked_at', 'TEXT'],
+  ];
+  for (const [n, t] of cols) {
+    if (!have.has(n)) await env.DB.prepare('ALTER TABLE destinations ADD COLUMN ' + n + ' ' + t).run();
+  }
+  _destRegistryReady = true;
+}
+
 async function ensureLinksTable(env) {
   if (LINKS_READY) return;
   await env.DB.prepare(
@@ -2910,11 +2929,62 @@ export default {
         return json({ ok: true });
       }
 
+      // سجل الوجهات: نفس الحقول السابقة + الرابط + آخر نشر + آخر خطأ + طابور + مؤشرات الأداء.
+      // المؤشرات في جدول assets بمفتاح مختلف أحيانًا، فبيربطها ASSET_LINK هنا مش في SQL.
       if (path === '/api/destinations' && method === 'GET') {
+        await ensureDestRegistry(env);
         const { results } = await env.DB.prepare(
-          'SELECT key, name, kind, publish_mode, approval_required, content_review, notifications, scheduling, active FROM destinations ORDER BY id'
+          `SELECT d.id, d.key, d.name, d.kind, d.url, d.publish_mode, d.approval_required, d.content_review,
+              d.notifications, d.scheduling, d.active,
+              (SELECT MAX(p.published_at) FROM posts p WHERE p.destination_id = d.id AND p.status = 'published') AS last_published_at,
+              (SELECT p.url FROM posts p WHERE p.destination_id = d.id AND p.status = 'published' ORDER BY p.published_at DESC LIMIT 1) AS last_published_url,
+              (SELECT COUNT(*) FROM posts p WHERE p.destination_id = d.id AND p.status = 'published' AND p.published_at >= datetime('now','-14 days')) AS published_14d,
+              (SELECT COUNT(*) FROM posts p WHERE p.destination_id = d.id AND p.status = 'failed' AND p.published_at >= datetime('now','-14 days')) AS failed_14d,
+              (SELECT COUNT(*) FROM publish_queue q WHERE q.destination_id = d.id AND q.status IN ('queued','blocked')) AS queued,
+              (SELECT q.reason FROM publish_queue q WHERE q.destination_id = d.id AND q.status = 'failed' ORDER BY q.run_at DESC LIMIT 1) AS last_error,
+              (SELECT q.run_at FROM publish_queue q WHERE q.destination_id = d.id AND q.status = 'failed' ORDER BY q.run_at DESC LIMIT 1) AS last_error_at,
+              d.project, d.connection_status, d.permission_status, d.status_note, d.status_checked_at
+         FROM destinations d ORDER BY d.id`
         ).all();
-        return json({ destinations: results });
+        const assets = await safeAll(env, 'SELECT key, followers, eng28, views28, posts14, health, checked_at FROM assets');
+        const byKey = {};
+        for (const a of assets) byKey[a.key] = a;
+        const out = results.map((d) => {
+          const a = byKey[ASSET_LINK[d.key] || d.key] || null;
+          return Object.assign({}, d, {
+            metrics: a ? { followers: a.followers, eng28: a.eng28, views28: a.views28, posts14: a.posts14, health: a.health, checked_at: a.checked_at } : null,
+          });
+        });
+        return json({ destinations: out });
+      }
+
+      // تحديث حالة الاتصال/الصلاحيات لوجهة — يدوي دلوقتي لأن توكنات المنصات واقفة.
+      if (path === '/api/destinations/status' && method === 'POST') {
+        await ensureDestRegistry(env);
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const key = String(body.key || '').trim();
+        const okConn = ['unknown', 'connected', 'expired', 'error'];
+        const okPerm = ['unknown', 'granted', 'partial', 'missing'];
+        if (!key) return json({ error: 'key required' }, 400);
+        if (body.connection_status && okConn.indexOf(String(body.connection_status)) < 0) return json({ error: 'bad connection_status' }, 400);
+        if (body.permission_status && okPerm.indexOf(String(body.permission_status)) < 0) return json({ error: 'bad permission_status' }, 400);
+        const row = await env.DB.prepare('SELECT id FROM destinations WHERE key = ?').bind(key).first();
+        if (!row) return json({ error: 'destination not found' }, 404);
+        await env.DB.prepare(
+          `UPDATE destinations SET
+             project = COALESCE(?, project),
+             connection_status = COALESCE(?, connection_status),
+             permission_status = COALESCE(?, permission_status),
+             status_note = COALESCE(?, status_note),
+             status_checked_at = datetime('now')
+           WHERE id = ?`
+        ).bind(body.project == null ? null : String(body.project),
+               body.connection_status == null ? null : String(body.connection_status),
+               body.permission_status == null ? null : String(body.permission_status),
+               body.status_note == null ? null : String(body.status_note),
+               row.id).run();
+        await audit(env, me.email, 'destination.status', 'destination', String(row.id), key);
+        return json({ ok: true, key: key });
       }
 
       // مزامنة المحتوى الحقيقي من قاعدة المنصة المحلية ولقطات الصفحات إلى D1.
