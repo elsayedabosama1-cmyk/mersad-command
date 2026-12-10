@@ -117,6 +117,13 @@ test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, pri
     assert.equal(replay.status,401,'challenge must be single use');
     const sessions=await call(env,r.body.token,'/api/auth/sessions');
     assert.ok(sessions.body.sessions.some(x=>x.current));
+    const ownerSessions=await call(env,ownerToken,'/api/auth/sessions');
+    const otherSession=ownerSessions.body.sessions.find(x=>!x.current);
+    assert.ok(otherSession);
+    const revokeSession=await call(env,ownerToken,'/api/auth/sessions/revoke',{method:'POST',body:{id:otherSession.id}});
+    assert.equal(revokeSession.status,200);
+    const revokedSession=await call(env,r.body.token,'/api/me');
+    assert.equal(revokedSession.status,401);
     const revoked=await call(env,ownerToken,'/api/auth/passkeys/'+credentialPath+'/revoke',{method:'POST',body:{}});
     assert.equal(revoked.status,200);
     options=await call(env,'','/api/auth/passkeys/login/options',{method:'POST',body:{}});
