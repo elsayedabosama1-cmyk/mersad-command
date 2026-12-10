@@ -1004,6 +1004,49 @@ function intelEarlyLoad(){
   host.innerHTML=s+'</div>';
  }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل الإنذار المبكر: '+esc(e.message)+'</div></div>'});
 }
+
+function intelGraphLoad(){
+ var host=q('#intelGraph');if(!host)return;
+ host.innerHTML='<div class="sub">جاري تحميل الرسم المعرفي...</div>';
+ api('/api/intel/graph').then(function(d){
+  var entities=d.entities||[],rels=d.relationships||[];
+  var accepted=entities.filter(function(e){return e.review_status==='accepted'&&!e.merged_into});
+  var s='<div class="card"><h3>الرسم المعرفي</h3><div class="sub">كيانات وعلاقات موثقة. كل كيان أو علاقة جديدة تظل قيد المراجعة حتى يراجعها محرر مخوّل؛ لا نستنتج علاقات حساسة تلقائيًا.</div>'+
+   '<div class="m" style="margin:8px 0"><span class="chip">كيانات: '+ar(entities.length)+'</span><span class="chip">علاقات: '+ar(rels.length)+'</span>'+
+   '<span class="chip warn">كيانات تنتظر: '+ar((d.entity_counts||[]).filter(function(x){return x.status==='pending_review'}).reduce(function(n,x){return n+Number(x.n)},0))+'</span></div>'+
+   '<details><summary>إضافة كيان موثق</summary><div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:7px;margin-top:8px">'+
+   '<select id="graphKind"><option value="person">شخص</option><option value="organization">مؤسسة</option><option value="location">مكان</option><option value="event">حدث</option><option value="story">قصة</option><option value="source">مصدر</option></select>'+
+   '<input id="graphName" placeholder="اسم الكيان" maxlength="180"><input id="graphAliases" placeholder="أسماء بديلة (اختياري)">'+
+   '<input id="graphItem" type="number" min="1" placeholder="رقم مادة مرجعية (اختياري)"><input id="graphUrl" placeholder="أو رابط مصدر https://" dir="ltr">'+
+   '<input id="graphExcerpt" placeholder="مقتطف الدليل (اختياري)"></div><div class="btns"><button class="act" data-act="graph-entity-add">إرسال للمراجعة</button></div></details></div>';
+  s+='<div class="card"><h3>الكيانات</h3>';
+  if(!entities.length)s+='<div class="empty">لا توجد كيانات مسجلة.</div>';
+  entities.forEach(function(e){
+   s+='<div class="it"><b>'+esc(e.name)+'</b><div class="m"><span class="chip">'+esc(e.kind)+'</span><span class="chip '+(e.review_status==='accepted'?'ok':e.review_status==='rejected'?'bad':'warn')+'">'+esc(e.review_status)+'</span>'+
+   '<span class="chip">'+ar(e.evidence_count||0)+' دليل</span><span class="chip">'+ar(e.mention_count||0)+' ذكر</span></div>'+
+   (e.aliases?'<div class="sub">أسماء بديلة: '+esc(e.aliases)+'</div>':'')+
+   '<div class="btns"><button class="ghost" data-act="graph-evidence" data-id="'+e.id+'">الأدلة والظهور</button>'+
+   (e.review_status==='pending_review'?'<button class="act" data-act="graph-entity-review" data-id="'+e.id+'" data-v="accepted">قبول</button><button class="ghost" data-act="graph-entity-review" data-id="'+e.id+'" data-v="rejected">رفض</button>':'')+
+   '</div><div class="sub" id="graphEvidence-'+e.id+'"></div></div>';
+  });
+  s+='</div><div class="card"><h3>إضافة علاقة بين كيانين مقبولين</h3>';
+  if(accepted.length<2)s+='<div class="empty">يلزم قبول كيانين على الأقل قبل إنشاء علاقة.</div>';
+  else s+='<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:7px">'+
+   '<select id="graphFrom">'+accepted.map(function(e){return '<option value="'+e.id+'">'+esc(e.name)+'</option>'}).join('')+'</select>'+
+   '<select id="graphTo">'+accepted.map(function(e){return '<option value="'+e.id+'">'+esc(e.name)+'</option>'}).join('')+'</select>'+
+   '<input id="graphRelKind" placeholder="نوع العلاقة، مثل: يعمل لدى">'+
+   '<input id="graphRelItem" type="number" min="1" placeholder="رقم مادة الدليل (اختياري)">'+
+   '<input id="graphRelUrl" placeholder="أو رابط دليل https://" dir="ltr">'+
+   '<input id="graphRelNote" placeholder="ملاحظة توضح الدليل"></div><div class="btns"><button class="act" data-act="graph-rel-add">إرسال العلاقة للمراجعة</button></div>';
+  s+='</div><div class="card"><h3>العلاقات</h3>';
+  if(!rels.length)s+='<div class="empty">لا توجد علاقات بعد.</div>';
+  rels.forEach(function(r){s+='<div class="it"><b>'+esc(r.from_name)+' ← '+esc(r.kind)+' → '+esc(r.to_name)+'</b><div class="m"><span class="chip '+(r.status==='accepted'?'ok':r.status==='rejected'?'bad':'warn')+'">'+esc(r.status)+'</span>'+
+   (r.evidence_url?'<span class="chip">رابط دليل</span>':'')+(r.evidence_item_id?'<span class="chip">مادة #'+ar(r.evidence_item_id)+'</span>':'')+'</div>'+
+   (r.evidence_note?'<div class="sub">'+esc(r.evidence_note)+'</div>':'')+
+   (r.status==='pending_review'?'<div class="btns"><button class="act" data-act="graph-rel-review" data-id="'+r.id+'" data-v="accepted">قبول العلاقة</button><button class="ghost" data-act="graph-rel-review" data-id="'+r.id+'" data-v="rejected">رفض العلاقة</button></div>':'')+'</div>'});
+  host.innerHTML=s+'</div>';
+ }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل الرسم المعرفي: '+esc(e.message)+'</div></div>'});
+}
 function intel(){
  setTab('intel');loading();
  api('/api/intel').then(function(d){
@@ -1035,6 +1078,7 @@ function intel(){
    '<div class="sub" style="margin-top:7px">المؤشرات محسوبة من البيانات المسجلة وقت فتح الصفحة؛ لا تمثل تنبؤًا أو تقييمًا آليًا للمصداقية.</div></section>';
 
   s+='<div id="intelEarly"></div>';
+  s+='<div id="intelGraph"></div>';
   s+='<details class="card" open><summary>رادار القصص ('+ar(d.stories.length)+')</summary>';
   if(!d.stories.length)s+='<div class="empty">لا قصص في الرصد.</div>';
   d.stories.forEach(function(x){
@@ -1132,6 +1176,7 @@ function intel(){
 
   q('#app').innerHTML=s;
   if(q('#intelEarly'))intelEarlyLoad();
+  if(q('#intelGraph'))intelGraphLoad();
  }).catch(function(e){fail('المركز الاستخباراتي',e)});
 }
 
@@ -2507,6 +2552,12 @@ document.addEventListener('click',function(ev){
  if(act==='intel-scan'){if(!confirm('تشغيل فحص آخر 24 ساعة؟ لن يتم نشر أي شيء تلقائيًا.'))return;b.disabled=true;api('/api/intel/warnings/scan',{method:'POST',body:{topic_id:Number(id),window_hours:24}}).then(function(r){toast(r.raised?'تم إنشاء إنذار للمراجعة':r.reason==='insufficient_evidence'?'الأدلة غير كافية':r.reason==='baseline_too_thin'?'خط الأساس غير كافٍ':r.reason==='already_raised_today'?'إنذار اليوم مسجل بالفعل':'لم تتجاوز البيانات عتبة الإنذار');intelEarlyLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
  if(act==='intel-review'){var decision=v,note=prompt(decision==='confirmed'?'ملاحظة التأكيد (اختياري):':'سبب الرفض (اختياري):','');if(note===null)return;if(!confirm(decision==='confirmed'?'تأكيد الإنذار بعد مراجعة الأدلة؟':'رفض الإنذار بعد مراجعة الأدلة؟'))return;b.disabled=true;api('/api/intel/warnings/'+id+'/review',{method:'POST',body:{decision:decision,note:note}}).then(function(){toast('تم حفظ المراجعة البشرية');intelEarlyLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
  if(act==='intel-evidence'){var target=q('#intelEvidence-'+id);if(!target)return;target.textContent='جاري تحميل الأدلة...';api('/api/intel/warnings/'+id+'/evidence').then(function(r){var items=r.evidence||[];target.innerHTML=items.length?items.map(function(x){return '<div class="sub">• '+esc(x.kind)+': '+esc(x.detail)+'</div>'}).join(''):'لا توجد أدلة مسجلة.'}).catch(function(e){target.textContent='تعذر تحميل الأدلة: '+e.message});return}
+
+ if(act==='graph-entity-add'){var kind=(q('#graphKind')||{}).value||'',name=(q('#graphName')||{}).value||'',aliases=(q('#graphAliases')||{}).value||'',item_id=Number((q('#graphItem')||{}).value)||null,source_url=(q('#graphUrl')||{}).value||'',excerpt=(q('#graphExcerpt')||{}).value||'';if(!name.trim()||(!item_id&&!/^https?:\/\//i.test(source_url))){toast('اسم الكيان ومادة مرجعية أو رابط مصدر مطلوبون.',1);return}b.disabled=true;api('/api/intel/graph/entities',{method:'POST',body:{kind:kind,name:name,aliases:aliases,item_id:item_id,source_url:source_url,excerpt:excerpt}}).then(function(){toast('تم إرسال الكيان للمراجعة');intelGraphLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='graph-entity-review'){var note=prompt(v==='accepted'?'اكتب ملاحظة توثيق القبول:':'اكتب سبب رفض الكيان:','');if(!note||!note.trim()){toast('ملاحظة المراجعة مطلوبة.',1);return}b.disabled=true;api('/api/intel/graph/entities/'+id+'/review',{method:'POST',body:{decision:v,note:note}}).then(function(){toast('تم حفظ مراجعة الكيان');intelGraphLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='graph-evidence'){var target=q('#graphEvidence-'+id);if(!target)return;target.textContent='جاري تحميل الأدلة...';api('/api/intel/graph/entities/'+id+'/evidence').then(function(r){var out=(r.evidence||[]).map(function(e){return '<div class="sub">'+(e.item_id?'مادة #'+ar(e.item_id):'')+(e.source_url?' · <a href="'+esc(e.source_url)+'" target="_blank" rel="noopener">فتح المصدر</a>':'')+(e.excerpt?' · '+esc(e.excerpt):'')+'</div>'}).join('');out+=(r.mentions||[]).map(function(m){return '<div class="sub">ظهر في المادة #'+ar(m.item_id)+': '+esc(m.title)+' — «'+esc(m.surface)+'»</div>'}).join('');target.innerHTML=out||'لا توجد تفاصيل إضافية.'}).catch(function(e){target.textContent=e.message});return}
+ if(act==='graph-rel-add'){var from_id=Number((q('#graphFrom')||{}).value),to_id=Number((q('#graphTo')||{}).value),kind=(q('#graphRelKind')||{}).value||'',evidence_item_id=Number((q('#graphRelItem')||{}).value)||null,evidence_url=(q('#graphRelUrl')||{}).value||'',evidence_note=(q('#graphRelNote')||{}).value||'';if(!kind.trim()||(!evidence_item_id&&!/^https?:\/\//i.test(evidence_url))){toast('نوع العلاقة ودليلها مطلوبان.',1);return}if(from_id===to_id){toast('اختر كيانين مختلفين.',1);return}b.disabled=true;api('/api/intel/graph/relationships',{method:'POST',body:{from_id:from_id,to_id:to_id,kind:kind,evidence_item_id:evidence_item_id,evidence_url:evidence_url,evidence_note:evidence_note}}).then(function(){toast('تم إرسال العلاقة للمراجعة');intelGraphLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='graph-rel-review'){var note=prompt(v==='accepted'?'ملاحظة قبول العلاقة بعد مراجعة الدليل:':'سبب رفض العلاقة:','');if(!note||!note.trim()){toast('ملاحظة المراجعة مطلوبة.',1);return}b.disabled=true;api('/api/intel/graph/relationships/'+id+'/review',{method:'POST',body:{decision:v,note:note}}).then(function(){toast('تم حفظ مراجعة العلاقة');intelGraphLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
  if(act==='tab'){location.hash='#/'+id;return}
  if(act==='chart-days'){chartDays(Number(id));return}
  if(act==='open-account'){location.hash='#/home/'+id;return}
