@@ -1,0 +1,55 @@
+name: deploy media-command-center
+on:
+  push:
+    branches: [platform-dev]
+    paths:
+      - 'platform/worker/**'
+      - '.github/workflows/deploy-platform.yml'
+  workflow_dispatch:
+concurrency:
+  group: deploy-platform
+  cancel-in-progress: true
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: check the token secret is present
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN is missing or empty in this repository. Add it under Settings -> Secrets and variables -> Actions -> Secrets (not Variables), name exactly CLOUDFLARE_API_TOKEN, then press Add secret."
+            exit 1
+          fi
+          echo "token present: ${#CLOUDFLARE_API_TOKEN} characters"
+      - name: the page script must parse
+        run: |
+          node platform/worker/scripts/check-ui-script.cjs
+          node --check platform/worker/src/index.js
+      - name: wrangler deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          workingDirectory: platform/worker
+          command: deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      - name: the deployed page must render
+        run: |
+          URL="https://media-command-center.elsayedabosama1.workers.dev/"
+          for i in 1 2 3 4 5 6; do
+            sleep 20
+            if node platform/worker/scripts/check-ui-script.cjs "$URL"; then
+              body=$(curl -sS -m 25 "$URL")
+              if echo "$body" | grep -q 'id="app"'; then
+                echo "deployed page verified: script parses and the app root is present"
+                exit 0
+              fi
+              echo "attempt $i: page came back without the app root"
+            else
+              echo "attempt $i: page script not ready"
+            fi
+          done
+          echo "::error::the deployed page did not verify"
+          exit 1

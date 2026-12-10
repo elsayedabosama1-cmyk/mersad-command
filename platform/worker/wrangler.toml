@@ -1,0 +1,30 @@
+# نشر عامل منصة مرصد من المستودع نفسه، بلا أي لصق يدوي في المتصفح.
+name = "media-command-center"
+account_id = "e4f656a59c1a3a202978a47f955b15b4"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mirsad_db"
+database_id = "ffb2ca2a-a4cb-4de9-a9ef-2758fcfc34d7"
+
+# Workers AI: بيستخدمه التنبؤ، من غير أي مفتاح خارجي.
+[ai]
+binding = "AI"
+
+# الكرون اللي بيشغّل الفحص الدوري من العامل نفسه (كل ٣٠ دقيقة).
+[triggers]
+crons = ["*/30 * * * *", "*/5 * * * *"]
+
+[observability]
+enabled = true
+
+# trigger deploy with the repo secret present
+
+# deploy trigger 1796605803
+
+# deploy trigger 1796635820
+
+# deploy trigger 1796648407
