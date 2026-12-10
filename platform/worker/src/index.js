@@ -3480,62 +3480,68 @@ export default {
         return json({ ok: true });
       }
 
-      // ===== مساعد الكتابة: عناوين / هاشتاجات / إعادة صياغة =====
+      
+      // ===== مساعد التحرير: كل المخرجات اقتراحات لا تغيّر النص الأصلي تلقائيًا =====
       if (path === '/api/ai/assist' && method === 'POST') {
-        const mode = String(body.mode || '');
-        const text = String(body.text || '').trim().slice(0, 4000);
-        const pageName = String(body.page || '').slice(0, 80);
-        const key = env.ANTHROPIC_API_KEY || '';
-        if (mode === 'titles' || mode === 'hashtags') {
-          if (!key) {
-            const f = freeSuggest(text, pageName);
-            if (!text) return json({ ok: false, error: 'اكتب النص الأول وبعدين اطلب المساعدة.' }, 400);
-            return json({
-              ok: true, configured: false, source: 'rules',
-              items: mode === 'titles' ? f.titles : f.hashtags,
-              summary: f.summary, category: f.category, keywords: f.keywords, warnings: f.warnings,
-              note: 'اقتراحات مبنية على النص نفسه: الكلمات المتكررة وترتيب الجمل. مش ذكاء اصطناعي ومفيش مفتاح مستخدم.',
-            });
-          }
-        } else if (mode === 'rewrite') {
-          if (!key) {
-            return json({
-              ok: false, configured: false,
-              reason: 'إعادة الصياغة محتاجة مفتاح ذكاء اصطناعي على الخادم (ANTHROPIC_API_KEY) ولسه مش مضبوط. اقتراح العناوين والهاشتاجات شغال من غير مفتاح.',
-            });
-          }
-        } else {
-          return json({ ok: false, error: 'نوع الطلب غير معروف' }, 400);
+        const mode=String(body.mode||''),text=String(body.text||'').trim().slice(0,6000),pageName=String(body.page||'').slice(0,100);
+        const simple=['titles','hashtags','keywords','summary'];
+        const advanced=['rewrite','shorten','seo','entities','reel','infographic'];
+        const lookup=['duplicates','previous_coverage'];
+        if(![...simple,...advanced,...lookup].includes(mode))return json({ok:false,error:'نوع الطلب غير معروف'},400);
+        if(!text)return json({ok:false,error:'اكتب النص الأول وبعدين اطلب المساعدة.'},400);
+        if(simple.includes(mode)){
+          const f=freeSuggest(text,pageName);
+          const items=mode==='titles'?f.titles:mode==='hashtags'?f.hashtags:mode==='keywords'?f.keywords:[f.summary];
+          await audit(env,me.email,'ai.assist.suggestion','platform',null,mode+' rules');
+          return json({ok:true,configured:false,source:'rules',items,summary:f.summary,category:f.category,keywords:f.keywords,warnings:f.warnings,
+            note:'اقتراحات مستخرجة من النص نفسه بقواعد محلية؛ راجعها قبل استخدامها.'});
         }
-        const PROMPTS = {
-          titles: 'اقترح ٥ عناوين قصيرة (أقل من ٦٠ حرف) بالعربية المصرية لمنشور فيسبوك عن النص ده. اكتب كل عنوان في سطر لوحده من غير ترقيم ولا شرح.',
-          hashtags: 'اقترح ١٢ هاشتاج مناسب لمنشور فيسبوك عن النص ده، بالعربي والإنجليزي، كل هاشتاج في سطر لوحده من غير شرح.',
-          rewrite: 'أعد صياغة النص ده بالعربية المصرية الواضحة، بنفس المعنى والأرقام من غير أي إضافة أو اختراع، وارجع بالنص الجديد بس.',
+        if(lookup.includes(mode)){
+          const f=freeSuggest(text,pageName),terms=(f.keywords||[]).slice(0,4).filter(x=>x.length>2);
+          if(!terms.length)return json({ok:true,items:[],note:'لم أستخرج كلمات بحث كافية من النص.'});
+          const where=terms.map(()=>'(title LIKE ? OR body LIKE ?)').join(' OR '),args=[];
+          terms.forEach(x=>{args.push('%'+x+'%','%'+x+'%')});
+          const rows=await safeAll(env,`SELECT id,title,status,created_at FROM content_items WHERE ${where} ORDER BY updated_at DESC LIMIT 12`,...args);
+          await audit(env,me.email,'ai.assist.lookup','content_items',rows.length,mode);
+          return json({ok:true,source:'database',items:rows.map(x=>'#'+x.id+' — '+x.title+' ('+x.status+')'),
+            note:mode==='duplicates'?'مواد مشابهة محتملة من قاعدة البيانات؛ التشابه لا يثبت التكرار.':'تغطيات سابقة مرشحة من قاعدة البيانات؛ افتح كل مادة وتحقق من صلتها.'});
+        }
+        const PROMPTS={
+          rewrite:'أعد صياغة النص بالعربية المصرية الطبيعية مع الحفاظ على كل الوقائع والأرقام والأسماء دون إضافة أي معلومة. أخرج النص المقترح فقط.',
+          shorten:'اختصر النص بالعربية المصرية مع الحفاظ على الوقائع والأرقام والأسماء الأساسية. لا تضف معلومة جديدة. أخرج نسخة واحدة مقترحة.',
+          seo:'اقترح عنوان SEO ووصفًا تعريفيًا وكلمات مفتاحية للنص. لا تخترع وقائع. أخرج كل عنصر في سطر واضح.',
+          entities:'استخرج فقط الأسماء والأماكن والمؤسسات والأحداث المذكورة حرفيًا في النص. صنّف كل عنصر، ولا تستنتج علاقات أو اتهامات. إذا لم تجد عنصرًا فقل ذلك.',
+          reel:'حوّل النص إلى تصور ريل قصير: افتتاحية، مشاهد، تعليق صوتي، وخاتمة. التزم بالمعلومات الموجودة ولا تخترع مشاهد توثيقية.',
+          infographic:'اقترح هيكل إنفوجراف من النص: عنوان، نقاط رئيسية، أرقام موجودة بالنص، ومصدرها إن ذُكر. لا تخترع أرقامًا.'
         };
-        if (!text) return json({ ok: false, error: 'اكتب النص الأول وبعدين اطلب المساعدة.' }, 400);
-        try {
-          const r = await fetch('https://api.anthropic.com/v1/messages', {
-            method: 'POST',
-            headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-            body: JSON.stringify({
-              model: env.ANTHROPIC_MODEL || 'claude-sonnet-4-5',
-              max_tokens: 900,
-              messages: [{ role: 'user', content: (pageName ? ('الصفحة: ' + pageName + '\n') : '') + PROMPTS[mode] + '\n\nالنص:\n' + text }],
-            }),
-          });
-          const j = await r.json().catch(() => ({}));
-          if (!r.ok) return json({ ok: false, configured: true, reason: 'خدمة الذكاء الاصطناعي رفضت الطلب: ' + String((j.error && j.error.message) || r.status) });
-          const out = (j.content || []).map((x) => x.text || '').join('').trim();
-          await audit(env, me.email, 'ai.assist', 'platform', null, mode + ' chars ' + out.length);
-          if (mode === 'rewrite') return json({ ok: true, configured: true, source: 'ai', text: out });
-          const items = out.split('\n').map((x) => x.replace(/^[-*\d.)\s]+/, '').trim()).filter(Boolean).slice(0, 12);
-          return json({ ok: true, configured: true, source: 'ai', items, note: 'اقتراحات من المساعد الذكي.' });
-        } catch (e) {
-          return json({ ok: false, configured: true, reason: 'تعذّر الوصول لخدمة الذكاء الاصطناعي: ' + String((e && e.message) || e) });
-        }
+        const key=env.ANTHROPIC_API_KEY||'',hasAI=!!(env.AI&&typeof env.AI.run==='function');
+        let out='';
+        try{
+          if(key){
+            const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',
+              headers:{'x-api-key':key,'anthropic-version':'2023-06-01','content-type':'application/json'},
+              body:JSON.stringify({model:env.ANTHROPIC_MODEL||'claude-sonnet-4-5',max_tokens:1200,
+                messages:[{role:'user',content:(pageName?'الصفحة: '+pageName+'\n':'')+PROMPTS[mode]+'\n\nالنص:\n'+text}]})});
+            const j=await r.json().catch(()=>({}));
+            if(!r.ok)return json({ok:false,configured:true,reason:'خدمة الذكاء الاصطناعي رفضت الطلب: '+String((j.error&&j.error.message)||r.status)});
+            out=(j.content||[]).map(x=>x.text||'').join('').trim();
+          }else if(hasAI){
+            const r=await env.AI.run(AI_MODEL,{messages:[
+              {role:'system',content:'أنت مساعد تحرير صحفي. لا تختلق معلومات. أخرج اقتراحات فقط ولا تعتبرها حقائق معتمدة.'},
+              {role:'user',content:(pageName?'الصفحة: '+pageName+'\n':'')+PROMPTS[mode]+'\n\nالنص:\n'+text}
+            ],max_tokens:1200});
+            if(typeof r==='string')out=r;else if(r&&typeof r.response==='string')out=r.response;else if(r&&typeof r.text==='string')out=r.text;else if(r&&r.choices&&r.choices[0]&&r.choices[0].message)out=r.choices[0].message.content||'';
+            out=String(out||'').trim();
+          }else return json({ok:false,configured:false,reason:'Workers AI غير متاح على هذا العامل؛ الاقتراحات المحلية للعناوين والهاشتاجات والكلمات والملخص ما زالت تعمل.'});
+          if(!out)return json({ok:false,configured:true,reason:'المساعد رجّع اقتراحًا فارغًا.'});
+          await audit(env,me.email,'ai.assist.suggestion','platform',null,mode+' chars '+out.length);
+          if(mode==='rewrite'||mode==='shorten')return json({ok:true,configured:true,source:key?'anthropic':'workers-ai',text:out,note:'هذه مسودة مقترحة. النص الأصلي لم يتغير.'});
+          const items=out.split('\n').map(x=>x.replace(/^[-*•\d.)\s]+/,'').trim()).filter(Boolean).slice(0,16);
+          return json({ok:true,configured:true,source:key?'anthropic':'workers-ai',items,note:'مخرجات مقترحة تحتاج مراجعة بشرية قبل اعتمادها.'});
+        }catch(e){return json({ok:false,configured:true,reason:'تعذّر توليد الاقتراح: '+String(e.message||e)})}
       }
 
-      // ===== إنشاء منشور من الصفحة: نص أو صور =====
+// ===== إنشاء منشور من الصفحة: نص أو صور =====
       if (path === '/api/compose/publish' && method === 'POST') {
         if (!['owner', 'editor'].includes(me.role)) return json({ error: 'الدور ده مش مسموح له بالنشر' }, 403);
         await fbTrace(env, me.email, 'enter', 'clen=' + String(request.headers.get('content-length') || '?'));
