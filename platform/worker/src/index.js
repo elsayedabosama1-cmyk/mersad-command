@@ -811,6 +811,32 @@ async function ensureIntelForensics(env) {
   ]);
   INTEL_FORENSICS_READY = true;
 }
+
+let INTEL_COVERAGE_READY = false;
+async function ensureIntelCoverage(env) {
+  if (INTEL_COVERAGE_READY) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS intel_coverage_gaps (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, topic_id INTEGER NOT NULL REFERENCES intel_topics(id),
+      window_hours INTEGER NOT NULL, external_items INTEGER NOT NULL, external_sources INTEGER NOT NULL,
+      our_items INTEGER NOT NULL DEFAULT 0, score REAL NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','converted','dismissed')),
+      dedupe_key TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT (datetime('now')), converted_at TEXT
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS intel_followup_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER REFERENCES content_items(id) ON DELETE CASCADE,
+      gap_id INTEGER REFERENCES intel_coverage_gaps(id) ON DELETE SET NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('question','missing_info','comment_request','assignment')),
+      body TEXT NOT NULL, reason TEXT NOT NULL, assignee INTEGER REFERENCES users(id), due_on TEXT,
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','sent','answered','closed')),
+      response TEXT, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), closed_at TEXT,
+      UNIQUE(item_id,kind,body)
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_coverage_status ON intel_coverage_gaps(status,score DESC)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_followup_status ON intel_followup_tasks(status,due_on)')
+  ]);
+  INTEL_COVERAGE_READY = true;
+}
 let MODULES_READY = false;
 async function ensureModules(env) {
   if (MODULES_READY) return;
@@ -4140,6 +4166,114 @@ export default {
             ON CONFLICT(job_id) DO UPDATE SET note=excluded.note,reviewed_by=excluded.reviewed_by,reviewed_at=datetime('now')`).bind(id,note,me.id).run();
           await audit(env,me.email,'intel.forensics.review','media_forensic_jobs',id,'human note saved; no authenticity verdict');
           return json({ok:true,id});
+        }
+      }
+
+
+      // ===== فجوات التغطية والمتابعات: مقارنة مرصودة لا تُنتج مهامًا من تلقاء نفسها =====
+      if(path.startsWith('/api/intel/gaps')||path.startsWith('/api/intel/followups')){
+        await ensureIntelWarnings(env);
+        await ensureIntelCoverage(env);
+        const canManageIntel=me.role==='owner'||me.role==='editor';
+        if(path==='/api/intel/gaps'&&method==='GET'){
+          const status=url.searchParams.get('status')||'open';
+          if(!['open','converted','dismissed','all'].includes(status))return json({error:'invalid status'},400);
+          const where=status==='all'?'':'WHERE g.status=?',args=status==='all'?[]:[status];
+          const rows=await env.DB.prepare(`SELECT g.*,t.title AS topic_title,
+            (SELECT count(*) FROM intel_followup_tasks f WHERE f.gap_id=g.id) AS followup_count
+            FROM intel_coverage_gaps g JOIN intel_topics t ON t.id=g.topic_id ${where}
+            ORDER BY g.score DESC,g.id DESC LIMIT 100`).bind(...args).all();
+          return json({gaps:rows.results});
+        }
+        if(path==='/api/intel/gaps/scan'&&method==='POST'){
+          if(!canManageIntel)return json({error:'editor permission required'},403);
+          const hours=Math.min(168,Math.max(1,Number(body.window_hours)||24));
+          const topics=await env.DB.prepare('SELECT id,title FROM intel_topics WHERE active=1 ORDER BY id').all();
+          const created=[],skipped=[];
+          for(const topic of topics.results){
+            const external=await env.DB.prepare(`SELECT count(DISTINCT ci.id) AS items,
+              count(DISTINCT COALESCE(NULLIF(ci.source_name,''),ci.source_url)) AS sources
+              FROM intel_topic_items ti JOIN content_items ci ON ci.id=ti.item_id
+              WHERE ti.topic_id=? AND ci.source_url IS NOT NULL AND ci.source_url<>''
+                AND ci.observed_at>=datetime('now',?)`).bind(topic.id,'-'+hours+' hours').first();
+            const ours=await env.DB.prepare(`SELECT count(DISTINCT ci.id) AS items FROM intel_topic_items ti
+              JOIN content_items ci ON ci.id=ti.item_id WHERE ti.topic_id=?
+              AND ci.status IN ('approved','published') AND ci.observed_at>=datetime('now',?)`).bind(topic.id,'-'+hours+' hours').first();
+            if(Number(external.items||0)<3){skipped.push({topic_id:topic.id,reason:'below_minimum_external'});continue}
+            if(Number(ours.items||0)>0){skipped.push({topic_id:topic.id,reason:'we_covered_it'});continue}
+            const score=Math.round(Number(external.items)*(1+Math.min(Number(external.sources||0)/5,1))*10)/10;
+            const dedupe='topic:'+topic.id+':'+new Date().toISOString().slice(0,10)+':'+hours;
+            try{
+              const ins=await env.DB.prepare(`INSERT INTO intel_coverage_gaps
+                (topic_id,window_hours,external_items,external_sources,our_items,score,dedupe_key)
+                VALUES (?,?,?,?,?,?,?)`).bind(topic.id,hours,external.items,external.sources||0,ours.items||0,score,dedupe).run();
+              created.push({id:ins.meta.last_row_id,topic_id:topic.id,title:topic.title,external_items:external.items,external_sources:external.sources||0,score});
+              await audit(env,me.email,'intel.gap.detected','intel_coverage_gaps',ins.meta.last_row_id,topic.title);
+            }catch(e){if(String(e.message||e).toLowerCase().includes('unique'))skipped.push({topic_id:topic.id,reason:'already_recorded'});else throw e}
+          }
+          return json({ok:true,window_hours:hours,created,skipped,baseline:'approved_or_published_content'});
+        }
+        let gm=path.match(/^\/api\/intel\/gaps\/(\d+)\/convert$/);
+        if(gm&&method==='POST'){
+          if(!canManageIntel)return json({error:'editor permission required'},403);
+          const gapId=Number(gm[1]),kind=String(body.kind||'question'),taskBody=String(body.body||'').trim();
+          if(!['question','missing_info','comment_request','assignment'].includes(kind)||!taskBody)return json({error:'نوع المتابعة ونصها مطلوبان'},400);
+          const gap=await env.DB.prepare("SELECT * FROM intel_coverage_gaps WHERE id=? AND status='open'").bind(gapId).first();
+          if(!gap)return json({error:'gap not found or already closed'},409);
+          const reason='coverage_gap:'+gapId;
+          const ins=await env.DB.prepare(`INSERT INTO intel_followup_tasks (gap_id,kind,body,reason,created_by)
+            VALUES (?,?,?,?,?) ON CONFLICT(item_id,kind,body) DO NOTHING`).bind(gapId,kind,taskBody,reason,me.id).run();
+          await env.DB.prepare("UPDATE intel_coverage_gaps SET status='converted',converted_at=datetime('now') WHERE id=? AND status='open'").bind(gapId).run();
+          await audit(env,me.email,'intel.gap.convert','intel_coverage_gaps',gapId,kind);
+          return json({ok:true,gap_id:gapId,task_id:ins.meta.last_row_id||null});
+        }
+        if(path==='/api/intel/followups'&&method==='GET'){
+          const status=url.searchParams.get('status')||'open';
+          if(!['open','sent','answered','closed','all'].includes(status))return json({error:'invalid status'},400);
+          const where=status==='all'?'':'WHERE f.status=?',args=status==='all'?[]:[status];
+          const rows=await env.DB.prepare(`SELECT f.*,u.name AS assignee_name,ci.title AS item_title,g.id AS gap_ref
+            FROM intel_followup_tasks f LEFT JOIN users u ON u.id=f.assignee
+            LEFT JOIN content_items ci ON ci.id=f.item_id LEFT JOIN intel_coverage_gaps g ON g.id=f.gap_id
+            ${where} ORDER BY (f.due_on IS NULL),f.due_on,f.id DESC LIMIT 200`).bind(...args).all();
+          return json({tasks:rows.results});
+        }
+        if(path==='/api/intel/followups'&&method==='POST'){
+          if(!canManageIntel)return json({error:'editor permission required'},403);
+          const itemId=Number(body.item_id)||null,gapId=Number(body.gap_id)||null;
+          const event=String(body.event||''),kind=String(body.kind||'question'),taskBody=String(body.body||'').trim();
+          if(!['external_comment','external_message','deadline','failure','decision'].includes(event))return json({error:'a real external event is required'},400);
+          if(!['question','missing_info','comment_request','assignment'].includes(kind)||!taskBody)return json({error:'valid task kind and body required'},400);
+          if(!itemId&&!gapId)return json({error:'link the task to an item or coverage gap'},400);
+          if(itemId&&!await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first())return json({error:'item not found'},404);
+          if(gapId&&!await env.DB.prepare('SELECT id FROM intel_coverage_gaps WHERE id=?').bind(gapId).first())return json({error:'gap not found'},404);
+          const reason=event+':'+String(body.event_ref||'').slice(0,180);
+          const ins=await env.DB.prepare(`INSERT INTO intel_followup_tasks (item_id,gap_id,kind,body,reason,created_by)
+            VALUES (?,?,?,?,?,?) ON CONFLICT(item_id,kind,body) DO NOTHING`).bind(itemId,gapId,kind,taskBody,reason,me.id).run();
+          await audit(env,me.email,'intel.followup.create','intel_followup_tasks',ins.meta.last_row_id,reason);
+          return json({ok:true,id:ins.meta.last_row_id||null,duplicate:ins.meta.changes===0},201);
+        }
+        gm=path.match(/^\/api\/intel\/followups\/(\d+)\/(assign|advance)$/);
+        if(gm&&method==='POST'){
+          if(!canManageIntel)return json({error:'editor permission required'},403);
+          const id=Number(gm[1]),action=gm[2],task=await env.DB.prepare('SELECT * FROM intel_followup_tasks WHERE id=?').bind(id).first();
+          if(!task)return json({error:'task not found'},404);
+          if(action==='assign'){
+            const assignee=Number(body.assignee)||null,due=String(body.due_on||'').trim()||null;
+            if(!assignee||!await env.DB.prepare('SELECT id FROM users WHERE id=? AND active=1').bind(assignee).first())return json({error:'active assignee required'},400);
+            if(due&&!/^\d{4}-\d{2}-\d{2}$/.test(due))return json({error:'due_on must be YYYY-MM-DD'},400);
+            await env.DB.prepare('UPDATE intel_followup_tasks SET assignee=?,due_on=? WHERE id=?').bind(assignee,due,id).run();
+            await audit(env,me.email,'intel.followup.assign','intel_followup_tasks',id,'assignee '+assignee+' due '+(due||'none'));
+            return json({ok:true,id,assignee,due_on:due});
+          }
+          const next=String(body.to||''),allowed={open:['sent'],sent:['answered'],answered:['closed']};
+          if(!(allowed[task.status]||[]).includes(next))return json({error:'invalid follow-up status transition'},409);
+          const response=String(body.response||'').trim();
+          if(next==='answered'&&!response)return json({error:'response text required'},400);
+          await env.DB.prepare(`UPDATE intel_followup_tasks SET status=?,response=COALESCE(?,response),
+            closed_at=CASE WHEN ?='closed' THEN datetime('now') ELSE closed_at END WHERE id=?`)
+            .bind(next,response||null,next,id).run();
+          await audit(env,me.email,'intel.followup.advance','intel_followup_tasks',id,next);
+          return json({ok:true,id,status:next});
         }
       }
 
