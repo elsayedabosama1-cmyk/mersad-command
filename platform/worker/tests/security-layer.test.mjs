@@ -10,8 +10,10 @@ globalThis.__setState = (o) => {
   if (o.changes !== undefined) changes = o.changes;
 };
 
+let lastClaimSql = '';
 const db = {
   prepare(sql) {
+    if (sql.indexOf('SET use_count = 1') >= 0) lastClaimSql = sql;
     return {
       bind(...args) {
         return {
@@ -105,6 +107,10 @@ const envBroken = { DB: { prepare() { throw new Error('no such table'); } } };
 calls.inner = 0;
 r = await wrapper.fetch(new Request('https://x.test/api/auth/login-link', { method: 'POST', body: JSON.stringify({ t: 'ml_' + 'd'.repeat(48) }) }), envBroken, ctx);
 check('db broken: passes through', r.status === 200 && calls.inner === 1);
+
+// 8b) صلاحية الرابط: شرط الـ٧ أيام لازم يكون جوه نفس استعلام الحجز
+check('claim sql enforces 7-day window', lastClaimSql.indexOf('julianday(created_at)') >= 0 && lastClaimSql.indexOf("'-7 days'") >= 0, lastClaimSql);
+check('claim sql still one-time', lastClaimSql.indexOf('use_count = 0') >= 0);
 
 // 9) scheduled بينتقل
 let scheduledCalled = false;

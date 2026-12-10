@@ -166,7 +166,13 @@ async function ensureDestRegistry(env) {
     ['status_checked_at', 'TEXT'],
   ];
   for (const [n, t] of cols) {
-    if (!have.has(n)) await env.DB.prepare('ALTER TABLE destinations ADD COLUMN ' + n + ' ' + t).run();
+    if (have.has(n)) continue;
+    try {
+      await env.DB.prepare('ALTER TABLE destinations ADD COLUMN ' + n + ' ' + t).run();
+    } catch (e) {
+      // طلبين متزامنين على نسختين من العامل: التاني بيلاقي العمود اتضاف. بنتجاهل ده بس.
+      if (!/duplicate column/i.test(String((e && e.message) || e))) throw e;
+    }
   }
   _destRegistryReady = true;
 }
@@ -2893,7 +2899,7 @@ export default {
           .run();
         const id = r.meta.last_row_id;
         await audit(env, me.email, 'auth.link_create', 'login_links', id, label);
-        return json({ ok: true, id, url: `${url.origin}/login?t=${raw}`, label, expires: 'never', revoke_with: `POST /api/admin/login-links/${id}/revoke` }, 201);
+        return json({ ok: true, id, url: `${url.origin}/login?t=${raw}`, label, expires: '7 days', revoke_with: `POST /api/admin/login-links/${id}/revoke` }, 201);
       }
 
       if (path === '/api/admin/login-links' && method === 'GET') {

@@ -70,11 +70,16 @@ const linkJson = (data, status) =>
     headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
   });
 
-// بيحجز الرابط للطلب ده. بيرجع true لو الرابط كان لسه مستخدمش.
+// صلاحية رابط الدخول: ٧ أيام من إنشائه. «مرة واحدة» لوحدها مش كفاية — رابط متسرب
+// ولسه مستخدمش كان يفضل شغال للأبد، لأن الجدول مفيهوش تاريخ انتهاء.
+const LINK_TTL_DAYS = 7;
+
+// بيحجز الرابط للطلب ده. بيرجع true لو الرابط كان لسه مستخدمش ولسه في مدته.
+// julianday بتفهم الصيغتين الموجودتين في الجدول (ISO بالـT وZ، و'YYYY-MM-DD HH:MM:SS').
 async function claimLink(env, raw) {
   const hash = await sha256hex(raw);
   const r = await env.DB.prepare(
-    "UPDATE login_links SET use_count = 1, last_used_at = datetime('now') WHERE token_hash = ? AND use_count = 0 AND revoked_at IS NULL"
+    "UPDATE login_links SET use_count = 1, last_used_at = datetime('now') WHERE token_hash = ? AND use_count = 0 AND revoked_at IS NULL AND julianday(created_at) >= julianday('now','-" + LINK_TTL_DAYS + " days')"
   )
     .bind(hash)
     .run();
