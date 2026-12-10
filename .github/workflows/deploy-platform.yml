@@ -1,41 +1,60 @@
 name: deploy media-command-center
+
 on:
-  push:
-    branches: [platform-dev]
-    paths:
-      - 'platform/worker/**'
-      - '.github/workflows/deploy-platform.yml'
+  # Production deploys are manual and require an explicit confirmation.
+  # A push/merge to main must never deploy production implicitly.
   workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: "Choose yes only when the production deployment is approved."
+        required: true
+        type: choice
+        options:
+          - "no"
+          - "yes"
+
 concurrency:
-  group: deploy-platform
-  cancel-in-progress: true
+  group: deploy-platform-production
+  cancel-in-progress: false
+
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main' && inputs.confirm_production == 'yes'
     runs-on: ubuntu-latest
+    environment: production
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: confirm production target
+        run: |
+          echo "Production Worker deployment explicitly approved from main."
+          echo "Commit: $GITHUB_SHA"
+
       - name: check the token secret is present
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
         run: |
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
-            echo "::error::CLOUDFLARE_API_TOKEN is missing or empty in this repository. Add it under Settings -> Secrets and variables -> Actions -> Secrets (not Variables), name exactly CLOUDFLARE_API_TOKEN, then press Add secret."
+            echo "::error::CLOUDFLARE_API_TOKEN is missing or empty in repository Actions secrets."
             exit 1
           fi
-          echo "token present: ${#CLOUDFLARE_API_TOKEN} characters"
-      - name: the page script must parse
+          echo "Cloudflare token is present."
+
+      - name: validate worker and UI scripts
         run: |
           node platform/worker/scripts/check-ui-script.cjs
           node --check platform/worker/src/index.js
-      - name: wrangler deploy
+
+      - name: deploy production Worker
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           workingDirectory: platform/worker
           command: deploy
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-      - name: the deployed page must render
+
+      - name: verify deployed application shell
         run: |
           URL="https://media-command-center.elsayedabosama1.workers.dev/"
           for i in 1 2 3 4 5 6; do
@@ -43,13 +62,11 @@ jobs:
             if node platform/worker/scripts/check-ui-script.cjs "$URL"; then
               body=$(curl -sS -m 25 "$URL")
               if echo "$body" | grep -q 'id="app"'; then
-                echo "deployed page verified: script parses and the app root is present"
+                echo "Production Worker UI verified."
                 exit 0
               fi
-              echo "attempt $i: page came back without the app root"
-            else
-              echo "attempt $i: page script not ready"
             fi
+            echo "Attempt $i: deployment not verified yet."
           done
-          echo "::error::the deployed page did not verify"
+          echo "::error::Production Worker did not pass the post-deploy smoke test."
           exit 1

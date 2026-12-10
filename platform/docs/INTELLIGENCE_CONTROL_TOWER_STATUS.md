@@ -1,6 +1,6 @@
 # MIRṢAD Intelligence & Control Tower — Delivery Status
 
-Last verified against branch `work/intelligence-control-tower`. This is an implementation record, not a deployment statement.
+Status refreshed against `main` at commit `a8966244bcfc47e79648440b264db8d22fc11c1a` on 2026-12-10. PR #7 is merged. This is an implementation record, not a claim that the new Worker code is live.
 
 ## Implemented on the feature branch
 
@@ -71,12 +71,17 @@ Last verified against branch `work/intelligence-control-tower`. This is an imple
 - EXIF, perceptual similarity, video frame analysis, and reverse-image search remain unavailable in the Worker. The existing Node/SQLite forensic library is not imported into the Worker because it depends on Node filesystem/process APIs.
 
 ### Release
-- Changes remain on `work/intelligence-control-tower` and PR #7.
-- No merge to `main`, no production deployment, no production D1 migration, and no live publishing were performed.
+- PR #7 was merged into `main` (merge commit `2d559f4c77e65152574346c1f4409409b45962fc`).
+- The GitHub Pages build/deployment on the refreshed `main` commit completed successfully. This does not deploy the Cloudflare Worker.
+- The production Worker workflow was still listening for pushes to `platform-dev`, so the merge to `main` did not trigger a Worker deployment.
+- A separate draft PR #8 now changes production Worker deployment to a manual, explicitly confirmed action from `main`; it has not been merged or run.
+- No production D1 migration and no live publishing were performed.
 - Runtime D1 tables are created lazily by the Worker on first use; production availability is not claimed until a separately approved deployment and smoke test.
 
 ## Verification
 
 - Added Worker integration tests with a D1-compatible SQLite test adapter, including a synthetic WebAuthn registration/assertion ceremony.
 - Coverage includes authorization, warning thresholds/deduplication/review, no auto-publication, graph provenance/review/merge/split, case membership and protected evidence, forensic fingerprint limitations, gap conversion, follow-up deduplication/assignment/state transitions, and search access boundaries.
-- Latest verified CI on commit `4bc736c`: 167 tests passed, 0 failed; both `Check` and `Platform checks` workflows completed successfully. A passing CI run proves branch tests, not that the production Worker has been deployed.
+- Latest verified CI on `main` commit `a896624`: 172 tests passed, 0 failed in `Platform checks`; the `Check` workflow also completed successfully.
+- The D1 backup workflow completed successfully on the same commit.
+- These checks validate repository tests and backup export/restore checks; they do not prove that the production Worker or its new D1 endpoints are live.
