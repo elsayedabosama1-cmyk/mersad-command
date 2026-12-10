@@ -200,6 +200,20 @@ function alerts(){
  var tc='<div class="card"><div class="ct">تحليل الاتجاهات <span class="more">'+(t.delta_pct!=null?pct(t.delta_pct):'')+'</span></div>'+spark(t)+'<div class="chlg"><span><i style="background:#25c07a"></i>مشاهدات</span><span><i style="background:#2f6fe4"></i>تفاعل</span><span><i style="background:#e2493f"></i>تعليقات</span></div></div>';
  el('app').insertAdjacentHTML('beforeend','<div class="row2">'+ac+mc+'<div class="col">'+tc+topicsHTML()+'</div></div>');
  toolsRow()}
+function spark(t){
+ var s=t.series||[];
+ if(!s.length)return '<div class="empty">'+(t.note||'غير متاح: مفيش سلسلة زمنية كفاية.')+'</div>';
+ var W=300,H=132,P=6,keys=['views','inter','comments'];
+ var max=1;s.forEach(function(p){keys.forEach(function(k){max=Math.max(max,Number(p[k])||0)})});
+ var cols=['#25c07a','#2f6fe4','#e2493f'];
+ var paths=keys.map(function(k,ki){
+  var d=s.map(function(p,i){
+   var x=P+i*((W-2*P)/Math.max(1,s.length-1));
+   var y=H-P-((Number(p[k])||0)/max)*(H-2*P);
+   return (i?'L':'M')+x.toFixed(1)+' '+y.toFixed(1)}).join(' ');
+  return '<path d="'+d+'" fill="none" stroke="'+cols[ki]+'" stroke-width="2" stroke-linejoin="round"/>'}).join('');
+ var grid='';for(var g=0;g<4;g++){var y=P+g*((H-2*P)/3);grid+='<line x1="'+P+'" y1="'+y+'" x2="'+(W-P)+'" y2="'+y+'" stroke="#ffffff10"/>'}
+ return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'+grid+paths+'</svg>'}
 function topicsHTML(){
  var ts=D.topics||[];
  var rows=ts.map(function(t,i){
