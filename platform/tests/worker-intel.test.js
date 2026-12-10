@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
-import { createHash } from 'node:crypto';
+import { createHash, webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import worker from '../worker/src/index.js';
 
@@ -53,6 +53,23 @@ function item(db,userId,title,ageHours,status='draft',source='مصدر') {
   return Number(r.lastInsertRowid);
 }
 
+
+function b64url(bytes){return Buffer.from(bytes).toString('base64url')}
+function cborHead(major,n){
+  if(n<24)return Uint8Array.of((major<<5)|n);
+  if(n<256)return Uint8Array.of((major<<5)|24,n);
+  if(n<65536)return Uint8Array.of((major<<5)|25,n>>8,n&255);
+  throw new Error('test CBOR value too large');
+}
+function cbor(value){
+  if(typeof value==='number')return value>=0?cborHead(0,value):cborHead(1,-1-value);
+  if(typeof value==='string'){const b=new TextEncoder().encode(value),h=cborHead(3,b.length);return new Uint8Array([...h,...b])}
+  if(value instanceof Uint8Array){const h=cborHead(2,value.length);return new Uint8Array([...h,...value])}
+  if(value instanceof Map){const h=cborHead(5,value.size),parts=[h];for(const [k,v] of value){parts.push(cbor(k),cbor(v))}return new Uint8Array(parts.flatMap(x=>[...x]))}
+  throw new Error('unsupported test CBOR value');
+}
+function joinBytes(...parts){return new Uint8Array(parts.reduce((n,x)=>n+x.length,0)).map((_,i)=>0).constructor===Uint8Array?(()=>{const out=new Uint8Array(parts.reduce((n,x)=>n+x.length,0));let p=0;for(const x of parts){out.set(x,p);p+=x.length}return out})():null}
+
 test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, privacy and deduplication', async (t) => {
   const db=new DatabaseSync(':memory:');
   db.exec('PRAGMA foreign_keys=ON');
@@ -63,6 +80,53 @@ test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, pri
   const ownerToken=session(db,owner),editorToken=session(db,editor),viewerToken=session(db,viewer);
   const env={DB:new D1Database(db)};
   let topicId,warningId,caseId,gapId,followId,entityA,entityB;
+
+
+  await t.test('WebAuthn passkey registration, signature login, single-use challenge and revocation',async()=>{
+    const keyPair=await webcrypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
+    const jwk=await webcrypto.subtle.exportKey('jwk',keyPair.publicKey);
+    const fromUrl=(s)=>new Uint8Array(Buffer.from(s,'base64url'));
+    const credentialId=webcrypto.getRandomValues(new Uint8Array(24));
+    const cose=new Map([[1,2],[3,-7],[-1,1],[-2,fromUrl(jwk.x)],[-3,fromUrl(jwk.y)]]);
+    const rpHash=new Uint8Array(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode('mersad.test')));
+    const regAuth=new Uint8Array([...rpHash,0x45,0,0,0,0,...new Uint8Array(16),0,credentialId.length,...credentialId,...cbor(cose)]);
+    const regAtt=cbor(new Map([['fmt','none'],['authData',regAuth],['attStmt',new Map()]]));
+    let r=await call(env,ownerToken,'/api/auth/passkeys/register/options',{method:'POST',body:{}});
+    assert.equal(r.status,200);
+    const regClient=new TextEncoder().encode(JSON.stringify({type:'webauthn.create',challenge:r.body.challenge,origin:'https://mersad.test',crossOrigin:false}));
+    r=await call(env,ownerToken,'/api/auth/passkeys/register/verify',{method:'POST',body:{label:'هاتف الاختبار',credential:{
+      id:b64url(credentialId),rawId:b64url(credentialId),type:'public-key',response:{clientDataJSON:b64url(regClient),attestationObject:b64url(regAtt),transports:['internal']}}}});
+    assert.equal(r.status,201);
+    const list=await call(env,ownerToken,'/api/auth/passkeys');assert.equal(list.body.passkeys.length,1);
+    const credentialPath=encodeURIComponent(b64url(credentialId));
+    r=await call(env,ownerToken,'/api/auth/passkeys/'+credentialPath+'/label',{method:'POST',body:{label:'هاتف العمل'}});
+    assert.equal(r.status,200);
+    let options=await call(env,'','/api/auth/passkeys/login/options',{method:'POST',body:{}});
+    assert.equal(options.status,200);
+    const authData=new Uint8Array([...rpHash,0x05,0,0,0,1]);
+    const clientRaw=new TextEncoder().encode(JSON.stringify({type:'webauthn.get',challenge:options.body.challenge,origin:'https://mersad.test',crossOrigin:false}));
+    const clientHash=new Uint8Array(await webcrypto.subtle.digest('SHA-256',clientRaw));
+    const signed=joinBytes(authData,clientHash);
+    const signature=new Uint8Array(await webcrypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keyPair.privateKey,signed));
+    const assertion={credential:{id:b64url(credentialId),rawId:b64url(credentialId),type:'public-key',response:{
+      clientDataJSON:b64url(clientRaw),authenticatorData:b64url(authData),signature:b64url(signature)}}};
+    r=await call(env,'','/api/auth/passkeys/login/verify',{method:'POST',body:assertion});
+    assert.equal(r.status,200);
+    const logged=await call(env,r.body.token,'/api/me');assert.equal(logged.status,200);
+    const replay=await call(env,'','/api/auth/passkeys/login/verify',{method:'POST',body:assertion});
+    assert.equal(replay.status,401,'challenge must be single use');
+    const sessions=await call(env,r.body.token,'/api/auth/sessions');
+    assert.ok(sessions.body.sessions.some(x=>x.current));
+    const revoked=await call(env,ownerToken,'/api/auth/passkeys/'+credentialPath+'/revoke',{method:'POST',body:{}});
+    assert.equal(revoked.status,200);
+    options=await call(env,'','/api/auth/passkeys/login/options',{method:'POST',body:{}});
+    const raw=new TextEncoder().encode(JSON.stringify({type:'webauthn.get',challenge:options.body.challenge,origin:'https://mersad.test',crossOrigin:false}));
+    const rawHash=new Uint8Array(await webcrypto.subtle.digest('SHA-256',raw));
+    const sig=new Uint8Array(await webcrypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keyPair.privateKey,joinBytes(authData,rawHash)));
+    const revokedLogin=await call(env,'','/api/auth/passkeys/login/verify',{method:'POST',body:{credential:{id:b64url(credentialId),rawId:b64url(credentialId),response:{
+      clientDataJSON:b64url(raw),authenticatorData:b64url(authData),signature:b64url(sig)}}}});
+    assert.equal(revokedLogin.status,401);
+  });
 
   await t.test('topic validation, role enforcement and early-warning review',async()=>{
     let r=await call(env,viewerToken,'/api/intel/topics',{method:'POST',body:{title:'الطرق',slug:'roads'}});
