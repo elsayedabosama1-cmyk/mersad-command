@@ -28,3 +28,22 @@ enabled = true
 # deploy trigger 1796635820
 
 # deploy trigger 1796648407
+
+# ===== بيئة تجريبية (staging): عامل وقاعدة مستقلين، ولا كرون =====
+# كل تجربة على الفرع `staging` بتنشر هنا بس، مش على العامل الشغال media-command-center.
+# ملاحظة: الـtriggers مش بتتورّث للبيئات، فغيابها هنا معناه إن مفيش كرون على staging.
+[env.staging]
+name = "media-command-center-staging"
+workers_dev = true
+compatibility_date = "2026-12-01"
+
+[env.staging.ai]
+binding = "AI"
+
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "mirsad_db_staging"
+database_id = "87f5dbf1-78ff-4744-a5b7-2094a965e073"
+
+[env.staging.observability]
+enabled = true
