@@ -3897,14 +3897,15 @@ export default {
         }
         if ((m=path.match(/^\/api\/intel\/warnings\/(\d+)\/review$/)) && method==='POST') {
           if(me.role!=='owner'&&me.role!=='editor') return json({error:'editor permission required'},403);
-          const id=Number(m[1]), decision=String(body.decision||'');
+          const id=Number(m[1]), decision=String(body.decision||''), note=String(body.note||'').trim().slice(0,1000);
           if(!['confirmed','dismissed'].includes(decision)) return json({error:'decision must be confirmed or dismissed'},400);
+          if(!note) return json({error:'ملاحظة المراجعة مطلوبة'},400);
           const row=await env.DB.prepare("SELECT id,status FROM early_warnings WHERE id=?").bind(id).first();
           if(!row) return json({error:'warning not found'},404);
           if(row.status!=='pending_review') return json({error:'warning already reviewed'},409);
           await env.DB.prepare("UPDATE early_warnings SET status=?,reviewed_by=?,reviewed_at=datetime('now'),review_note=? WHERE id=? AND status='pending_review'")
-            .bind(decision,me.email,String(body.note||'').slice(0,1000)||null,id).run();
-          await audit(env,me.email,'intel.warning.review','early_warnings',id,decision);
+            .bind(decision,me.email,note,id).run();
+          await audit(env,me.email,'intel.warning.review','early_warnings',id,decision+': '+note);
           return json({ok:true,id,status:decision,reviewed_by:me.email});
         }
       }
