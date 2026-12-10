@@ -107,6 +107,20 @@ test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, pri
     assert.equal(r.status,201);
     r=await call(env,viewerToken,'/api/intel/graph/entities',{method:'POST',body:{kind:'person',name:'غير مخول',item_id:refItem}});
     assert.equal(r.status,403);
+
+    r=await call(env,ownerToken,'/api/intel/graph/entities',{method:'POST',body:{kind:'organization',name:'شركة المحلة القديمة',item_id:refItem}});
+    assert.equal(r.status,201);const duplicateEntity=r.body.id;
+    await call(env,ownerToken,'/api/intel/graph/entities/'+duplicateEntity+'/review',{method:'POST',body:{decision:'accepted',note:'اسم بديل مثبت في مادة مستقلة'}});
+    const mentionItem=item(db,owner,'شركة المحلة وشركة المحلة القديمة في خبر واحد',1,'draft','مصدر');
+    r=await call(env,ownerToken,'/api/intel/graph/mentions/extract',{method:'POST',body:{item_id:mentionItem}});
+    assert.equal(r.status,200);assert.equal(r.body.mentions.length,2);
+    r=await call(env,ownerToken,'/api/intel/graph/entities/'+duplicateEntity+'/merge',{method:'POST',body:{target_id:entityA,note:'الاسمان يعودان إلى المؤسسة نفسها وفق المستندات'}});
+    assert.equal(r.status,200);
+    const detail=await call(env,ownerToken,'/api/intel/graph/entities/'+entityA+'/evidence');
+    const moved=detail.body.mentions.find(x=>x.surface==='شركة المحلة القديمة');
+    assert.ok(moved,'merge keeps and moves source mentions');
+    r=await call(env,ownerToken,'/api/intel/graph/entities/'+entityA+'/split',{method:'POST',body:{name:'الاسم المنفصل',mention_ids:[moved.id],item_id:mentionItem,note:'التحقق أظهر أن الإشارة تخص كيانًا مختلفًا'}});
+    assert.equal(r.status,201);
   });
 
   await t.test('case membership gates reads and protected-source evidence',async()=>{
