@@ -77,4 +77,4 @@ Last verified against branch `work/intelligence-control-tower`. This is an imple
 
 - Added Worker integration tests with a D1-compatible SQLite test adapter, including a synthetic WebAuthn registration/assertion ceremony.
 - Coverage includes authorization, warning thresholds/deduplication/review, no auto-publication, graph provenance/review/merge/split, case membership and protected evidence, forensic fingerprint limitations, gap conversion, follow-up deduplication/assignment/state transitions, and search access boundaries.
-- Latest verified CI on commit `8e5b619`: 167 tests passed, 0 failed; both `Check` and `Platform checks` workflows completed successfully. A passing CI run proves branch tests, not that the production Worker has been deployed.
+- Latest verified CI on commit `0291272`: 167 tests passed, 0 failed; both `Check` and `Platform checks` workflows completed successfully. A passing CI run proves branch tests, not that the production Worker has been deployed.
