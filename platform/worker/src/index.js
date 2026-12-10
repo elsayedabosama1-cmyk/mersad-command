@@ -100,7 +100,7 @@ async function ensurePasskeys(env){
   await env.DB.batch([
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS passkey_challenges (
       challenge TEXT PRIMARY KEY,user_id INTEGER,purpose TEXT NOT NULL CHECK(purpose IN ('register','login')),
-      expires_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      expires_at TEXT NOT NULL,consumed_at TEXT,created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`),
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS passkey_credentials (
       credential_id TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -2562,7 +2562,7 @@ export default {
         try{
           const credential=body.credential||{},response=credential.response||{};
           const clientRaw=fromB64url(response.clientDataJSON),client=JSON.parse(new TextDecoder().decode(clientRaw));
-          const challenge=await env.DB.prepare("SELECT * FROM passkey_challenges WHERE challenge=? AND purpose='login'").bind(client.challenge||'').first();
+          const challenge=await env.DB.prepare("SELECT * FROM passkey_challenges WHERE challenge=? AND purpose='login' AND consumed_at IS NULL").bind(client.challenge||'').first();
           if(!challenge||new Date(challenge.expires_at).getTime()<Date.now())return json({error:'challenge expired or invalid'},401);
           await verifyWebAuthnClient(clientRaw,'webauthn.get',challenge.challenge,url.origin);
           const credentialId=String(credential.rawId||credential.id||'');
@@ -2586,7 +2586,8 @@ export default {
           if(stored.sign_count>0&&rp.signCount>0&&rp.signCount<=stored.sign_count)return json({error:'passkey counter did not advance'},401);
           await env.DB.prepare('UPDATE passkey_credentials SET sign_count=?,last_used_at=? WHERE credential_id=?')
             .bind(Math.max(rp.signCount,stored.sign_count),now(),credentialId).run();
-          await env.DB.prepare('DELETE FROM passkey_challenges WHERE challenge=?').bind(challenge.challenge).run();
+          const consumed=await env.DB.prepare("UPDATE passkey_challenges SET consumed_at=datetime('now') WHERE challenge=? AND consumed_at IS NULL").bind(challenge.challenge).run();
+          if(Number(consumed.meta.changes)!==1)return json({error:'challenge already consumed'},401);
           const user=await env.DB.prepare('SELECT id,email,name,role,active FROM users WHERE id=?').bind(stored.user_id).first();
           if(!user||!user.active)return json({error:'user disabled'},401);
           const s=await openSession(env,user,'auth.passkey_login');
@@ -2619,7 +2620,7 @@ export default {
         try{
           const credential=body.credential||{},response=credential.response||{},clientRaw=fromB64url(response.clientDataJSON);
           const client=JSON.parse(new TextDecoder().decode(clientRaw));
-          const challenge=await env.DB.prepare("SELECT * FROM passkey_challenges WHERE challenge=? AND user_id=? AND purpose='register'").bind(client.challenge||'',me.id).first();
+          const challenge=await env.DB.prepare("SELECT * FROM passkey_challenges WHERE challenge=? AND user_id=? AND purpose='register' AND consumed_at IS NULL").bind(client.challenge||'',me.id).first();
           if(!challenge||new Date(challenge.expires_at).getTime()<Date.now())return json({error:'registration challenge expired'},401);
           await verifyWebAuthnClient(clientRaw,'webauthn.create',challenge.challenge,url.origin);
           const att=decodeCbor(fromB64url(response.attestationObject)).value;
@@ -2635,7 +2636,8 @@ export default {
           const transports=Array.isArray(response.transports)?response.transports.filter(x=>['usb','nfc','ble','internal','hybrid'].includes(x)).join(','):'';
           await env.DB.prepare('INSERT INTO passkey_credentials (credential_id,user_id,public_key,algorithm,sign_count,transports,label) VALUES (?,?,?,?,?,?,?)')
             .bind(credentialId,me.id,JSON.stringify(jwk),algorithm,rp.signCount,transports,label).run();
-          await env.DB.prepare('DELETE FROM passkey_challenges WHERE challenge=?').bind(challenge.challenge).run();
+          const consumed=await env.DB.prepare("UPDATE passkey_challenges SET consumed_at=datetime('now') WHERE challenge=? AND consumed_at IS NULL").bind(challenge.challenge).run();
+          if(Number(consumed.meta.changes)!==1)return json({error:'challenge already consumed'},401);
           await audit(env,me.email,'auth.passkey_register','passkey_credentials',credentialId.slice(0,14),label);
           return json({ok:true,label,credential_id:credentialId.slice(0,14)},201);
         }catch(e){return json({error:'Passkey registration failed: '+String(e.message||e)},400)}
