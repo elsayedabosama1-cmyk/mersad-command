@@ -688,6 +688,58 @@ async function ensureIntelWarnings(env) {
   ]);
   INTEL_WARNINGS_READY = true;
 }
+
+let INTEL_GRAPH_READY = false;
+async function ensureIntelGraph(env) {
+  if (INTEL_GRAPH_READY) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS knowledge_entities (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL CHECK(kind IN ('person','organization','location','event','story','source')),
+      name TEXT NOT NULL, aliases TEXT NOT NULL DEFAULT '', notes TEXT,
+      merged_into INTEGER REFERENCES knowledge_entities(id),
+      created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(kind,name)
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS knowledge_entity_review (
+      entity_id INTEGER PRIMARY KEY REFERENCES knowledge_entities(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending_review' CHECK(status IN ('pending_review','accepted','rejected')),
+      reviewed_by TEXT, reviewed_at TEXT, review_note TEXT
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS entity_evidence (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_id INTEGER NOT NULL REFERENCES knowledge_entities(id) ON DELETE CASCADE,
+      item_id INTEGER REFERENCES content_items(id) ON DELETE SET NULL,
+      source_url TEXT, excerpt TEXT, created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      CHECK(item_id IS NOT NULL OR source_url IS NOT NULL)
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS entity_mentions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_id INTEGER NOT NULL REFERENCES knowledge_entities(id) ON DELETE CASCADE,
+      item_id INTEGER NOT NULL REFERENCES content_items(id) ON DELETE CASCADE,
+      surface TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(entity_id,item_id,surface)
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS knowledge_relationships (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      from_id INTEGER NOT NULL REFERENCES knowledge_entities(id),
+      to_id INTEGER NOT NULL REFERENCES knowledge_entities(id),
+      kind TEXT NOT NULL, evidence_url TEXT, evidence_item_id INTEGER REFERENCES content_items(id),
+      evidence_note TEXT, status TEXT NOT NULL DEFAULT 'pending_review'
+        CHECK(status IN ('pending_review','accepted','rejected')),
+      created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      reviewed_by TEXT, reviewed_at TEXT, review_note TEXT,
+      CHECK(evidence_url IS NOT NULL OR evidence_item_id IS NOT NULL)
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS knowledge_entities_kind ON knowledge_entities(kind,merged_into)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS knowledge_rel_from ON knowledge_relationships(from_id)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS knowledge_rel_to ON knowledge_relationships(to_id)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS entity_mentions_item ON entity_mentions(item_id)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS entity_evidence_entity ON entity_evidence(entity_id)')
+  ]);
+  INTEL_GRAPH_READY = true;
+}
 let MODULES_READY = false;
 async function ensureModules(env) {
   if (MODULES_READY) return;
@@ -3751,6 +3803,107 @@ export default {
             .bind(decision,me.email,String(body.note||'').slice(0,1000)||null,id).run();
           await audit(env,me.email,'intel.warning.review','early_warnings',id,decision);
           return json({ok:true,id,status:decision,reviewed_by:me.email});
+        }
+      }
+
+
+      // ===== الرسم المعرفي: كيانات وعلاقات بمصدر ومراجعة بشرية =====
+      if (path.startsWith('/api/intel/graph')) {
+        await ensureIntelGraph(env);
+        const canEditGraph = me.role === 'owner' || me.role === 'editor';
+        if (path === '/api/intel/graph' && method === 'GET') {
+          const status = url.searchParams.get('status') || 'all';
+          if (!['all','pending_review','accepted','rejected'].includes(status)) return json({error:'invalid status'},400);
+          const filter = status === 'all' ? '' : 'WHERE COALESCE(r.status,\'pending_review\')=?';
+          const args = status === 'all' ? [] : [status];
+          const entities = await env.DB.prepare(`SELECT e.*,COALESCE(r.status,'pending_review') AS review_status,
+            r.reviewed_by,r.reviewed_at,r.review_note,
+            (SELECT count(*) FROM entity_evidence ev WHERE ev.entity_id=e.id) AS evidence_count,
+            (SELECT count(*) FROM entity_mentions em WHERE em.entity_id=e.id) AS mention_count
+            FROM knowledge_entities e LEFT JOIN knowledge_entity_review r ON r.entity_id=e.id
+            ${filter} ORDER BY e.created_at DESC LIMIT 250`).bind(...args).all();
+          const relFilter = status === 'all' ? '' : 'WHERE status=?';
+          const relationships = await env.DB.prepare(`SELECT rel.*,
+            a.name AS from_name,b.name AS to_name FROM knowledge_relationships rel
+            JOIN knowledge_entities a ON a.id=rel.from_id JOIN knowledge_entities b ON b.id=rel.to_id
+            ${relFilter} ORDER BY rel.created_at DESC LIMIT 250`).bind(...args).all();
+          const counts = await env.DB.prepare(`SELECT status,count(*) AS n FROM knowledge_entity_review GROUP BY status`).all();
+          const relCounts = await env.DB.prepare(`SELECT status,count(*) AS n FROM knowledge_relationships GROUP BY status`).all();
+          return json({entities:entities.results,relationships:relationships.results,entity_counts:counts.results,relationship_counts:relCounts.results});
+        }
+        if (path === '/api/intel/graph/entities' && method === 'POST') {
+          if (!canEditGraph) return json({error:'editor permission required'},403);
+          const kind=String(body.kind||''),name=String(body.name||'').trim();
+          const aliases=String(body.aliases||'').trim().slice(0,1000),notes=String(body.notes||'').trim().slice(0,2000);
+          const itemId=Number(body.item_id)||null, sourceUrl=String(body.source_url||'').trim();
+          const excerpt=String(body.excerpt||'').trim().slice(0,2000);
+          if (!['person','organization','location','event','story','source'].includes(kind)||!name||name.length>180) return json({error:'نوع الكيان والاسم مطلوبان'},400);
+          if (!itemId&&!/^https?:\/\//i.test(sourceUrl)) return json({error:'أضف مادة مرجعية أو رابط مصدر http/https'},400);
+          if (itemId && !await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first()) return json({error:'المادة المرجعية غير موجودة'},404);
+          try {
+            const ins=await env.DB.prepare('INSERT INTO knowledge_entities (kind,name,aliases,notes,created_by) VALUES (?,?,?,?,?)')
+              .bind(kind,name,aliases,notes,me.email).run();
+            const entityId=ins.meta.last_row_id;
+            await env.DB.batch([
+              env.DB.prepare("INSERT INTO knowledge_entity_review (entity_id,status) VALUES (?,'pending_review')").bind(entityId),
+              env.DB.prepare('INSERT INTO entity_evidence (entity_id,item_id,source_url,excerpt,created_by) VALUES (?,?,?,?,?)').bind(entityId,itemId,sourceUrl||null,excerpt||null,me.email)
+            ]);
+            await audit(env,me.email,'intel.graph.entity.create','knowledge_entities',entityId,name);
+            return json({ok:true,id:entityId,status:'pending_review'},201);
+          } catch(e) { return json({error:'الكيان موجود بالفعل أو تعذر حفظه'},409); }
+        }
+        if ((m=path.match(/^\/api\/intel\/graph\/entities\/(\d+)\/review$/)) && method==='POST') {
+          if (!canEditGraph) return json({error:'editor permission required'},403);
+          const id=Number(m[1]),decision=String(body.decision||''),note=String(body.note||'').trim().slice(0,1000);
+          if (!['accepted','rejected'].includes(decision)||!note) return json({error:'قرار المراجعة وسببها مطلوبان'},400);
+          const entity=await env.DB.prepare('SELECT id FROM knowledge_entities WHERE id=? AND merged_into IS NULL').bind(id).first();
+          if (!entity) return json({error:'entity not found'},404);
+          const prior=await env.DB.prepare('SELECT status FROM knowledge_entity_review WHERE entity_id=?').bind(id).first();
+          if (prior && prior.status!=='pending_review') return json({error:'entity already reviewed'},409);
+          await env.DB.prepare(`INSERT INTO knowledge_entity_review (entity_id,status,reviewed_by,reviewed_at,review_note)
+            VALUES (?,?,?,datetime('now'),?) ON CONFLICT(entity_id) DO UPDATE SET
+            status=excluded.status,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at,review_note=excluded.review_note`)
+            .bind(id,decision,me.email,note).run();
+          await audit(env,me.email,'intel.graph.entity.review','knowledge_entities',id,decision+': '+note);
+          return json({ok:true,id,status:decision});
+        }
+        if ((m=path.match(/^\/api\/intel\/graph\/entities\/(\d+)\/evidence$/)) && method==='GET') {
+          const id=Number(m[1]);
+          const exists=await env.DB.prepare('SELECT id FROM knowledge_entities WHERE id=?').bind(id).first();
+          if(!exists)return json({error:'entity not found'},404);
+          const evidence=await env.DB.prepare('SELECT id,item_id,source_url,excerpt,created_by,created_at FROM entity_evidence WHERE entity_id=? ORDER BY id').bind(id).all();
+          const mentions=await env.DB.prepare('SELECT em.id,em.item_id,em.surface,ci.title FROM entity_mentions em JOIN content_items ci ON ci.id=em.item_id WHERE em.entity_id=? ORDER BY em.id').bind(id).all();
+          return json({evidence:evidence.results,mentions:mentions.results});
+        }
+        if (path === '/api/intel/graph/relationships' && method==='POST') {
+          if (!canEditGraph) return json({error:'editor permission required'},403);
+          const fromId=Number(body.from_id),toId=Number(body.to_id),kind=String(body.kind||'').trim().slice(0,100);
+          const itemId=Number(body.evidence_item_id)||null,urlRef=String(body.evidence_url||'').trim();
+          const note=String(body.evidence_note||'').trim().slice(0,1000);
+          if(!fromId||!toId||fromId===toId||!kind)return json({error:'طرفا العلاقة ونوعها مطلوبون ويجب أن يكون الطرفان مختلفين'},400);
+          if(!itemId&&!/^https?:\/\//i.test(urlRef))return json({error:'العلاقة تحتاج مادة أو رابط دليل'},400);
+          const pair=await env.DB.prepare(`SELECT count(*) AS n FROM knowledge_entities e
+            JOIN knowledge_entity_review r ON r.entity_id=e.id
+            WHERE e.id IN (?,?) AND e.merged_into IS NULL AND r.status='accepted'`).bind(fromId,toId).first();
+          if(Number(pair.n)!==2)return json({error:'يجب أن يكون الطرفان كيانين مقبولين في المراجعة'},409);
+          if(itemId&&!await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first())return json({error:'المادة المرجعية غير موجودة'},404);
+          const ins=await env.DB.prepare(`INSERT INTO knowledge_relationships
+            (from_id,to_id,kind,evidence_url,evidence_item_id,evidence_note,created_by)
+            VALUES (?,?,?,?,?,?,?)`).bind(fromId,toId,kind,urlRef||null,itemId,note||null,me.email).run();
+          await audit(env,me.email,'intel.graph.relationship.create','knowledge_relationships',ins.meta.last_row_id,kind);
+          return json({ok:true,id:ins.meta.last_row_id,status:'pending_review'},201);
+        }
+        if ((m=path.match(/^\/api\/intel\/graph\/relationships\/(\d+)\/review$/)) && method==='POST') {
+          if(!canEditGraph)return json({error:'editor permission required'},403);
+          const id=Number(m[1]),decision=String(body.decision||''),note=String(body.note||'').trim().slice(0,1000);
+          if(!['accepted','rejected'].includes(decision)||!note)return json({error:'قرار المراجعة وسببها مطلوبان'},400);
+          const row=await env.DB.prepare('SELECT id,status FROM knowledge_relationships WHERE id=?').bind(id).first();
+          if(!row)return json({error:'relationship not found'},404);
+          if(row.status!=='pending_review')return json({error:'relationship already reviewed'},409);
+          await env.DB.prepare(`UPDATE knowledge_relationships SET status=?,reviewed_by=?,reviewed_at=datetime('now'),review_note=? WHERE id=? AND status='pending_review'`)
+            .bind(decision,me.email,note,id).run();
+          await audit(env,me.email,'intel.graph.relationship.review','knowledge_relationships',id,decision+': '+note);
+          return json({ok:true,id,status:decision});
         }
       }
 
