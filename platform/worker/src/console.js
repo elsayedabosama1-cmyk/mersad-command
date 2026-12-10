@@ -64,6 +64,7 @@ display:flex;align-items:center;gap:11px;min-height:96px}
 .na{font-size:15px!important;font-weight:800;color:#ffd9a0}
 .row2{display:grid;grid-template-columns:290px 1fr 310px;gap:12px;align-items:stretch}
 .row3{display:grid;grid-template-columns:1fr 1.1fr 1fr;gap:12px}
+.col{display:flex;flex-direction:column;gap:12px;min-width:0}
 .alerts{display:flex;flex-direction:column;gap:8px}
 .al{display:flex;gap:9px;align-items:flex-start;background:#0d1a2d;border:1px solid var(--ln);border-radius:11px;padding:8px 9px}
 .al .tag{width:22px;height:22px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:800;flex:0 0 auto}
@@ -192,32 +193,21 @@ function alerts(){
  var rows=(a.items||[]).map(function(x){
   return '<div class="al"><div class="tag s-'+esc(x.sev)+'">'+esc(x.badge||'!')+'</div><div><div class="tx">'+esc(x.title)+'</div><div class="mt">'+esc(hm(x.at))+(x.note?' · '+esc(x.note):'')+'</div></div></div>'}).join('');
  if(!rows)rows='<div class="empty">'+(a.note||'مفيش تنبيهات مسجّلة في القاعدة.')+'</div>';
- var card='<div class="card"><div class="ct">التنبيهات العاجلة <span class="more">'+(a.count?'عرض الكل':'')+'</span></div><div class="alerts">'+rows+'</div></div>';
+ var ac='<div class="card"><div class="ct">التنبيهات العاجلة <span class="more">'+(a.count?'عرض الكل':'')+'</span></div><div class="alerts">'+rows+'</div></div>';
  var m=D.map||{};
- var mp='<div class="card"><div class="ct">الخريطة التفاعلية للأحداث <span class="more">&#8853;</span></div><div class="map"><div class="grid-bg"></div><div class="mapc"><div><div class="big">غير متاح</div><div class="why">'+esc(m.reason||'مفيش بيانات جغرافية.')+'</div></div></div><div class="legend"><span><i style="background:#e2493f"></i>أزمة</span><span><i style="background:#e8a13a"></i>مهم</span><span><i style="background:#2f6fe4"></i>متابعة</span></div></div></div>';
+ var mc='<div class="card"><div class="ct">الخريطة التفاعلية للأحداث <span class="more">&#8853;</span></div><div class="map"><div class="grid-bg"></div><div class="mapc"><div><div class="big">غير متاح</div><div class="why">'+esc(m.reason||'مفيش بيانات جغرافية.')+'</div></div></div><div class="legend"><span><i style="background:#e2493f"></i>أزمة</span><span><i style="background:#e8a13a"></i>مهم</span><span><i style="background:#2f6fe4"></i>متابعة</span></div></div></div>';
  var t=D.trends||{};
- var ch='<div class="card"><div class="ct">تحليل الاتجاهات <span class="more">'+(t.delta_pct!=null?pct(t.delta_pct):'')+'</span></div>'+spark(t)+'<div class="chlg"><span><i style="background:#25c07a"></i>مشاهدات</span><span><i style="background:#2f6fe4"></i>تفاعل</span><span><i style="background:#e2493f"></i>تعليقات</span></div></div>';
- el('app').insertAdjacentHTML('beforeend','<div class="row2">'+card+mp+ch+'</div>')}
-function spark(t){
- var s=t.series||[];
- if(!s.length)return '<div class="empty">'+(t.note||'غير متاح: مفيش سلسلة زمنية كفاية.')+'</div>';
- var W=300,H=132,P=6,keys=['views','inter','comments'];
- var max=1;s.forEach(function(p){keys.forEach(function(k){max=Math.max(max,Number(p[k])||0)})});
- var cols=['#25c07a','#2f6fe4','#e2493f'];
- var paths=keys.map(function(k,ki){
-  var d=s.map(function(p,i){
-   var x=P+i*((W-2*P)/Math.max(1,s.length-1));
-   var y=H-P-((Number(p[k])||0)/max)*(H-2*P);
-   return (i?'L':'M')+x.toFixed(1)+' '+y.toFixed(1)}).join(' ');
-  return '<path d="'+d+'" fill="none" stroke="'+cols[ki]+'" stroke-width="2" stroke-linejoin="round"/>'}).join('');
- var grid='';for(var g=0;g<4;g++){var y=P+g*((H-2*P)/3);grid+='<line x1="'+P+'" y1="'+y+'" x2="'+(W-P)+'" y2="'+y+'" stroke="#ffffff10"/>'}
- return '<svg class="chart" viewBox="0 0 '+W+' '+H+'" preserveAspectRatio="none">'+grid+paths+'</svg>'}
-function topics(){
+ var tc='<div class="card"><div class="ct">تحليل الاتجاهات <span class="more">'+(t.delta_pct!=null?pct(t.delta_pct):'')+'</span></div>'+spark(t)+'<div class="chlg"><span><i style="background:#25c07a"></i>مشاهدات</span><span><i style="background:#2f6fe4"></i>تفاعل</span><span><i style="background:#e2493f"></i>تعليقات</span></div></div>';
+ el('app').insertAdjacentHTML('beforeend','<div class="row2">'+ac+mc+'<div class="col">'+tc+topicsHTML()+'</div></div>');
+ toolsRow()}
+function topicsHTML(){
  var ts=D.topics||[];
  var rows=ts.map(function(t,i){
   var c=['#25c07a','#2f6fe4','#e8a13a'][i%3];
   return '<div class="tp"><span class="nm">'+esc(t.title)+'</span><span class="bar"><i style="width:'+Math.max(2,Math.round(t.pct))+'%;background:'+c+'"></i></span><span class="pc">'+t.pct.toFixed(1)+'%</span></div>'}).join('');
  if(!rows)rows='<div class="empty">غير متاح: مفيش موضوعات متجمّعة.</div>';
+ return '<div class="card"><div class="ct">أهم الموضوعات <span class="more">◈</span></div><div class="topics">'+rows+'</div></div>'}
+function toolsRow(){
  var tl=(D.tools||[]).map(function(x){
   return '<div class="tl" data-tool="'+esc(x.k)+'" data-mode="'+esc(x.mode||'')+'" data-href="'+esc(x.href||'')+'"><i>'+esc(x.icon||'✦')+'</i><span>'+esc(x.label)+'</span>'+(x.off?'<span class="off">'+esc(x.off)+'</span>':'')+'</div>'}).join('');
  var a='<div class="card"><div class="ct">أدوات الذكاء الاصطناعي <span class="more">AI</span></div><div class="tools">'+tl+'</div></div>';
@@ -232,9 +222,7 @@ function topics(){
   return '<div class="kbc'+(k.value==null?' na':'')+'"><b>'+(k.value==null?'غير متاح':esc(num(k.value)))+'</b><span>'+esc(k.label)+'</span></div>'}).join('');
  var c='<div class="card"><div class="ct">بنك المعلومات <span class="more">▦</span></div><div class="kb">'+kb+'</div>'+
   '<a class="btn" href="#" data-nav="/#/search">ابحث في الأرشيف ←</a></div>';
- el('app').insertAdjacentHTML('beforeend','<div class="row2" style="grid-template-columns:290px 1fr">'+
-  '<div class="card"><div class="ct">أهم الموضوعات <span class="more">◈</span></div><div class="topics">'+rows+'</div></div>'+a+'</div>');
- el('app').insertAdjacentHTML('beforeend','<div class="row3">'+b+c+'</div>')}
+ el('app').insertAdjacentHTML('beforeend','<div class="row3">'+a+b+c+'</div>')}
 function tools(){}
 function report(){}
 function kb(){}
