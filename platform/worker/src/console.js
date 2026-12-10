@@ -34,7 +34,7 @@ background:#0d1a2d;border:1px solid var(--ln);border-radius:12px;padding:4px 10p
 .fp svg{width:18px;height:18px;stroke:var(--gold);fill:none;stroke-width:1.6}
 .wrap{display:grid;grid-template-columns:250px 1fr;gap:12px;padding:12px;align-items:start}
 .side{background:var(--pnl);border:1px solid var(--ln);border-radius:14px;padding:8px;position:sticky;top:66px;min-width:0}
-.nv{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:10px;font-size:13px;color:var(--mut);cursor:pointer}
+.nv{display:flex;width:100%;align-items:center;gap:9px;padding:9px 10px;border-radius:10px;font-size:13px;color:var(--mut);cursor:pointer}
 .nv:hover{background:#122441;color:var(--tx)}
 .nv.on{background:linear-gradient(90deg,#16305a,#12243f);color:#fff;font-weight:700;box-shadow:inset 3px 0 0 var(--gold)}
 .nv i{font-style:normal;width:18px;text-align:center;opacity:.9}
@@ -74,7 +74,7 @@ display:flex;align-items:center;gap:11px;min-height:96px}
 .s-imp{background:#3a2a0c;color:#ffcb6b;border:1px solid #6b4c14}
 .s-norm{background:#0f2a4a;color:#7fb4ff;border:1px solid #1d4a7a}
 .s-low{background:#12243f;color:#9db2d0;border:1px solid #26405f}
-.map{position:relative;min-height:262px;border-radius:12px;overflow:hidden;border:1px solid var(--ln);
+.map{position:relative;min-height:100%;height:100%;border-radius:12px;overflow:hidden;border:1px solid var(--ln);
 background:radial-gradient(120% 90% at 30% 20%,#0d2540 0,#071322 60%,#050d18 100%)}
 .grid-bg{position:absolute;inset:0;background-image:linear-gradient(#ffffff08 1px,transparent 1px),
 linear-gradient(90deg,#ffffff08 1px,transparent 1px);background-size:34px 34px}
@@ -183,7 +183,7 @@ function nav(){
  Array.prototype.forEach.call(el('nav').querySelectorAll('[data-soon]'),function(a){a.addEventListener('click',function(e){e.preventDefault();
   alert('الوحدة دي لسه مش موجودة في المنصة، ومسجلة «قريبًا». مش هتفتح صفحة فاضية بتدّعي إنها شغالة.')})})}
 function kpiCard(k,i){
- var cls='k'+i, v=k.text!=null?esc(k.text):num(k.value);
+ var cls='k'+(i+1), v=k.text!=null?esc(k.text):num(k.value);
  var main=v==null?'<b class="na">غير متاح</b>':'<b>'+esc(v)+'</b>';
  var sub=k.sub?('<div class="sb">'+esc(k.sub)+'</div>'):'';
  return '<div class="kpi '+cls+'"><div class="ic">'+esc(k.icon||'')+'</div><div><div class="lb">'+esc(k.label)+'</div>'+main+sub+'</div></div>'}
