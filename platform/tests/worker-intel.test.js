@@ -265,7 +265,7 @@ test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, pri
 
   await t.test('global search is paginated and only lists cases the user can access',async()=>{
     const r=await call(env,viewerToken,'/api/search?q=النقل&page=1&limit=5');
-    assert.equal(r.status,200);assert.equal(r.body.page,1);assert.equal(r.body.limit,5);
+    assert.equal(r.status,200);assert.equal(r.body.page,1);assert.equal(r.body.limit,5);assert.equal(r.body.db_ok,true,'an empty but readable content table is a healthy database');
     const caseGroup=r.body.groups.find(x=>x.key==='cases');
     assert.ok(caseGroup);assert.equal(caseGroup.count,0);
   });
