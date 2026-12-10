@@ -700,7 +700,7 @@ const INTEL_MODULES = [
   { n: 2, ar: 'الاستخبارات الإعلامية', state: 'live', surface: '#/intel' },
   { n: 3, ar: 'التنبيهات', state: 'off', need: 'قناة إشعار مربوطة بالعامل (بريد أو تيليجرام)؛ دلوقتي التنبيهات بتتجمّع في ملف خارجي بس.' },
   { n: 4, ar: 'غرفة الأخبار', state: 'live', surface: '#/content' },
-  { n: 5, ar: 'المساعد الذكي', state: 'off', need: 'مفتاح Google AI Studio مربوط بالعامل (المفتاح موجود عندك، مش محمول على العامل).' },
+  { n: 5, ar: 'المساعد الذكي ومساعد التحرير', state: 'live', surface: '#/content' },
   { n: 6, ar: 'مركز الإبداع', state: 'off', need: 'حساب Canva أو CapCut، أو رفع ملفات جاهزة يدويًا.' },
   { n: 7, ar: 'التواصل الاجتماعي', state: 'live', surface: '#/assets' },
   { n: 8, ar: 'التحليلات وتحليلات المنشورات', state: 'live', surface: '#/numbers' },
