@@ -111,3 +111,10 @@ Complete the existing intelligence center in `mersad-command`. Extend the curren
 6. Expand global search and shared actions.
 7. Implement passkeys after auth-stack verification.
 8. Run full CI and request review before merge or deployment.
+
+## Deployment boundary discovered during review
+The advanced-module route handlers currently live in `platform/api/server.js` and use the Node/SQLite service modules. The production-facing Cloudflare Worker is a separate implementation in `platform/worker/src/index.js`; its current route set does not expose the full warnings/entities/forensics/gaps/follow-ups/cases/tower API set. The Worker does expose its own `/api/intel`, `/api/radar`, `/api/track`, `/api/forecast`, and `/api/search` routes.
+
+Therefore, passing the Node API unit tests does not prove that these advanced modules are available in the deployed Worker UI. The first engineering gate is to define and test a D1-compatible Worker service layer or explicitly deploy a compatible API service, then connect the UI to that real service. Do not import `node:sqlite` modules directly into the Cloudflare Worker.
+
+The existing authentication implementation inspected in `platform/lib/auth.js` is password-based scrypt for the Node API. It is not Better Auth or WebAuthn. Passkey work must be designed for the actual deployed Worker auth/session model rather than assuming Better Auth is already configured.
