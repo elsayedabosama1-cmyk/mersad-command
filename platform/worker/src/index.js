@@ -5662,8 +5662,8 @@ export default {
           WHERE m.user_id=? AND (c.code LIKE ? OR c.title LIKE ? OR COALESCE(c.summary,'') LIKE ?)`,me.id,like,like,like);
         push('cases','القضايا المصرّح بها',casesN&&casesN.n,cases.map(r=>({id:r.id,label:r.code+' — '+r.title,sub:r.status,route:'#/intel'})),'#/intel');
         const total=groups.reduce((n,g)=>n+g.count,0);
-        const probe=await safeFirst(env,'SELECT count(*) AS n FROM news_items');
-        return json({ok:true,q,total,page,limit,has_more:groups.some(g=>g.has_more),filters:{from,to,status,source,author,platform,kind,sort},groups,db_ok:!!(probe&&Number(probe.n)>0),db_items:probe?Number(probe.n):null});
+        const probe=await safeFirst(env,'SELECT count(*) AS n FROM content_items');
+        return json({ok:true,q,total,page,limit,has_more:groups.some(g=>g.has_more),filters:{from,to,status,source,author,platform,kind,sort},groups,db_ok:!!probe,db_items:probe?Number(probe.n):null});
       }
 
       if (path === '/api/ai/ask' && method === 'POST') {
