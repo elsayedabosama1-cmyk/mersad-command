@@ -295,6 +295,41 @@ async function getSetting(env, key) {
   } catch (e) { return null; }
 }
 
+// ربط قناة يوتيوب: الحالة موقّعة بمفتاح السر نفسه، فمفيش أي كتابة في القاعدة قبل ما المالك يوافق.
+function ytEsc(s) {
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+async function ytStateNew(env) {
+  const secret = await getSetting(env, 'youtube_client_secret');
+  if (!secret) return null;
+  const ts = String(Date.now());
+  const key = await crypto.subtle.importKey('raw', enc.encode(String(secret)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = b64url(new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode('v1.' + ts))));
+  return 'v1.' + ts + '.' + sig;
+}
+async function ytStateValid(env, state) {
+  const parts = String(state || '').split('.');
+  if (parts.length !== 3 || parts[0] !== 'v1') return false;
+  const ts = Number(parts[1]);
+  if (!isFinite(ts) || Math.abs(Date.now() - ts) > 7 * 24 * 60 * 60 * 1000) return false;
+  const secret = await getSetting(env, 'youtube_client_secret');
+  if (!secret) return false;
+  const key = await crypto.subtle.importKey('raw', enc.encode(String(secret)), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = b64url(new Uint8Array(await crypto.subtle.sign('HMAC', key, enc.encode('v1.' + ts))));
+  return sig === parts[2];
+}
+// صفحة بسيطة بالعربي: مفيش خطوات تقنية ولا أسرار.
+function ytDonePage(title, note, ok) {
+  const html = '<!doctype html><html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>' + ytEsc(title) + '</title>'
+    + '<body style="font-family:system-ui,-apple-system,Segoe UI,Tahoma,sans-serif;background:#0f1115;color:#e8eaf0;display:grid;place-items:center;min-height:100vh;margin:0">'
+    + '<div style="max-width:440px;padding:28px;text-align:center;background:#171a21;border:1px solid #262b36;border-radius:16px">'
+    + '<div style="font-size:40px">' + (ok ? '\u2705' : '\u26a0\ufe0f') + '</div>'
+    + '<h1 style="font-size:20px;margin:12px 0">' + ytEsc(title) + '</h1>'
+    + '<p style="color:#9aa4b2;line-height:1.8;font-size:15px">' + ytEsc(note) + '</p>'
+    + '</div></body></html>';
+  return new Response(html, { status: ok ? 200 : 400, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+}
+
 const YT_CHANNEL_ID = 'UC_AaGEyOmpe8bmDF1iQDRkg';
 
 // أرقام قناة يوتيوب من YouTube Data API v3 — مفيش أي رقم تقديري: لو النداء فشل بنكتب الخطأ ومش بنلمس الأرقام القديمة.
@@ -2635,6 +2670,34 @@ export default {
         }catch(e){return json({error:'Passkey verification failed: '+String(e.message||e)},401)}
       }
 
+      // رجوع جوجل بعد الموافقة على ربط يوتيوب. عام عن قصد: جوجل بترجّع المتصفح هنا من غير ترويسة جلسة.
+      if (path === '/api/youtube/callback' && method === 'GET') {
+        const q = url.searchParams;
+        const gErr = q.get('error');
+        if (gErr) return ytDonePage('ما تمّش الربط', 'جوجل رجّعت: ' + String(gErr), false);
+        if (!(await ytStateValid(env, q.get('state')))) return ytDonePage('الرابط انتهت صلاحيته', 'افتح صفحة الربط من اللوحة تاني ووافق من جديد.', false);
+        const code = String(q.get('code') || '');
+        if (!code) return ytDonePage('ما تمّش الربط', 'جوجل ما رجّعتش كود الموافقة.', false);
+        const cid = await getSetting(env, 'youtube_client_id');
+        const csec = await getSetting(env, 'youtube_client_secret');
+        if (!cid || !csec) return ytDonePage('إعداد ناقص', 'مفاتيح العميل مش متسجّلة على العامل.', false);
+        try {
+          const r = await fetch('https://oauth2.googleapis.com/token', {
+            method: 'POST',
+            headers: { 'content-type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({ code, client_id: cid, client_secret: csec, redirect_uri: url.origin + '/api/youtube/callback', grant_type: 'authorization_code' }).toString(),
+          });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok || !j.refresh_token) return ytDonePage('ما تمّش الربط', 'جوجل ما رجّعتش تصريح دائم: ' + String(j.error || r.status), false);
+          await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind('youtube_refresh_token', String(j.refresh_token)).run();
+          await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind('youtube_refresh_at', now()).run();
+          await audit(env, 'youtube-oauth', 'youtube.connected', 'app_settings', null, 'refresh token stored');
+          return ytDonePage('تم ربط القناة', 'مرصد بقى قادر ينشر على قناة يوتيوب. تقدر تقفل الصفحة وترجع للوحة.', true);
+        } catch (e) {
+          return ytDonePage('ما تمّش الربط', String((e && e.message) || e), false);
+        }
+      }
+
       // كل ما يلي يتطلب جلسة
       const auth = await userFromRequest(env, request);
       if (!auth) return json({ error: 'authentication required' }, 401);
@@ -2867,6 +2930,35 @@ export default {
         await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind(sk, sv, now()).run();
         await audit(env, me.email, 'settings.set', 'app_settings', null, sk);
         return json({ ok: true, key: sk, value_set: !!sv });
+      }
+
+      // حالة ربط يوتيوب (للمالك): متصل ولا لأ، ومن إمتى. مفيش أي سر بيرجع في الرد.
+      if (path === '/api/youtube/oauth/status' && method === 'GET') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const rt = await getSetting(env, 'youtube_refresh_token');
+        const at = await getSetting(env, 'youtube_refresh_at');
+        return json({ connected: !!rt, connected_at: at || null });
+      }
+
+      // رابط الموافقة الواحد على يوتيوب (للمالك). POST عشان الكاش على الحافة ما يخزّنش الحالة.
+      if (path === '/api/youtube/oauth/url' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const cid = await getSetting(env, 'youtube_client_id');
+        const csec = await getSetting(env, 'youtube_client_secret');
+        if (!cid || !csec) return json({ error: 'youtube client id/secret missing' }, 400);
+        const state = await ytStateNew(env);
+        if (!state) return json({ error: 'youtube client secret missing' }, 400);
+        const p = new URLSearchParams({
+          client_id: cid,
+          redirect_uri: url.origin + '/api/youtube/callback',
+          response_type: 'code',
+          scope: 'https://www.googleapis.com/auth/youtube.upload',
+          access_type: 'offline',
+          prompt: 'consent',
+          include_granted_scopes: 'true',
+          state,
+        });
+        return json({ url: 'https://accounts.google.com/o/oauth2/v2/auth?' + p.toString(), connected: !!(await getSetting(env, 'youtube_refresh_token')) });
       }
 
       // تحديث أرقام قناة يوتيوب من الـAPI (للمالك).
