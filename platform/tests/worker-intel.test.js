@@ -273,3 +273,46 @@ test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, pri
     assert.ok(caseGroup);assert.equal(caseGroup.count,0);
   });
 });
+
+test('تسجيل البصمة وكود الاسترجاع: المتخزن hash بس، الكود يتحرق بعد أول استخدام، والجلسة ٦٠ يوم', async () => {
+  const db=new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys=ON');
+  db.exec(readFileSync(new URL('../d1/001_schema.sql',import.meta.url),'utf8'));
+  db.exec('CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)');
+  const owner=Number(db.prepare("INSERT INTO users(email,name,role) VALUES('owner@test.local','Owner','owner')").run().lastInsertRowid);
+  const env={DB:new D1Database(db)};
+  const ownerToken=session(db,owner);
+
+  const page=await worker.fetch(new Request('https://mersad.test/passkey'),env,{waitUntil(){}});
+  assert.equal(page.status,200);
+  assert.match(await page.text(),/كود الاسترجاع/);
+  const login=await worker.fetch(new Request('https://mersad.test/login'),env,{waitUntil(){}});
+  assert.match(await login.text(),/recwrap/);
+
+  const code='ABCD-EFGH-JKMN-PQRS';
+  const norm=code.replace(/[^A-Z0-9]/g,'');
+  const hash=createHash('sha256').update(norm).digest('hex');
+  assert.equal((await call(env,ownerToken,'/api/admin/recovery-code',{method:'POST',body:{hash}})).status,200);
+  assert.equal(db.prepare("SELECT value FROM app_settings WHERE key='recovery_code_hash'").get().value,hash);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM app_settings WHERE value LIKE ?").get('%'+norm+'%').n,0,'الكود نفسه ما يتخزنش');
+
+  assert.equal((await call(env,'','/api/auth/recovery',{method:'POST',body:{code:'ZZZZ-ZZZZ-ZZZZ-ZZZZ'}})).status,401);
+  const ok=await call(env,'','/api/auth/recovery',{method:'POST',body:{code}});
+  assert.equal(ok.status,200);
+  assert.equal(ok.body.session_days,60);
+  assert.ok(ok.body.token);
+  assert.equal((await call(env,ok.body.token,'/api/me')).status,200);
+  assert.equal((await call(env,'','/api/auth/recovery',{method:'POST',body:{code}})).status,401,'الكود مرة واحدة بس');
+  const status=await call(env,ownerToken,'/api/admin/recovery-code');
+  assert.equal(status.body.set,true);
+  assert.ok(status.body.used_at);
+
+  // كود جديد يتكتب زي ما هو (مثلاً من الخزنة) والـhash بيتحسب على السيرفر.
+  const fresh='WXYZ-2345-MNPQ-6789';
+  const set2=await call(env,ownerToken,'/api/admin/recovery-code',{method:'POST',body:{code:fresh}});
+  assert.equal(set2.status,200);
+  assert.equal(db.prepare("SELECT value FROM app_settings WHERE key='recovery_code_hash'").get().value,
+    createHash('sha256').update(fresh.replace(/[^A-Z0-9]/g,'')).digest('hex'));
+  assert.equal(db.prepare("SELECT count(*) AS n FROM app_settings WHERE key='recovery_code_used_at'").get().n,0,'الكود الجديد يرجّع الحساب قابل للاستخدام');
+  assert.equal((await call(env,'','/api/auth/recovery',{method:'POST',body:{code:fresh}})).status,200);
+});

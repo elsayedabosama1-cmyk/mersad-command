@@ -10,8 +10,8 @@ import { SQL_FILES } from './sql-bundle.js';
 const enc = new TextEncoder();
 // حد Cloudflare Workers لتكرارات PBKDF2 هو 100000، وأي قيمة أعلى ترفض الطلب كله.
 const ITER = 100000;
-// جلسة طويلة للمالك على هاتفه: ستة أشهر، وتُجدَّد تلقائياً مع الاستخدام.
-const SESSION_DAYS = 180;
+// جلسة المالك على هاتفه: ٦٠ يوم، وتُجدَّد تلقائياً مع الاستخدام (قرار المالك، 10 ديسمبر).
+const SESSION_DAYS = 60;
 const SESSION_MS = SESSION_DAYS * 24 * 3600 * 1000;
 
 // عدّاد الصفوف المقروءة من D1 في الطلب الواحد — للقياس فقط، بيظهر في هيدر x-d1-rows.
@@ -2493,6 +2493,10 @@ export default {
           },
         });
 
+      // صفحة تسجيل البصمة للمالك (مرة واحدة، بجلسة): بصمة/مفتاح مرور + كود استرجاع.
+      if (path === '/passkey')
+        return new Response(PASSKEY_PAGE, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+
       if (path === '/api/health') {
         if (!env.DB) return json({ ok: false, error: 'd1_binding_missing', fix: 'add a D1 binding named DB pointing to mirsad_db, then reload' }, 500);
         const c = async (sql) => (await env.DB.prepare(sql).first()).n;
@@ -2696,6 +2700,35 @@ export default {
         } catch (e) {
           return ytDonePage('ما تمّش الربط', String((e && e.message) || e), false);
         }
+      }
+
+      // دخول بكود الاسترجاع (لما الموبايل يضيع أو البصمة تتقفل). الكود نفسه مش متخزّن، المتخزن hash بس.
+      if (path === '/api/auth/recovery' && method === 'POST') {
+        const raw = String(body.code || '').replace(/[\s-]/g, '').toUpperCase();
+        const fail = (why) => json({ error: why }, 401);
+        if (!/^[A-Z0-9]{12,64}$/.test(raw)) return fail('invalid recovery code');
+        const hashRow = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'recovery_code_hash'").first().catch(() => null);
+        const usedRow = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'recovery_code_used_at'").first().catch(() => null);
+        if (!hashRow || !hashRow.value) return fail('no recovery code set');
+        if (usedRow && usedRow.value) return fail('recovery code already used');
+        // حد أقصى ١٠ محاولات فاشلة في الساعة، عشان مفيش تخمين.
+        const tries = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'recovery_fails'").first().catch(() => null);
+        let fails = 0, since = 0;
+        try { const j = JSON.parse((tries && tries.value) || '{}'); fails = Number(j.n) || 0; since = Number(j.at) || 0; } catch (e) {}
+        if (Date.now() - since > 3600 * 1000) { fails = 0; since = Date.now(); }
+        if (fails >= 10) return json({ error: 'too many attempts, try later' }, 429);
+        const got = await sha256hex(raw);
+        if (got !== String(hashRow.value)) {
+          await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind('recovery_fails', JSON.stringify({ n: fails + 1, at: since })).run();
+          await audit(env, 'anonymous', 'auth.recovery_fail', 'app_settings', null, null).catch(() => {});
+          return fail('invalid recovery code');
+        }
+        const owner = await env.DB.prepare("SELECT id, email, name, role FROM users WHERE role = 'owner' AND active = 1 ORDER BY id LIMIT 1").first();
+        if (!owner) return json({ error: 'owner not found' }, 404);
+        await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind('recovery_code_used_at', now()).run();
+        await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind('recovery_fails', '{}').run();
+        const s = await openSession(env, owner, 'auth.recovery_code');
+        return json({ token: s.token, expires_at: s.expires_at, session_days: SESSION_DAYS, user: { id: owner.id, email: owner.email, name: owner.name, role: owner.role }, note: 'الكود اتحرق. بعد الدخول سجّل بصمة جديدة وكود استرجاع جديد.' });
       }
 
       // كل ما يلي يتطلب جلسة
@@ -2959,6 +2992,31 @@ export default {
           state,
         });
         return json({ url: 'https://accounts.google.com/o/oauth2/v2/auth?' + p.toString(), connected: !!(await getSetting(env, 'youtube_refresh_token')) });
+      }
+
+      // تسجيل كود استرجاع (للمالك): الصفحة بتولّد الكود في المتصفح وتبعت الـhash بس، فالسر ما بيمشيش في الشبكة.
+      if (path === '/api/admin/recovery-code' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        // يقبل hash جاهز، أو الكود نفسه ويتحول لـhash هنا (عشان الخزنة تقدر تولّده من غير ما السر يتحفظ عند حد).
+        let h = String(body.hash || '').toLowerCase();
+        const plain = String(body.code || '').replace(/[\s-]/g, '').toUpperCase();
+        if (!h && plain) {
+          if (!/^[A-Z0-9]{12,64}$/.test(plain)) return json({ error: 'code must be 12-64 letters/digits' }, 400);
+          h = await sha256hex(plain);
+        }
+        if (!/^[0-9a-f]{64}$/.test(h)) return json({ error: 'hash must be sha256 hex' }, 400);
+        await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind('recovery_code_hash', h).run();
+        await env.DB.prepare("DELETE FROM app_settings WHERE key IN ('recovery_code_used_at','recovery_fails')").run();
+        await audit(env, me.email, 'auth.recovery_code_set', 'app_settings', null, null);
+        return json({ ok: true });
+      }
+
+      // حالة كود الاسترجاع (للمالك): موجود؟ اتحرق؟ مفيش أي سر بيرجع.
+      if (path === '/api/admin/recovery-code' && method === 'GET') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const h = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'recovery_code_hash'").first().catch(() => null);
+        const u = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'recovery_code_used_at'").first().catch(() => null);
+        return json({ set: !!(h && h.value), used_at: (u && u.value) || null });
       }
 
       // تحديث أرقام قناة يوتيوب من الـAPI (للمالك).
@@ -6686,6 +6744,97 @@ export default {
 
 // صفحة الرابط المباشر. لا شيء يُطلب من الخارج: كل شيء من نفس النطاق.
 // بعد نجاح التبديل يُمسح الرمز من شريط العنوان حتى لا يبقى في تاريخ المتصفح.
+const PASSKEY_PAGE = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<title>تسجيل البصمة — مركز القيادة الإعلامي</title>
+<style>
+:root{--gold:#d9a93a;--card:#12203d;--ln:#243a66;--tx:#eef1fa;--mut:#9aa8c6}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(120% 60% at 50% 0,#14305f 0,#0a1428 60%);color:var(--tx);
+font-family:"IBM Plex Sans Arabic","Noto Sans Arabic",system-ui,sans-serif;padding:26px 16px;min-height:100vh;display:flex;align-items:center;justify-content:center}
+.card{background:var(--card);border:1px solid var(--ln);border-radius:16px;padding:22px;max-width:440px;width:100%;text-align:center}
+.badge{display:inline-block;border:1px solid var(--gold);color:var(--gold);border-radius:99px;padding:3px 10px;font-size:12px}
+h1{font-size:20px;margin:14px 0 6px}#msg{color:var(--mut);font-size:14px;line-height:1.7;margin:0}
+button{width:100%;padding:12px;border:1px solid var(--gold);border-radius:10px;background:#1a2a49;color:#fff;font-size:15px;margin-top:14px}
+.code{font-family:ui-monospace,Menlo,monospace;font-size:19px;letter-spacing:2px;background:#0e1a33;border:1px dashed var(--gold);border-radius:10px;padding:14px;margin:12px 0;word-break:break-all}
+.warn{color:#ffd479;font-size:13px;line-height:1.8}.row{font-size:13px;color:var(--mut);text-align:right;border-top:1px solid #1d2c4d;padding:8px 0}
+</style></head><body><div class="card">
+<div class="badge">MIRSAD PLATFORM</div>
+<h1>تسجيل البصمة</h1>
+<p id="msg">جارٍ التحقق…</p>
+<div id="step1" style="display:none"><button id="regbtn" onclick="register()">سجّل البصمة أو مفتاح المرور</button></div>
+<div id="step0" style="display:none;margin-top:16px;border-top:1px solid #243a66;padding-top:14px;text-align:right">
+<div class="warn">لو معاك كود استرجاع جاهز (مثلاً من الخزنة)، اكتبه هنا مرة واحدة. اللي بيتحفظ هو ال-hash بس.</div>
+<input id="inpcode" placeholder="كود الاسترجاع" style="width:100%;padding:11px;border-radius:10px;border:1px solid #243a66;background:#0e1a33;color:#eef1fa;font-size:15px;text-align:center;letter-spacing:1px;margin-top:8px">
+<button onclick="saveCode()">احفظ الكود</button>
+</div>
+<div id="step2" style="display:none">
+<p class="warn">ده كود الاسترجاع بتاعك. احفظه دلوقتي في مكان آمن — هيظهر مرة واحدة بس، وهو طريقك الوحيد لو الموبايل ضاع أو البصمة اتقفلت.</p>
+<div class="code" id="code"></div>
+<button onclick="copyCode()">انسخ الكود</button>
+<p class="warn" style="margin-top:12px">بعد ما تحفظه، اقفل الصفحة وافتح مركز القيادة.</p>
+</div>
+<div id="list" style="margin-top:14px"></div>
+</div>
+<script>
+var K='mersad_token',tok=localStorage.getItem(K)||'';
+function say(s){document.getElementById('msg').textContent=s}
+function hdr(){return{'content-type':'application/json',authorization:'Bearer '+tok}}
+function enc64u(buf){var a=new Uint8Array(buf),s='';for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replaceAll('=','').replaceAll('+','-').replaceAll('/','_')}
+function dec64u(s){s=String(s||'').replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';var b=atob(s),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
+async function sha256hex(s){var b=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s));return Array.from(new Uint8Array(b)).map(function(x){return x.toString(16).padStart(2,'0')}).join('')}
+function genCode(){var A='ABCDEFGHJKMNPQRSTUVWXYZ23456789',a=new Uint8Array(16);crypto.getRandomValues(a);var s='';for(var i=0;i<16;i++)s+=A[a[i]%31];return s.slice(0,4)+'-'+s.slice(4,8)+'-'+s.slice(8,12)+'-'+s.slice(12,16)}
+async function register(){
+ var b=document.getElementById('regbtn');b.disabled=true;say('جارٍ تجهيز التسجيل…');
+ try{
+  if(!window.PublicKeyCredential)throw new Error('المتصفح ده مش بيدعم مفاتيح المرور');
+  var o=await (await fetch('/api/auth/passkeys/register/options',{method:'POST',headers:hdr(),body:'{}'})).json();
+  var cred=await navigator.credentials.create({publicKey:{challenge:dec64u(o.challenge),rp:{id:o.rp.id,name:o.rp.name},user:{id:dec64u(o.user.id),name:o.user.name,displayName:o.user.displayName},pubKeyCredParams:o.pubKeyCredParams,timeout:o.timeout,attestation:o.attestation,authenticatorSelection:o.authenticatorSelection,excludeCredentials:(o.excludeCredentials||[]).map(function(c){return{type:'public-key',id:dec64u(c.id),transports:c.transports}})}});
+  if(!cred)throw new Error('ما تمّش إنشاء مفتاح المرور');
+  say('جارٍ تأكيد البصمة…');
+  var payload={credential:{id:cred.id,rawId:enc64u(cred.rawId),type:cred.type,response:{clientDataJSON:enc64u(cred.response.clientDataJSON),attestationObject:enc64u(cred.response.attestationObject),transports:cred.response.getTransports?cred.response.getTransports():[]}},label:(navigator.platform||'جهاز')+' '+(new Date()).toLocaleDateString('ar-EG')};
+  var v=await fetch('/api/auth/passkeys/register/verify',{method:'POST',headers:hdr(),body:JSON.stringify(payload)});
+  var j=await v.json().catch(function(){return{}});
+  if(!v.ok)throw new Error(j.error||('HTTP '+v.status));
+  await makeRecovery();
+  say('تم تسجيل البصمة.');
+ }catch(e){say('تعذر التسجيل: '+String(e.message||e));b.disabled=false}
+}
+async function makeRecovery(){
+ var st=await (await fetch('/api/admin/recovery-code',{headers:hdr()})).json().catch(function(){return{}});
+ if(st&&st.set&&!st.used_at){document.getElementById('step2').style.display='none';return}
+ var code=genCode(),norm=code.replace(/[^A-Z0-9]/g,''),hash=await sha256hex(norm);
+ var r=await fetch('/api/admin/recovery-code',{method:'POST',headers:hdr(),body:JSON.stringify({hash:hash})});
+ if(!r.ok)throw new Error('تعذر حفظ كود الاسترجاع');
+ document.getElementById('code').textContent=code;
+ document.getElementById('step1').style.display='none';
+ document.getElementById('step2').style.display='block';
+ window.__code=code;
+}
+function copyCode(){try{navigator.clipboard.writeText(window.__code||'');say('اتنسخ.')}catch(e){say('انسخه بإيدك.')}}
+async function saveCode(){
+ var v=document.getElementById('inpcode').value.trim();if(!v){say('اكتب الكود الأول');return}
+ try{
+  var r=await fetch('/api/admin/recovery-code',{method:'POST',headers:hdr(),body:JSON.stringify({code:v})});
+  var j=await r.json().catch(function(){return{}});
+  if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+  document.getElementById('inpcode').value='';say('اتحفظ كود الاسترجاع. خليه في مكان آمن.');
+ }catch(e){say('تعذر حفظ الكود: '+String(e.message||e))}
+}
+(async function(){
+ if(!tok){say('محتاج تدخل الأول. افتح رابط الدخول اللي المالك بعته.');return}
+ try{
+  var me=await fetch('/api/me',{headers:{authorization:'Bearer '+tok}});
+  if(!me.ok)throw new Error('الجلسة انتهت — افتح رابط دخول جديد.');
+  var p=await (await fetch('/api/auth/passkeys',{headers:{authorization:'Bearer '+tok}})).json();
+  var arr=(p.passkeys||[]);
+  document.getElementById('list').innerHTML=arr.length?('<div class="row">مسجّل عندك: '+arr.length+' مفتاح</div>'+arr.map(function(x){return '<div class="row">'+String(x.label||'').replace(/[<>]/g,'')+' — آخر استخدام: '+String(x.last_used_at||'لسه').slice(0,10)+'</div>'}).join('')):'<div class="row">مفيش مفتاح مسجّل لسه</div>';
+  say(arr.length?'تقدر تضيف جهاز تاني، أو تعمل كود استرجاع جديد.':'سجّل بصمتك دلوقتي — خطوة واحدة.');
+  document.getElementById('step1').style.display='block';
+  document.getElementById('step0').style.display='block';
+ }catch(e){say(String(e.message||e))}
+})();
+</script></body></html>`;
+
 const LOGIN_PAGE = `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
 <title>دخول المالك — مركز القيادة الإعلامي</title>
@@ -6706,6 +6855,11 @@ a{color:var(--gold);font-size:14px;text-decoration:none}
 <p id="msg">جارٍ الدخول…</p>
 <div class="spin" id="spin"></div>
 <div id="act" style="margin-top:14px"></div><button id="passkey" style="margin-top:14px;width:100%;padding:12px;border:1px solid #d9a93a;border-radius:10px;background:#1a2a49;color:#fff;font-size:15px" onclick="passkeyLogin()">الدخول بالبصمة أو مفتاح المرور</button>
+<div id="recwrap" style="display:none;margin-top:16px;border-top:1px solid #243a66;padding-top:14px;text-align:right">
+<div style="font-size:13px;color:#9aa8c6;margin-bottom:6px">لو الموبايل ضاع أو البصمة اتقفلت: اكتب كود الاسترجاع</div>
+<input id="reccode" inputmode="latin" autocapitalize="characters" placeholder="كود الاسترجاع" style="width:100%;padding:11px;border-radius:10px;border:1px solid #243a66;background:#0e1a33;color:#eef1fa;font-size:15px;text-align:center;letter-spacing:1px">
+<button onclick="recoveryLogin()" style="margin-top:10px;width:100%;padding:11px;border:1px solid #243a66;border-radius:10px;background:#0e1a33;color:#eef1fa;font-size:14px">دخول بالكود</button>
+</div>
 </div>
 <script>
 var K='mersad_token',q=new URLSearchParams(location.search),t=q.get('t');
@@ -6731,10 +6885,20 @@ async function passkeyLogin(){
   localStorage.setItem(K,j.token);say('تم الدخول بنجاح.');location.replace('/');
  }catch(e){say('تعذر الدخول بالبصمة: '+String(e.message||e));btn.disabled=false}
 }
+async function recoveryLogin(){
+ var c=document.getElementById('reccode').value.trim();if(!c){say('اكتب كود الاسترجاع الأول');return}
+ say('جارٍ التحقق من الكود…');
+ try{
+  var r=await fetch('/api/auth/recovery',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({code:c})});
+  var j=await r.json().catch(function(){return{}});
+  if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+  localStorage.setItem(K,j.token);say('تم الدخول بالكود. سجّل بصمة جديدة حالاً.');location.replace('/passkey');
+ }catch(e){say('الكود مش صحيح أو مستخدم قبل كده. جرّب تاني.');document.getElementById('reccode').value=''}
+}
 (async function(){
   var cur=localStorage.getItem(K);
   if(cur&&await me(cur)){strip();say('أنت داخل بالفعل…');location.replace('/console');return}
-  if(!t){stop();say('الرابط ناقص أو انتهى — اطلب رابط جديد من المالك.');document.getElementById('act').innerHTML='<a href="/">رجوع لمركز القيادة</a>';return}
+  if(!t){stop();say('ادخل ببصمتك أو بكود الاسترجاع.');document.getElementById('recwrap').style.display='block';return}
   try{
     var r=await fetch('/api/auth/login-link',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({t:t})});
     var j=await r.json().catch(function(){return{}});
