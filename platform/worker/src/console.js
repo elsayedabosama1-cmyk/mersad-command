@@ -32,8 +32,8 @@ place-items:center;font-size:12px;font-weight:800;color:#fff}
 .fp{display:flex;flex-direction:column;align-items:center;gap:1px;font-size:9.5px;color:var(--mut);
 background:#0d1a2d;border:1px solid var(--ln);border-radius:12px;padding:4px 10px;cursor:pointer}
 .fp svg{width:18px;height:18px;stroke:var(--gold);fill:none;stroke-width:1.6}
-.wrap{display:grid;grid-template-columns:1fr 250px;gap:12px;padding:12px;align-items:start}
-.side{background:var(--pnl);border:1px solid var(--ln);border-radius:14px;padding:8px;position:sticky;top:66px}
+.wrap{display:grid;grid-template-columns:250px 1fr;gap:12px;padding:12px;align-items:start}
+.side{background:var(--pnl);border:1px solid var(--ln);border-radius:14px;padding:8px;position:sticky;top:66px;min-width:0}
 .nv{display:flex;align-items:center;gap:9px;padding:9px 10px;border-radius:10px;font-size:13px;color:var(--mut);cursor:pointer}
 .nv:hover{background:#122441;color:var(--tx)}
 .nv.on{background:linear-gradient(90deg,#16305a,#12243f);color:#fff;font-weight:700;box-shadow:inset 3px 0 0 var(--gold)}
