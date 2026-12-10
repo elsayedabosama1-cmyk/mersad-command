@@ -2566,6 +2566,7 @@ export default {
         await ensurePasskeys(env);
         try{
           const credential=body.credential||{},response=credential.response||{};
+          if(credential.type!=='public-key')return json({error:'invalid credential type'},401);
           const clientRaw=fromB64url(response.clientDataJSON),client=JSON.parse(new TextDecoder().decode(clientRaw));
           const challenge=await env.DB.prepare("SELECT * FROM passkey_challenges WHERE challenge=? AND purpose='login' AND consumed_at IS NULL").bind(client.challenge||'').first();
           if(!challenge||new Date(challenge.expires_at).getTime()<Date.now())return json({error:'challenge expired or invalid'},401);
@@ -2626,13 +2627,15 @@ export default {
       if(path==='/api/auth/passkeys/register/verify'&&method==='POST'){
         await ensurePasskeys(env);
         try{
-          const credential=body.credential||{},response=credential.response||{},clientRaw=fromB64url(response.clientDataJSON);
+          const credential=body.credential||{},response=credential.response||{};
+          if(credential.type!=='public-key')return json({error:'invalid credential type'},400);
+          const clientRaw=fromB64url(response.clientDataJSON);
           const client=JSON.parse(new TextDecoder().decode(clientRaw));
           const challenge=await env.DB.prepare("SELECT * FROM passkey_challenges WHERE challenge=? AND user_id=? AND purpose='register' AND consumed_at IS NULL").bind(client.challenge||'',me.id).first();
           if(!challenge||new Date(challenge.expires_at).getTime()<Date.now())return json({error:'registration challenge expired'},401);
           await verifyWebAuthnClient(clientRaw,'webauthn.create',challenge.challenge,url.origin);
           const att=decodeCbor(fromB64url(response.attestationObject)).value;
-          if(!(att instanceof Map)||att.get('fmt')!=='none')return json({error:'only none attestation is accepted'},400);
+          if(!(att instanceof Map)||att.get('fmt')!=='none'||!(att.get('attStmt') instanceof Map)||att.get('attStmt').size!==0)return json({error:'only empty none attestation is accepted'},400);
           const authData=att.get('authData'),rp=await verifyRpHash(authData,url.hostname);
           if(!(rp.flags&0x40))return json({error:'attested credential data is missing'},400);
           const idLength=(authData[53]<<8)|authData[54],credentialBytes=authData.slice(55,55+idLength);
