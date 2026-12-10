@@ -54,6 +54,88 @@ async function verifyPassword(stored, password) {
   return diff === 0;
 }
 
+
+const b64url = (bytes) => b64(bytes).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');
+const fromB64url = (s) => unb64(String(s||'').replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(String(s||'').length/4)*4,'='));
+function decodeCbor(input){
+  const bytes=input instanceof Uint8Array?input:new Uint8Array(input);let offset=0;
+  function readLength(ai){
+    if(ai<24)return ai;
+    if(ai===24)return bytes[offset++];
+    if(ai===25){const n=(bytes[offset]<<8)|bytes[offset+1];offset+=2;return n}
+    if(ai===26){const n=new DataView(bytes.buffer,bytes.byteOffset+offset,4).getUint32(0);offset+=4;return n}
+    if(ai===27){const n=Number(new DataView(bytes.buffer,bytes.byteOffset+offset,8).getBigUint64(0));offset+=8;return n}
+    throw new Error('unsupported CBOR length');
+  }
+  function read(){
+    if(offset>=bytes.length)throw new Error('truncated CBOR');
+    const first=bytes[offset++],major=first>>5,ai=first&31;
+    if(major===0)return readLength(ai);
+    if(major===1)return -1-readLength(ai);
+    if(major===2){const n=readLength(ai),v=bytes.slice(offset,offset+n);offset+=n;return v}
+    if(major===3){const n=readLength(ai),v=new TextDecoder().decode(bytes.slice(offset,offset+n));offset+=n;return v}
+    if(major===4){const n=readLength(ai),a=[];for(let i=0;i<n;i++)a.push(read());return a}
+    if(major===5){const n=readLength(ai),m=new Map();for(let i=0;i<n;i++)m.set(read(),read());return m}
+    if(major===7){if(ai===20)return false;if(ai===21)return true;if(ai===22)return null}
+    throw new Error('unsupported CBOR value');
+  }
+  const value=read();return {value,offset};
+}
+function derEcdsaToRaw(sig){
+  const b=sig instanceof Uint8Array?sig:new Uint8Array(sig);
+  if(b.length===64)return b;
+  if(b[0]!==0x30)throw new Error('invalid ECDSA signature');
+  let i=2;if(b[1]&0x80)i=2+(b[1]&0x7f);
+  if(b[i++]!==0x02)throw new Error('invalid ECDSA r');
+  const rl=b[i++],r=b.slice(i,i+rl);i+=rl;
+  if(b[i++]!==0x02)throw new Error('invalid ECDSA s');
+  const sl=b[i++],s=b.slice(i,i+sl);
+  const out=new Uint8Array(64);
+  const rr=r[0]===0?r.slice(1):r,ss=s[0]===0?s.slice(1):s;
+  out.set(rr.slice(-32),32-Math.min(32,rr.length));
+  out.set(ss.slice(-32),64-Math.min(32,ss.length));
+  return out;
+}
+async function ensurePasskeys(env){
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS passkey_challenges (
+      challenge TEXT PRIMARY KEY,user_id INTEGER,purpose TEXT NOT NULL CHECK(purpose IN ('register','login')),
+      expires_at TEXT NOT NULL,consumed_at TEXT,created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS passkey_credentials (
+      credential_id TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      public_key TEXT NOT NULL,algorithm INTEGER NOT NULL,sign_count INTEGER NOT NULL DEFAULT 0,
+      transports TEXT NOT NULL DEFAULT '',label TEXT NOT NULL DEFAULT 'جهاز جديد',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),last_used_at TEXT,revoked_at TEXT
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS passkey_user_active ON passkey_credentials(user_id,revoked_at)')
+  ]);
+}
+async function verifyWebAuthnClient(raw,expectedType,challenge,origin){
+  const client=JSON.parse(new TextDecoder().decode(raw));
+  if(client.type!==expectedType||client.challenge!==challenge||client.origin!==origin||client.crossOrigin===true)
+    throw new Error('WebAuthn client data validation failed');
+  return client;
+}
+async function verifyRpHash(authData,rpId){
+  if(authData.length<37)throw new Error('authenticator data is too short');
+  const expected=new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(rpId)));
+  let diff=0;for(let i=0;i<32;i++)diff|=authData[i]^expected[i];
+  if(diff!==0)throw new Error('WebAuthn RP ID hash mismatch');
+  const flags=authData[32];
+  if(!(flags&1)||!(flags&4))throw new Error('User presence and user verification are required');
+  return {flags,signCount:new DataView(authData.buffer,authData.byteOffset+33,4).getUint32(0)};
+}
+function coseToJwk(cose){
+  const kty=cose.get(1),alg=cose.get(3);
+  if(kty===2&&alg===-7&&cose.get(-1)===1){
+    return {algorithm:-7,jwk:{kty:'EC',crv:'P-256',x:b64url(cose.get(-2)),y:b64url(cose.get(-3)),ext:true}};
+  }
+  if(kty===3&&alg===-257){
+    return {algorithm:-257,jwk:{kty:'RSA',n:b64url(cose.get(-1)),e:b64url(cose.get(-2)),alg:'RS256',ext:true}};
+  }
+  throw new Error('Only ES256 and RS256 passkeys are supported');
+}
 const sha256hex = async (s) =>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s)))]
     .map((b) => b.toString(16).padStart(2, '0'))
@@ -618,7 +700,7 @@ const INTEL_MODULES = [
   { n: 2, ar: 'الاستخبارات الإعلامية', state: 'live', surface: '#/intel' },
   { n: 3, ar: 'التنبيهات', state: 'off', need: 'قناة إشعار مربوطة بالعامل (بريد أو تيليجرام)؛ دلوقتي التنبيهات بتتجمّع في ملف خارجي بس.' },
   { n: 4, ar: 'غرفة الأخبار', state: 'live', surface: '#/content' },
-  { n: 5, ar: 'المساعد الذكي', state: 'off', need: 'مفتاح Google AI Studio مربوط بالعامل (المفتاح موجود عندك، مش محمول على العامل).' },
+  { n: 5, ar: 'المساعد الذكي ومساعد التحرير', state: 'live', surface: '#/content' },
   { n: 6, ar: 'مركز الإبداع', state: 'off', need: 'حساب Canva أو CapCut، أو رفع ملفات جاهزة يدويًا.' },
   { n: 7, ar: 'التواصل الاجتماعي', state: 'live', surface: '#/assets' },
   { n: 8, ar: 'التحليلات وتحليلات المنشورات', state: 'live', surface: '#/numbers' },
@@ -635,8 +717,8 @@ const INTEL_MODULES = [
   { n: 19, ar: 'مركز التقارير', state: 'off', need: 'تحديد التقارير المطلوبة ودوريتها منك.' },
   { n: 20, ar: 'مركز الموافقات', state: 'live', surface: '#/agenda' },
   { n: 21, ar: 'جهات الاتصال', state: 'off', need: 'دفتر جهات؛ مفيش بيانات جهات محفوظة.' },
-  { n: 22, ar: 'قاعدة المعرفة', state: 'off', need: 'محتوى القاعدة منك (مصطلحات وسياسات تحريرية).' },
-  { n: 23, ar: 'مركز الأمان', state: 'off', need: 'سجل أمني للأحداث الحساسة؛ الموجود سجل تدقيق للتغييرات بس.' },
+  { n: 22, ar: 'قاعدة المعرفة والرسم المعرفي', state: 'live', surface: '#/intel' },
+  { n: 23, ar: 'مركز الأمان ومفاتيح المرور', state: 'live', surface: '#/settings' },
   { n: 24, ar: 'التكاملات', state: 'off', need: 'مفاتيح كل خدمة عايز توصلها (بتتخزن في الخزنة، مش في الكود).' },
   { n: 25, ar: 'مراقبة المنافسين', state: 'off', need: 'تحديد المنافسين ومصادرهم.' },
   { n: 26, ar: 'إدارة SEO', state: 'off', need: 'بيانات الموقع والكلمات المفتاحية.' },
@@ -647,12 +729,200 @@ const INTEL_MODULES = [
   { n: 31, ar: 'ملف القصة', state: 'off', need: 'تجميع القصص المتشابهة في قصة واحدة بدل الخيوط الحالية.' },
   { n: 32, ar: 'محرك العلامات المتعددة', state: 'off', need: 'تخصيص لكل علامة (مرصد، بتوقيت المحلة، By The Way).' },
   { n: 33, ar: 'الاتفاقيات والسياسات', state: 'off', need: 'نصوص الاتفاقيات والسياسات اللي تعتمدها.' },
+  { n: 34, ar: 'مكتب التحقيقات', state: 'live', surface: '#/intel' },
+  { n: 35, ar: 'فحص الوسائط والبصمات الرقمية', state: 'live', surface: '#/intel' },
+  { n: 36, ar: 'فجوات التغطية والمتابعات', state: 'live', surface: '#/intel' },
+  { n: 37, ar: 'البحث الموحد المتقدم', state: 'live', surface: '#/search' },
 ];
 
 
 // ===== جداول الوحدات =====
 // D1 لا يدعم CREATE TRIGGER، والقواعد الحقيقية في الشيفرة. هذه الجداول تُنشأ عند أول
 // طلب في كل نسخة من العامل، فلا تحتاج خطوة نشر يدوية.
+let INTEL_WARNINGS_READY = false;
+async function ensureIntelWarnings(env) {
+  if (INTEL_WARNINGS_READY) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS intel_topics (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+      keywords TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
+      created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS intel_topic_items (
+      topic_id INTEGER NOT NULL REFERENCES intel_topics(id) ON DELETE CASCADE,
+      item_id INTEGER NOT NULL REFERENCES content_items(id) ON DELETE CASCADE,
+      linked_by TEXT NOT NULL, linked_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY(topic_id,item_id)
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS early_warnings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, topic_id INTEGER NOT NULL REFERENCES intel_topics(id),
+      level TEXT NOT NULL CHECK(level IN ('LOW','MEDIUM','HIGH','CRITICAL')),
+      score REAL NOT NULL, confidence REAL NOT NULL, headline TEXT NOT NULL,
+      dedupe_key TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'pending_review' CHECK(status IN ('pending_review','confirmed','dismissed')),
+      reviewed_by TEXT, reviewed_at TEXT, review_note TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS warning_evidence (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, warning_id INTEGER NOT NULL REFERENCES early_warnings(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL, ref TEXT, detail TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_topic_items_item ON intel_topic_items(item_id)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS early_warnings_status ON early_warnings(status,created_at)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS warning_evidence_warning ON warning_evidence(warning_id)')
+  ]);
+  INTEL_WARNINGS_READY = true;
+}
+
+let INTEL_GRAPH_READY = false;
+async function ensureIntelGraph(env) {
+  if (INTEL_GRAPH_READY) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS intel_graph_entities (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      kind TEXT NOT NULL CHECK(kind IN ('person','organization','location','event','story','source')),
+      name TEXT NOT NULL, aliases TEXT NOT NULL DEFAULT '', notes TEXT,
+      merged_into INTEGER REFERENCES intel_graph_entities(id),
+      created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(kind,name)
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS intel_graph_entity_review (
+      entity_id INTEGER PRIMARY KEY REFERENCES intel_graph_entities(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'pending_review' CHECK(status IN ('pending_review','accepted','rejected')),
+      reviewed_by TEXT, reviewed_at TEXT, review_note TEXT
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS intel_graph_evidence (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_id INTEGER NOT NULL REFERENCES intel_graph_entities(id) ON DELETE CASCADE,
+      item_id INTEGER REFERENCES content_items(id) ON DELETE SET NULL,
+      source_url TEXT, excerpt TEXT, created_by TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      CHECK(item_id IS NOT NULL OR source_url IS NOT NULL)
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS intel_graph_mentions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      entity_id INTEGER NOT NULL REFERENCES intel_graph_entities(id) ON DELETE CASCADE,
+      item_id INTEGER NOT NULL REFERENCES content_items(id) ON DELETE CASCADE,
+      surface TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(entity_id,item_id,surface)
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS intel_graph_relationships (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      from_id INTEGER NOT NULL REFERENCES intel_graph_entities(id),
+      to_id INTEGER NOT NULL REFERENCES intel_graph_entities(id),
+      kind TEXT NOT NULL, evidence_url TEXT, evidence_item_id INTEGER REFERENCES content_items(id),
+      evidence_note TEXT, status TEXT NOT NULL DEFAULT 'pending_review'
+        CHECK(status IN ('pending_review','accepted','rejected')),
+      created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      reviewed_by TEXT, reviewed_at TEXT, review_note TEXT,
+      CHECK(evidence_url IS NOT NULL OR evidence_item_id IS NOT NULL)
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_graph_entities_kind ON intel_graph_entities(kind,merged_into)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_graph_rel_from ON intel_graph_relationships(from_id)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_graph_rel_to ON intel_graph_relationships(to_id)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_graph_mentions_item ON intel_graph_mentions(item_id)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_graph_evidence_entity ON intel_graph_evidence(entity_id)')
+  ]);
+  INTEL_GRAPH_READY = true;
+}
+
+let INTEL_CASES_READY = false;
+async function ensureIntelCases(env) {
+  if (INTEL_CASES_READY) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS investigation_cases (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, title TEXT NOT NULL, summary TEXT,
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','active','dormant','closed')),
+      sensitivity TEXT NOT NULL DEFAULT 'restricted' CHECK(sensitivity IN ('internal','restricted','confidential')),
+      owner INTEGER NOT NULL REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), closed_at TEXT
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS investigation_members (
+      case_id INTEGER NOT NULL REFERENCES investigation_cases(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id), role TEXT NOT NULL DEFAULT 'collaborator'
+        CHECK(role IN ('owner','collaborator','viewer')),
+      added_at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY(case_id,user_id)
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS investigation_evidence (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL REFERENCES investigation_cases(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK(kind IN ('document','link','photo','video','note','interview')),
+      ref TEXT, description TEXT NOT NULL, protected_source INTEGER NOT NULL DEFAULT 0,
+      sha256 TEXT, added_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS investigation_questions (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL REFERENCES investigation_cases(id) ON DELETE CASCADE,
+      body TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','answered','dropped')),
+      answer TEXT, answered_by INTEGER REFERENCES users(id), answered_at TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS investigation_timeline (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL REFERENCES investigation_cases(id) ON DELETE CASCADE,
+      at_time TEXT NOT NULL, body TEXT NOT NULL, evidence_id INTEGER REFERENCES investigation_evidence(id) ON DELETE SET NULL,
+      created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS investigation_access_log (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, case_id INTEGER NOT NULL, user_id INTEGER,
+      action TEXT NOT NULL, allowed INTEGER NOT NULL, at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_case_members_user ON investigation_members(user_id,case_id)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_case_evidence_case ON investigation_evidence(case_id,protected_source)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_case_access_log ON investigation_access_log(case_id,at)')
+  ]);
+  INTEL_CASES_READY = true;
+}
+
+let INTEL_FORENSICS_READY = false;
+async function ensureIntelForensics(env) {
+  if (INTEL_FORENSICS_READY) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS media_forensic_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER REFERENCES content_items(id) ON DELETE SET NULL,
+      source_path TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('image','video','other')),
+      sha256 TEXT NOT NULL, byte_size INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'done'
+        CHECK(status IN ('queued','done','failed')), failure TEXT, created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')), completed_at TEXT
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS media_analysis_results (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES media_forensic_jobs(id) ON DELETE CASCADE,
+      method TEXT NOT NULL, result TEXT NOT NULL, confidence REAL, limitations TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS media_forensic_reviews (
+      job_id INTEGER PRIMARY KEY REFERENCES media_forensic_jobs(id) ON DELETE CASCADE,
+      note TEXT NOT NULL, reviewed_by INTEGER REFERENCES users(id),
+      reviewed_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_forensic_jobs_item ON media_forensic_jobs(item_id)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_forensic_jobs_hash ON media_forensic_jobs(sha256)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_forensic_results_job ON media_analysis_results(job_id)')
+  ]);
+  INTEL_FORENSICS_READY = true;
+}
+
+let INTEL_COVERAGE_READY = false;
+async function ensureIntelCoverage(env) {
+  if (INTEL_COVERAGE_READY) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS intel_coverage_gaps (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, topic_id INTEGER NOT NULL REFERENCES intel_topics(id),
+      window_hours INTEGER NOT NULL, external_items INTEGER NOT NULL, external_sources INTEGER NOT NULL,
+      our_items INTEGER NOT NULL DEFAULT 0, score REAL NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','converted','dismissed')),
+      dedupe_key TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT (datetime('now')), converted_at TEXT
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS intel_followup_tasks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER REFERENCES content_items(id) ON DELETE CASCADE,
+      gap_id INTEGER REFERENCES intel_coverage_gaps(id) ON DELETE SET NULL,
+      kind TEXT NOT NULL CHECK(kind IN ('question','missing_info','comment_request','assignment')),
+      body TEXT NOT NULL, reason TEXT NOT NULL, assignee INTEGER REFERENCES users(id), due_on TEXT,
+      status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','sent','answered','closed')),
+      response TEXT, created_by INTEGER REFERENCES users(id), created_at TEXT NOT NULL DEFAULT (datetime('now')), closed_at TEXT,
+      UNIQUE(item_id,kind,body)
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_coverage_status ON intel_coverage_gaps(status,score DESC)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_followup_status ON intel_followup_tasks(status,due_on)')
+  ]);
+  INTEL_COVERAGE_READY = true;
+}
 let MODULES_READY = false;
 async function ensureModules(env) {
   if (MODULES_READY) return;
@@ -2282,10 +2552,135 @@ export default {
         return json({ error: 'الدخول على مركز القيادة الإعلامي بلينك مباشر بس. اطلب رابط جديد من المالك.' }, 410);
       }
 
+
+      // ===== دخول Passkey: discoverable credential بلا كلمة مرور أو بريد عند الدخول =====
+      if(path==='/api/auth/passkeys/login/options'&&method==='POST'){
+        await ensurePasskeys(env);
+        await env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(now()).run();
+        const challenge=b64url(crypto.getRandomValues(new Uint8Array(32)));
+        const expires=new Date(Date.now()+5*60*1000).toISOString();
+        await env.DB.prepare("INSERT INTO passkey_challenges (challenge,user_id,purpose,expires_at) VALUES (?,NULL,'login',?)").bind(challenge,expires).run();
+        return json({challenge,rpId:url.hostname,timeout:60000,userVerification:'required'});
+      }
+      if(path==='/api/auth/passkeys/login/verify'&&method==='POST'){
+        await ensurePasskeys(env);
+        try{
+          const credential=body.credential||{},response=credential.response||{};
+          if(credential.type!=='public-key')return json({error:'invalid credential type'},401);
+          const clientRaw=fromB64url(response.clientDataJSON),client=JSON.parse(new TextDecoder().decode(clientRaw));
+          const challenge=await env.DB.prepare("SELECT * FROM passkey_challenges WHERE challenge=? AND purpose='login' AND consumed_at IS NULL").bind(client.challenge||'').first();
+          if(!challenge||new Date(challenge.expires_at).getTime()<Date.now())return json({error:'challenge expired or invalid'},401);
+          await verifyWebAuthnClient(clientRaw,'webauthn.get',challenge.challenge,url.origin);
+          const credentialId=String(credential.rawId||credential.id||'');
+          if(!credentialId||credentialId.length>2048)return json({error:'invalid credential id'},401);
+          const stored=await env.DB.prepare('SELECT * FROM passkey_credentials WHERE credential_id=? AND revoked_at IS NULL').bind(credentialId).first();
+          if(!stored)return json({error:'passkey not found or revoked'},401);
+          if(response.userHandle){const handle=b64url(fromB64url(response.userHandle));if(handle!==b64url(enc.encode(String(stored.user_id))))return json({error:'passkey user handle mismatch'},401)}
+          const authData=fromB64url(response.authenticatorData),sig=fromB64url(response.signature);
+          const rp=await verifyRpHash(authData,url.hostname);
+          const clientHash=new Uint8Array(await crypto.subtle.digest('SHA-256',clientRaw));
+          const signed=new Uint8Array(authData.length+clientHash.length);signed.set(authData);signed.set(clientHash,authData.length);
+          const jwk=JSON.parse(stored.public_key);
+          let publicKey,signature=sig,valid=false;
+          if(stored.algorithm===-7){
+            publicKey=await crypto.subtle.importKey('jwk',jwk,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+            signature=derEcdsaToRaw(sig);
+            valid=await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},publicKey,signature,signed);
+          }else if(stored.algorithm===-257){
+            publicKey=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
+            valid=await crypto.subtle.verify({name:'RSASSA-PKCS1-v1_5'},publicKey,signature,signed);
+          }
+          if(!valid)return json({error:'passkey signature invalid'},401);
+          if(stored.sign_count>0&&rp.signCount>0&&rp.signCount<=stored.sign_count)return json({error:'passkey counter did not advance'},401);
+          await env.DB.prepare('UPDATE passkey_credentials SET sign_count=?,last_used_at=? WHERE credential_id=?')
+            .bind(Math.max(rp.signCount,stored.sign_count),now(),credentialId).run();
+          const consumed=await env.DB.prepare("UPDATE passkey_challenges SET consumed_at=datetime('now') WHERE challenge=? AND consumed_at IS NULL").bind(challenge.challenge).run();
+          if(Number(consumed.meta.changes)!==1)return json({error:'challenge already consumed'},401);
+          const user=await env.DB.prepare('SELECT id,email,name,role,active FROM users WHERE id=?').bind(stored.user_id).first();
+          if(!user||!user.active)return json({error:'user disabled'},401);
+          const s=await openSession(env,user,'auth.passkey_login');
+          return json({token:s.token,expires_at:s.expires_at,session_days:SESSION_DAYS,user:{id:user.id,email:user.email,name:user.name,role:user.role}});
+        }catch(e){return json({error:'Passkey verification failed: '+String(e.message||e)},401)}
+      }
+
       // كل ما يلي يتطلب جلسة
       const auth = await userFromRequest(env, request);
       if (!auth) return json({ error: 'authentication required' }, 401);
       const me = auth.user;
+
+      if(path==='/api/auth/passkeys'&&method==='GET'){
+        await ensurePasskeys(env);
+        const rows=await env.DB.prepare('SELECT credential_id,label,transports,created_at,last_used_at FROM passkey_credentials WHERE user_id=? AND revoked_at IS NULL ORDER BY created_at DESC').bind(me.id).all();
+        return json({passkeys:rows.results.map(x=>({id:x.credential_id.slice(0,14),credential_id:x.credential_id,label:x.label,transports:x.transports,created_at:x.created_at,last_used_at:x.last_used_at}))});
+      }
+      if(path==='/api/auth/passkeys/register/options'&&method==='POST'){
+        await ensurePasskeys(env);
+        await env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(now()).run();
+        const challenge=b64url(crypto.getRandomValues(new Uint8Array(32))),expires=new Date(Date.now()+5*60*1000).toISOString();
+        await env.DB.prepare("INSERT INTO passkey_challenges (challenge,user_id,purpose,expires_at) VALUES (?,?,'register',?)").bind(challenge,me.id,expires).run();
+        const existing=await env.DB.prepare('SELECT credential_id,transports FROM passkey_credentials WHERE user_id=? AND revoked_at IS NULL').bind(me.id).all();
+        return json({challenge,rp:{id:url.hostname,name:'MIRṢAD — مرصد'},user:{id:b64url(enc.encode(String(me.id))),name:me.email,displayName:me.name},
+          pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],timeout:60000,attestation:'none',
+          authenticatorSelection:{residentKey:'required',requireResidentKey:true,userVerification:'required'},
+          excludeCredentials:existing.results.map(x=>({type:'public-key',id:x.credential_id,transports:String(x.transports||'').split(',').filter(Boolean)}))});
+      }
+      if(path==='/api/auth/passkeys/register/verify'&&method==='POST'){
+        await ensurePasskeys(env);
+        try{
+          const credential=body.credential||{},response=credential.response||{};
+          if(credential.type!=='public-key')return json({error:'invalid credential type'},400);
+          const clientRaw=fromB64url(response.clientDataJSON);
+          const client=JSON.parse(new TextDecoder().decode(clientRaw));
+          const challenge=await env.DB.prepare("SELECT * FROM passkey_challenges WHERE challenge=? AND user_id=? AND purpose='register' AND consumed_at IS NULL").bind(client.challenge||'',me.id).first();
+          if(!challenge||new Date(challenge.expires_at).getTime()<Date.now())return json({error:'registration challenge expired'},401);
+          await verifyWebAuthnClient(clientRaw,'webauthn.create',challenge.challenge,url.origin);
+          const att=decodeCbor(fromB64url(response.attestationObject)).value;
+          if(!(att instanceof Map)||att.get('fmt')!=='none'||!(att.get('attStmt') instanceof Map)||att.get('attStmt').size!==0)return json({error:'only empty none attestation is accepted'},400);
+          const authData=att.get('authData'),rp=await verifyRpHash(authData,url.hostname);
+          if(!(rp.flags&0x40))return json({error:'attested credential data is missing'},400);
+          const idLength=(authData[53]<<8)|authData[54],credentialBytes=authData.slice(55,55+idLength);
+          if(!idLength||idLength>1024)return json({error:'invalid credential id'},400);
+          const credentialId=b64url(credentialBytes);
+          if(credential.rawId&&String(credential.rawId)!==credentialId)return json({error:'credential id mismatch'},400);
+          const cose=decodeCbor(authData.slice(55+idLength)).value,{algorithm,jwk}=coseToJwk(cose);
+          const label=String(body.label||'جهاز جديد').trim().slice(0,80)||'جهاز جديد';
+          const transports=Array.isArray(response.transports)?response.transports.filter(x=>['usb','nfc','ble','internal','hybrid'].includes(x)).join(','):'';
+          const consumed=await env.DB.prepare("UPDATE passkey_challenges SET consumed_at=datetime('now') WHERE challenge=? AND consumed_at IS NULL").bind(challenge.challenge).run();
+          if(Number(consumed.meta.changes)!==1)return json({error:'challenge already consumed'},401);
+          await env.DB.prepare('INSERT INTO passkey_credentials (credential_id,user_id,public_key,algorithm,sign_count,transports,label) VALUES (?,?,?,?,?,?,?)')
+            .bind(credentialId,me.id,JSON.stringify(jwk),algorithm,rp.signCount,transports,label).run();
+          await audit(env,me.email,'auth.passkey_register','passkey_credentials',credentialId.slice(0,14),label);
+          return json({ok:true,label,credential_id:credentialId.slice(0,14)},201);
+        }catch(e){return json({error:'Passkey registration failed: '+String(e.message||e)},400)}
+      }
+      let pk=path.match(/^\/api\/auth\/passkeys\/([A-Za-z0-9_-]+)\/(label|revoke)$/);
+      if(pk&&method==='POST'){
+        await ensurePasskeys(env);
+        const credentialId=pk[1],action=pk[2],row=await env.DB.prepare('SELECT credential_id FROM passkey_credentials WHERE credential_id=? AND user_id=? AND revoked_at IS NULL').bind(credentialId,me.id).first();
+        if(!row)return json({error:'passkey not found'},404);
+        if(action==='label'){
+          const label=String(body.label||'').trim().slice(0,80);if(!label)return json({error:'label required'},400);
+          await env.DB.prepare('UPDATE passkey_credentials SET label=? WHERE credential_id=? AND user_id=?').bind(label,credentialId,me.id).run();
+          await audit(env,me.email,'auth.passkey_rename','passkey_credentials',credentialId.slice(0,14),label);
+          return json({ok:true});
+        }
+        await env.DB.prepare("UPDATE passkey_credentials SET revoked_at=datetime('now') WHERE credential_id=? AND user_id=?").bind(credentialId,me.id).run();
+        await audit(env,me.email,'auth.passkey_revoke','passkey_credentials',credentialId.slice(0,14));
+        return json({ok:true});
+      }
+      if(path==='/api/auth/sessions'&&method==='GET'){
+        const rows=await env.DB.prepare('SELECT token_hash,created_at,expires_at FROM sessions WHERE user_id=? ORDER BY created_at DESC').bind(me.id).all();
+        return json({sessions:rows.results.map(x=>({id:x.token_hash,created_at:x.created_at,expires_at:x.expires_at,current:x.token_hash===auth.tokenHash}))});
+      }
+      if(path==='/api/auth/sessions/revoke'&&method==='POST'){
+        const target=String(body.id||'');
+        if(!target||target===auth.tokenHash)return json({error:'choose another session'},400);
+        const result=await env.DB.prepare('DELETE FROM sessions WHERE token_hash=? AND user_id=?').bind(target,me.id).run();
+        if(!result.meta.changes)return json({error:'session not found'},404);
+        await audit(env,me.email,'auth.session_revoke','sessions',target.slice(0,14));
+        return json({ok:true});
+      }
+
 
       if (path === '/api/me' && method === 'GET') return json({ user: me, session_expires_at: me.expires_at, session_days: SESSION_DAYS });
 
@@ -3296,62 +3691,68 @@ export default {
         return json({ ok: true });
       }
 
-      // ===== مساعد الكتابة: عناوين / هاشتاجات / إعادة صياغة =====
+      
+      // ===== مساعد التحرير: كل المخرجات اقتراحات لا تغيّر النص الأصلي تلقائيًا =====
       if (path === '/api/ai/assist' && method === 'POST') {
-        const mode = String(body.mode || '');
-        const text = String(body.text || '').trim().slice(0, 4000);
-        const pageName = String(body.page || '').slice(0, 80);
-        const key = env.ANTHROPIC_API_KEY || '';
-        if (mode === 'titles' || mode === 'hashtags') {
-          if (!key) {
-            const f = freeSuggest(text, pageName);
-            if (!text) return json({ ok: false, error: 'اكتب النص الأول وبعدين اطلب المساعدة.' }, 400);
-            return json({
-              ok: true, configured: false, source: 'rules',
-              items: mode === 'titles' ? f.titles : f.hashtags,
-              summary: f.summary, category: f.category, keywords: f.keywords, warnings: f.warnings,
-              note: 'اقتراحات مبنية على النص نفسه: الكلمات المتكررة وترتيب الجمل. مش ذكاء اصطناعي ومفيش مفتاح مستخدم.',
-            });
-          }
-        } else if (mode === 'rewrite') {
-          if (!key) {
-            return json({
-              ok: false, configured: false,
-              reason: 'إعادة الصياغة محتاجة مفتاح ذكاء اصطناعي على الخادم (ANTHROPIC_API_KEY) ولسه مش مضبوط. اقتراح العناوين والهاشتاجات شغال من غير مفتاح.',
-            });
-          }
-        } else {
-          return json({ ok: false, error: 'نوع الطلب غير معروف' }, 400);
+        const mode=String(body.mode||''),text=String(body.text||'').trim().slice(0,6000),pageName=String(body.page||'').slice(0,100);
+        const simple=['titles','hashtags','keywords','summary'];
+        const advanced=['rewrite','shorten','seo','entities','reel','infographic'];
+        const lookup=['duplicates','previous_coverage'];
+        if(![...simple,...advanced,...lookup].includes(mode))return json({ok:false,error:'نوع الطلب غير معروف'},400);
+        if(!text)return json({ok:false,error:'اكتب النص الأول وبعدين اطلب المساعدة.'},400);
+        if(simple.includes(mode)){
+          const f=freeSuggest(text,pageName);
+          const items=mode==='titles'?f.titles:mode==='hashtags'?f.hashtags:mode==='keywords'?f.keywords:[f.summary];
+          await audit(env,me.email,'ai.assist.suggestion','platform',null,mode+' rules');
+          return json({ok:true,configured:false,source:'rules',items,summary:f.summary,category:f.category,keywords:f.keywords,warnings:f.warnings,
+            note:'اقتراحات مستخرجة من النص نفسه بقواعد محلية؛ راجعها قبل استخدامها.'});
         }
-        const PROMPTS = {
-          titles: 'اقترح ٥ عناوين قصيرة (أقل من ٦٠ حرف) بالعربية المصرية لمنشور فيسبوك عن النص ده. اكتب كل عنوان في سطر لوحده من غير ترقيم ولا شرح.',
-          hashtags: 'اقترح ١٢ هاشتاج مناسب لمنشور فيسبوك عن النص ده، بالعربي والإنجليزي، كل هاشتاج في سطر لوحده من غير شرح.',
-          rewrite: 'أعد صياغة النص ده بالعربية المصرية الواضحة، بنفس المعنى والأرقام من غير أي إضافة أو اختراع، وارجع بالنص الجديد بس.',
+        if(lookup.includes(mode)){
+          const f=freeSuggest(text,pageName),terms=(f.keywords||[]).slice(0,4).filter(x=>x.length>2);
+          if(!terms.length)return json({ok:true,items:[],note:'لم أستخرج كلمات بحث كافية من النص.'});
+          const where=terms.map(()=>'(title LIKE ? OR body LIKE ?)').join(' OR '),args=[];
+          terms.forEach(x=>{args.push('%'+x+'%','%'+x+'%')});
+          const rows=await safeAll(env,`SELECT id,title,status,created_at FROM content_items WHERE ${where} ORDER BY updated_at DESC LIMIT 12`,...args);
+          await audit(env,me.email,'ai.assist.lookup','content_items',rows.length,mode);
+          return json({ok:true,source:'database',items:rows.map(x=>'#'+x.id+' — '+x.title+' ('+x.status+')'),
+            note:mode==='duplicates'?'مواد مشابهة محتملة من قاعدة البيانات؛ التشابه لا يثبت التكرار.':'تغطيات سابقة مرشحة من قاعدة البيانات؛ افتح كل مادة وتحقق من صلتها.'});
+        }
+        const PROMPTS={
+          rewrite:'أعد صياغة النص بالعربية المصرية الطبيعية مع الحفاظ على كل الوقائع والأرقام والأسماء دون إضافة أي معلومة. أخرج النص المقترح فقط.',
+          shorten:'اختصر النص بالعربية المصرية مع الحفاظ على الوقائع والأرقام والأسماء الأساسية. لا تضف معلومة جديدة. أخرج نسخة واحدة مقترحة.',
+          seo:'اقترح عنوان SEO ووصفًا تعريفيًا وكلمات مفتاحية للنص. لا تخترع وقائع. أخرج كل عنصر في سطر واضح.',
+          entities:'استخرج فقط الأسماء والأماكن والمؤسسات والأحداث المذكورة حرفيًا في النص. صنّف كل عنصر، ولا تستنتج علاقات أو اتهامات. إذا لم تجد عنصرًا فقل ذلك.',
+          reel:'حوّل النص إلى تصور ريل قصير: افتتاحية، مشاهد، تعليق صوتي، وخاتمة. التزم بالمعلومات الموجودة ولا تخترع مشاهد توثيقية.',
+          infographic:'اقترح هيكل إنفوجراف من النص: عنوان، نقاط رئيسية، أرقام موجودة بالنص، ومصدرها إن ذُكر. لا تخترع أرقامًا.'
         };
-        if (!text) return json({ ok: false, error: 'اكتب النص الأول وبعدين اطلب المساعدة.' }, 400);
-        try {
-          const r = await fetch('https://api.anthropic.com/v1/messages', {
-            method: 'POST',
-            headers: { 'x-api-key': key, 'anthropic-version': '2023-06-01', 'content-type': 'application/json' },
-            body: JSON.stringify({
-              model: env.ANTHROPIC_MODEL || 'claude-sonnet-4-5',
-              max_tokens: 900,
-              messages: [{ role: 'user', content: (pageName ? ('الصفحة: ' + pageName + '\n') : '') + PROMPTS[mode] + '\n\nالنص:\n' + text }],
-            }),
-          });
-          const j = await r.json().catch(() => ({}));
-          if (!r.ok) return json({ ok: false, configured: true, reason: 'خدمة الذكاء الاصطناعي رفضت الطلب: ' + String((j.error && j.error.message) || r.status) });
-          const out = (j.content || []).map((x) => x.text || '').join('').trim();
-          await audit(env, me.email, 'ai.assist', 'platform', null, mode + ' chars ' + out.length);
-          if (mode === 'rewrite') return json({ ok: true, configured: true, source: 'ai', text: out });
-          const items = out.split('\n').map((x) => x.replace(/^[-*\d.)\s]+/, '').trim()).filter(Boolean).slice(0, 12);
-          return json({ ok: true, configured: true, source: 'ai', items, note: 'اقتراحات من المساعد الذكي.' });
-        } catch (e) {
-          return json({ ok: false, configured: true, reason: 'تعذّر الوصول لخدمة الذكاء الاصطناعي: ' + String((e && e.message) || e) });
-        }
+        const key=env.ANTHROPIC_API_KEY||'',hasAI=!!(env.AI&&typeof env.AI.run==='function');
+        let out='';
+        try{
+          if(key){
+            const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',
+              headers:{'x-api-key':key,'anthropic-version':'2023-06-01','content-type':'application/json'},
+              body:JSON.stringify({model:env.ANTHROPIC_MODEL||'claude-sonnet-4-5',max_tokens:1200,
+                messages:[{role:'user',content:(pageName?'الصفحة: '+pageName+'\n':'')+PROMPTS[mode]+'\n\nالنص:\n'+text}]})});
+            const j=await r.json().catch(()=>({}));
+            if(!r.ok)return json({ok:false,configured:true,reason:'خدمة الذكاء الاصطناعي رفضت الطلب: '+String((j.error&&j.error.message)||r.status)});
+            out=(j.content||[]).map(x=>x.text||'').join('').trim();
+          }else if(hasAI){
+            const r=await env.AI.run(AI_MODEL,{messages:[
+              {role:'system',content:'أنت مساعد تحرير صحفي. لا تختلق معلومات. أخرج اقتراحات فقط ولا تعتبرها حقائق معتمدة.'},
+              {role:'user',content:(pageName?'الصفحة: '+pageName+'\n':'')+PROMPTS[mode]+'\n\nالنص:\n'+text}
+            ],max_tokens:1200});
+            if(typeof r==='string')out=r;else if(r&&typeof r.response==='string')out=r.response;else if(r&&typeof r.text==='string')out=r.text;else if(r&&r.choices&&r.choices[0]&&r.choices[0].message)out=r.choices[0].message.content||'';
+            out=String(out||'').trim();
+          }else return json({ok:false,configured:false,reason:'Workers AI غير متاح على هذا العامل؛ الاقتراحات المحلية للعناوين والهاشتاجات والكلمات والملخص ما زالت تعمل.'});
+          if(!out)return json({ok:false,configured:true,reason:'المساعد رجّع اقتراحًا فارغًا.'});
+          await audit(env,me.email,'ai.assist.suggestion','platform',null,mode+' chars '+out.length);
+          if(mode==='rewrite'||mode==='shorten')return json({ok:true,configured:true,source:key?'anthropic':'workers-ai',text:out,note:'هذه مسودة مقترحة. النص الأصلي لم يتغير.'});
+          const items=out.split('\n').map(x=>x.replace(/^[-*•\d.)\s]+/,'').trim()).filter(Boolean).slice(0,16);
+          return json({ok:true,configured:true,source:key?'anthropic':'workers-ai',items,note:'مخرجات مقترحة تحتاج مراجعة بشرية قبل اعتمادها.'});
+        }catch(e){return json({ok:false,configured:true,reason:'تعذّر توليد الاقتراح: '+String(e.message||e)})}
       }
 
-      // ===== إنشاء منشور من الصفحة: نص أو صور =====
+// ===== إنشاء منشور من الصفحة: نص أو صور =====
       if (path === '/api/compose/publish' && method === 'POST') {
         if (!['owner', 'editor'].includes(me.role)) return json({ error: 'الدور ده مش مسموح له بالنشر' }, 403);
         await fbTrace(env, me.email, 'enter', 'clen=' + String(request.headers.get('content-length') || '?'));
@@ -3614,6 +4015,570 @@ export default {
         await env.DB.prepare('DELETE FROM destinations WHERE id = ?').bind(id).run();
         await audit(env, me.email, 'destination.delete', 'destinations', id, dest.key);
         return json({ ok: true, deleted: id });
+      }
+
+      // ===== الإنذار المبكر: موضوعات موثقة + خط أساس + أدلة + مراجعة بشرية =====
+      if (path.startsWith('/api/intel/warnings') || path.startsWith('/api/intel/topics')) {
+        await ensureIntelWarnings(env);
+        if (path === '/api/intel/topics' && method === 'GET') {
+          const { results } = await env.DB.prepare(`SELECT t.*,
+            (SELECT count(*) FROM intel_topic_items ti WHERE ti.topic_id=t.id) AS item_count
+            FROM intel_topics t ORDER BY t.id DESC`).all();
+          return json({ topics: results });
+        }
+        if (path === '/api/intel/topics' && method === 'POST') {
+          if (me.role !== 'owner' && me.role !== 'editor') return json({error:'editor permission required'},403);
+          const title=String(body.title||'').trim(), slug=String(body.slug||'').trim().toLowerCase();
+          if(!title||!slug||!/^[a-z0-9-]{2,80}$/.test(slug)) return json({error:'title and valid slug are required'},400);
+          try {
+            const r=await env.DB.prepare('INSERT INTO intel_topics (slug,title,keywords,created_by) VALUES (?,?,?,?)')
+              .bind(slug,title.slice(0,180),String(body.keywords||'').slice(0,500),me.email).run();
+            await audit(env,me.email,'intel.topic.create','intel_topics',r.meta.last_row_id,title);
+            return json({ok:true,id:r.meta.last_row_id},201);
+          } catch(e) { return json({error:'تعذر إنشاء الموضوع؛ ربما الاسم المختصر مستخدم بالفعل'},409); }
+        }
+        if ((m=path.match(/^\/api\/intel\/topics\/(\d+)\/items$/)) && method==='POST') {
+          if(me.role!=='owner'&&me.role!=='editor') return json({error:'editor permission required'},403);
+          const topicId=Number(m[1]), itemId=Number(body.item_id);
+          const topic=await env.DB.prepare('SELECT id FROM intel_topics WHERE id=? AND active=1').bind(topicId).first();
+          const item=await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first();
+          if(!topic||!item) return json({error:'topic or content item not found'},404);
+          await env.DB.prepare('INSERT OR IGNORE INTO intel_topic_items (topic_id,item_id,linked_by) VALUES (?,?,?)').bind(topicId,itemId,me.email).run();
+          await audit(env,me.email,'intel.topic.link','intel_topic_items',topicId,'item '+itemId);
+          return json({ok:true,topic_id:topicId,item_id:itemId});
+        }
+        if (path === '/api/intel/warnings' && method === 'GET') {
+          const status=url.searchParams.get('status')||'pending_review';
+          const valid=['pending_review','confirmed','dismissed','all'];
+          if(!valid.includes(status)) return json({error:'invalid status'},400);
+          const where=status==='all'?'':'WHERE w.status=?';
+          const args=status==='all'?[]:[status];
+          const {results}=await env.DB.prepare(`SELECT w.*,t.title AS topic_title,
+            (SELECT count(*) FROM warning_evidence e WHERE e.warning_id=w.id) AS evidence_count
+            FROM early_warnings w JOIN intel_topics t ON t.id=w.topic_id ${where}
+            ORDER BY w.created_at DESC LIMIT 100`).bind(...args).all();
+          const counts=await env.DB.prepare("SELECT status,count(*) AS n FROM early_warnings GROUP BY status").all();
+          const reviewed=counts.results.filter(x=>x.status!=='pending_review').reduce((n,x)=>n+Number(x.n),0);
+          const confirmed=Number((counts.results.find(x=>x.status==='confirmed')||{}).n||0);
+          return json({warnings:results,counts:counts.results,accuracy:reviewed?Math.round(confirmed/reviewed*100):null,reviewed});
+        }
+        if ((m=path.match(/^\/api\/intel\/warnings\/(\d+)\/evidence$/)) && method==='GET') {
+          const {results}=await env.DB.prepare('SELECT kind,ref,detail,created_at FROM warning_evidence WHERE warning_id=? ORDER BY id').bind(Number(m[1])).all();
+          return json({evidence:results});
+        }
+        if (path === '/api/intel/warnings/scan' && method === 'POST') {
+          if(me.role!=='owner'&&me.role!=='editor') return json({error:'editor permission required'},403);
+          const topicId=Number(body.topic_id), hours=Math.min(168,Math.max(1,Number(body.window_hours)||24));
+          const topic=await env.DB.prepare('SELECT * FROM intel_topics WHERE id=? AND active=1').bind(topicId).first();
+          if(!topic) return json({error:'topic not found'},404);
+          const recent=await env.DB.prepare(`SELECT count(DISTINCT ci.id) AS items,
+            count(DISTINCT COALESCE(NULLIF(ci.source_name,''),ci.source_url)) AS sources
+            FROM intel_topic_items ti JOIN content_items ci ON ci.id=ti.item_id
+            WHERE ti.topic_id=? AND ci.observed_at>=datetime('now',?)`).bind(topicId,'-'+hours+' hours').first();
+          const baseline=await env.DB.prepare(`SELECT count(DISTINCT ci.id) AS items
+            FROM intel_topic_items ti JOIN content_items ci ON ci.id=ti.item_id
+            WHERE ti.topic_id=? AND ci.observed_at>=datetime('now',?) AND ci.observed_at<datetime('now',?)`)
+            .bind(topicId,'-'+(hours*8)+' hours','-'+hours+' hours').first();
+          const baselineDaily=Math.round((Number(baseline.items||0)/7)*10)/10;
+          const ratio=Math.round((Number(recent.items||0)/Math.max(baselineDaily,1))*10)/10;
+          if(Number(recent.items||0)<5) return json({raised:false,reason:'insufficient_evidence',signals:{items:recent.items,sources:recent.sources,baseline_daily:baselineDaily}});
+          if(baselineDaily<1) return json({raised:false,reason:'baseline_too_thin',signals:{items:recent.items,sources:recent.sources,baseline_daily:baselineDaily}});
+          let level=null;
+          if(ratio>=4&&Number(recent.sources)>=3) level='CRITICAL';
+          else if(ratio>=3) level='HIGH'; else if(ratio>=2) level='MEDIUM'; else if(ratio>=1.5) level='LOW';
+          if(!level) return json({raised:false,reason:'below_threshold',signals:{items:recent.items,sources:recent.sources,baseline_daily:baselineDaily,ratio}});
+          const confidence=Math.round(Math.min(.9,.4+.1*Math.min(Number(recent.sources),3)+.05*Math.min(Math.floor(Number(recent.items)/2),4))*100)/100;
+          const day=new Date().toISOString().slice(0,10), dedupe='topic:'+topicId+':'+day;
+          const headline=topic.title+': '+recent.items+' مادة خلال '+hours+' ساعة ('+ratio+'× المعتاد) من '+recent.sources+' مصدر';
+          try {
+            const ins=await env.DB.prepare("INSERT INTO early_warnings (topic_id,level,score,confidence,headline,dedupe_key) VALUES (?,?,?,?,?,?)")
+              .bind(topicId,level,ratio,confidence,headline,dedupe).run();
+            const wid=ins.meta.last_row_id;
+            await env.DB.batch([
+              env.DB.prepare('INSERT INTO warning_evidence (warning_id,kind,ref,detail) VALUES (?,?,?,?)').bind(wid,'volume',String(topicId),recent.items+' مادة خلال '+hours+' ساعة؛ خط الأساس '+baselineDaily+' يومياً'),
+              env.DB.prepare('INSERT INTO warning_evidence (warning_id,kind,ref,detail) VALUES (?,?,?,?)').bind(wid,'sources',String(topicId),recent.sources+' مصدر مختلف'),
+              env.DB.prepare('INSERT INTO warning_evidence (warning_id,kind,ref,detail) VALUES (?,?,?,?)').bind(wid,'threshold','ratio',ratio+'× المعدل؛ المستوى '+level)
+            ]);
+            await audit(env,me.email,'intel.warning.created','early_warnings',wid,headline);
+            return json({raised:true,warning:{id:wid,level,confidence,headline,score:ratio},signals:{items:recent.items,sources:recent.sources,baseline_daily:baselineDaily}});
+          } catch(e) {
+            if(String(e.message||e).toLowerCase().includes('unique')) return json({raised:false,reason:'already_raised_today'});
+            throw e;
+          }
+        }
+        if ((m=path.match(/^\/api\/intel\/warnings\/(\d+)\/review$/)) && method==='POST') {
+          if(me.role!=='owner'&&me.role!=='editor') return json({error:'editor permission required'},403);
+          const id=Number(m[1]), decision=String(body.decision||''), note=String(body.note||'').trim().slice(0,1000);
+          if(!['confirmed','dismissed'].includes(decision)) return json({error:'decision must be confirmed or dismissed'},400);
+          if(!note) return json({error:'ملاحظة المراجعة مطلوبة'},400);
+          const row=await env.DB.prepare("SELECT id,status FROM early_warnings WHERE id=?").bind(id).first();
+          if(!row) return json({error:'warning not found'},404);
+          if(row.status!=='pending_review') return json({error:'warning already reviewed'},409);
+          await env.DB.prepare("UPDATE early_warnings SET status=?,reviewed_by=?,reviewed_at=datetime('now'),review_note=? WHERE id=? AND status='pending_review'")
+            .bind(decision,me.email,note,id).run();
+          await audit(env,me.email,'intel.warning.review','early_warnings',id,decision+': '+note);
+          return json({ok:true,id,status:decision,reviewed_by:me.email});
+        }
+      }
+
+
+      // ===== الرسم المعرفي: كيانات وعلاقات بمصدر ومراجعة بشرية =====
+      if (path.startsWith('/api/intel/graph')) {
+        await ensureIntelGraph(env);
+        const canEditGraph = me.role === 'owner' || me.role === 'editor';
+        if (path === '/api/intel/graph' && method === 'GET') {
+          const status = url.searchParams.get('status') || 'all';
+          if (!['all','pending_review','accepted','rejected'].includes(status)) return json({error:'invalid status'},400);
+          const filter = status === 'all' ? '' : 'WHERE COALESCE(r.status,\'pending_review\')=?';
+          const args = status === 'all' ? [] : [status];
+          const entities = await env.DB.prepare(`SELECT e.*,COALESCE(r.status,'pending_review') AS review_status,
+            r.reviewed_by,r.reviewed_at,r.review_note,
+            (SELECT count(*) FROM intel_graph_evidence ev WHERE ev.entity_id=e.id) AS evidence_count,
+            (SELECT count(*) FROM intel_graph_mentions em WHERE em.entity_id=e.id) AS mention_count
+            FROM intel_graph_entities e LEFT JOIN intel_graph_entity_review r ON r.entity_id=e.id
+            ${filter} ORDER BY e.created_at DESC LIMIT 250`).bind(...args).all();
+          const relFilter = status === 'all' ? '' : 'WHERE status=?';
+          const relationships = await env.DB.prepare(`SELECT rel.*,
+            a.name AS from_name,b.name AS to_name FROM intel_graph_relationships rel
+            JOIN intel_graph_entities a ON a.id=rel.from_id JOIN intel_graph_entities b ON b.id=rel.to_id
+            ${relFilter} ORDER BY rel.created_at DESC LIMIT 250`).bind(...args).all();
+          const counts = await env.DB.prepare(`SELECT status,count(*) AS n FROM intel_graph_entity_review GROUP BY status`).all();
+          const relCounts = await env.DB.prepare(`SELECT status,count(*) AS n FROM intel_graph_relationships GROUP BY status`).all();
+          return json({entities:entities.results,relationships:relationships.results,entity_counts:counts.results,relationship_counts:relCounts.results,permissions:{merge_split:me.role==='owner',edit:me.role==='owner'||me.role==='editor'}});
+        }
+        if (path === '/api/intel/graph/entities' && method === 'POST') {
+          if (!canEditGraph) return json({error:'editor permission required'},403);
+          const kind=String(body.kind||''),name=String(body.name||'').trim();
+          const aliases=String(body.aliases||'').trim().slice(0,1000),notes=String(body.notes||'').trim().slice(0,2000);
+          const itemId=Number(body.item_id)||null, sourceUrl=String(body.source_url||'').trim();
+          const excerpt=String(body.excerpt||'').trim().slice(0,2000);
+          if (!['person','organization','location','event','story','source'].includes(kind)||!name||name.length>180) return json({error:'نوع الكيان والاسم مطلوبان'},400);
+          if (!itemId&&!/^https?:\/\//i.test(sourceUrl)) return json({error:'أضف مادة مرجعية أو رابط مصدر http/https'},400);
+          if (itemId && !await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first()) return json({error:'المادة المرجعية غير موجودة'},404);
+          try {
+            const ins=await env.DB.prepare('INSERT INTO intel_graph_entities (kind,name,aliases,notes,created_by) VALUES (?,?,?,?,?)')
+              .bind(kind,name,aliases,notes,me.email).run();
+            const entityId=ins.meta.last_row_id;
+            await env.DB.batch([
+              env.DB.prepare("INSERT INTO intel_graph_entity_review (entity_id,status) VALUES (?,'pending_review')").bind(entityId),
+              env.DB.prepare('INSERT INTO intel_graph_evidence (entity_id,item_id,source_url,excerpt,created_by) VALUES (?,?,?,?,?)').bind(entityId,itemId,sourceUrl||null,excerpt||null,me.email)
+            ]);
+            await audit(env,me.email,'intel.graph.entity.create','intel_graph_entities',entityId,name);
+            return json({ok:true,id:entityId,status:'pending_review'},201);
+          } catch(e) { return json({error:'الكيان موجود بالفعل أو تعذر حفظه'},409); }
+        }
+
+        if(path==='/api/intel/graph/mentions/extract'&&method==='POST'){
+          if(!canEditGraph)return json({error:'editor permission required'},403);
+          const itemId=Number(body.item_id),item=await env.DB.prepare('SELECT id,title,body FROM content_items WHERE id=?').bind(itemId).first();
+          if(!item)return json({error:'content item not found'},404);
+          const textValue=String(item.title||'')+'\n'+String(item.body||'');
+          const {results:entities}=await env.DB.prepare(`SELECT e.id,e.name,e.aliases FROM intel_graph_entities e
+            JOIN intel_graph_entity_review r ON r.entity_id=e.id
+            WHERE e.merged_into IS NULL AND r.status='accepted'`).all();
+          const found=[];
+          for(const entity of entities){
+            const forms=[entity.name,...String(entity.aliases||'').split('|').map(x=>x.trim()).filter(Boolean)];
+            const hit=forms.find(x=>x&&textValue.includes(x));
+            if(!hit)continue;
+            const ins=await env.DB.prepare('INSERT OR IGNORE INTO intel_graph_mentions (entity_id,item_id,surface) VALUES (?,?,?)').bind(entity.id,itemId,hit).run();
+            if(Number(ins.meta.changes)===1)found.push({entity_id:entity.id,name:entity.name,surface:hit});
+          }
+          await audit(env,me.email,'intel.graph.mentions.extract','content_items',itemId,'matched '+found.length);
+          return json({ok:true,item_id:itemId,mentions:found,note:'مطابقة حرفية للأسماء والأسماء البديلة فقط؛ لا تعني إثبات علاقة أو حقيقة.'});
+        }
+        if((m=path.match(/^\/api\/intel\/graph\/entities\/(\d+)\/merge$/))&&method==='POST'){
+          if(me.role!=='owner')return json({error:'owner permission required'},403);
+          const sourceId=Number(m[1]),targetId=Number(body.target_id),note=String(body.note||'').trim().slice(0,1000);
+          if(!targetId||sourceId===targetId||!note)return json({error:'كيان مستهدف مختلف وملاحظة الدمج مطلوبان'},400);
+          const rows=await env.DB.prepare(`SELECT e.*,COALESCE(r.status,'pending_review') AS review_status
+            FROM intel_graph_entities e LEFT JOIN intel_graph_entity_review r ON r.entity_id=e.id WHERE e.id IN (?,?)`).bind(sourceId,targetId).all();
+          const source=rows.results.find(x=>x.id===sourceId),target=rows.results.find(x=>x.id===targetId);
+          if(!source||!target)return json({error:'entity not found'},404);
+          if(source.kind!==target.kind||source.merged_into||target.merged_into||source.review_status!=='accepted'||target.review_status!=='accepted')
+            return json({error:'لا يمكن الدمج إلا بين كيانين مقبولين من النوع نفسه وغير مدمجين'},409);
+          const aliases=new Set([...String(target.aliases||'').split('|'),...String(source.aliases||'').split('|'),source.name].map(x=>x.trim()).filter(Boolean));
+          aliases.delete(target.name);
+          await env.DB.batch([
+            env.DB.prepare('UPDATE intel_graph_entities SET aliases=? WHERE id=?').bind([...aliases].join('|'),targetId),
+            env.DB.prepare(`UPDATE intel_graph_relationships SET status='rejected',reviewed_by=?,reviewed_at=datetime('now'),review_note=?
+              WHERE (from_id=? AND to_id=?) OR (from_id=? AND to_id=?)`).bind(me.email,'علاقة داخلية نتجت عن دمج الكيانين: '+note,sourceId,targetId,targetId,sourceId),
+            env.DB.prepare('UPDATE intel_graph_relationships SET from_id=? WHERE from_id=? AND to_id<>?').bind(targetId,sourceId,targetId),
+            env.DB.prepare('UPDATE intel_graph_relationships SET to_id=? WHERE to_id=? AND from_id<>?').bind(targetId,sourceId,targetId),
+            env.DB.prepare('INSERT OR IGNORE INTO intel_graph_mentions (entity_id,item_id,surface) SELECT ?,item_id,surface FROM intel_graph_mentions WHERE entity_id=?').bind(targetId,sourceId),
+            env.DB.prepare('DELETE FROM intel_graph_mentions WHERE entity_id=?').bind(sourceId),
+            env.DB.prepare('UPDATE intel_graph_evidence SET entity_id=? WHERE entity_id=?').bind(targetId,sourceId),
+            env.DB.prepare('UPDATE intel_graph_entities SET merged_into=? WHERE id=?').bind(targetId,sourceId)
+          ]);
+          await audit(env,me.email,'intel.graph.entity.merge','intel_graph_entities',sourceId,'into '+targetId+': '+note);
+          return json({ok:true,merged:sourceId,into:targetId,aliases:[...aliases]});
+        }
+        if((m=path.match(/^\/api\/intel\/graph\/entities\/(\d+)\/split$/))&&method==='POST'){
+          if(me.role!=='owner')return json({error:'owner permission required'},403);
+          const sourceId=Number(m[1]),name=String(body.name||'').trim().slice(0,180),note=String(body.note||'').trim().slice(0,1000);
+          const mentionIds=Array.isArray(body.mention_ids)?body.mention_ids.map(Number).filter(x=>Number.isInteger(x)&&x>0).slice(0,100):[];
+          const itemId=Number(body.item_id)||null,urlRef=String(body.source_url||'').trim();
+          const source=await env.DB.prepare(`SELECT e.*,COALESCE(r.status,'pending_review') AS review_status FROM intel_graph_entities e
+            LEFT JOIN intel_graph_entity_review r ON r.entity_id=e.id WHERE e.id=? AND e.merged_into IS NULL`).bind(sourceId).first();
+          if(!source)return json({error:'entity not found'},404);
+          if(source.review_status!=='accepted'||!name||!note||!mentionIds.length||(!itemId&&!/^https?:\/\//i.test(urlRef)))
+            return json({error:'كيان مقبول واسم جديد وسبب ومجموعة إشارات ودليل مطلوبون'},400);
+          const marks=mentionIds.map(()=>'?').join(',');
+          const count=await env.DB.prepare('SELECT count(*) AS n FROM intel_graph_mentions WHERE entity_id=? AND id IN ('+marks+')').bind(sourceId,...mentionIds).first();
+          if(Number(count.n)!==mentionIds.length)return json({error:'بعض الإشارات لا تخص الكيان الأصلي'},400);
+          if(itemId&&!await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first())return json({error:'evidence item not found'},404);
+          try{
+            const ins=await env.DB.prepare('INSERT INTO intel_graph_entities (kind,name,aliases,notes,created_by) VALUES (?,?,?,?,?)')
+              .bind(source.kind,name,String(body.aliases||'').slice(0,1000),note,me.email).run();
+            const newId=ins.meta.last_row_id;
+            await env.DB.batch([
+              env.DB.prepare("INSERT INTO intel_graph_entity_review (entity_id,status) VALUES (?,'pending_review')").bind(newId),
+              env.DB.prepare('INSERT INTO intel_graph_evidence (entity_id,item_id,source_url,excerpt,created_by) VALUES (?,?,?,?,?)').bind(newId,itemId,urlRef||null,note,me.email),
+              env.DB.prepare('UPDATE intel_graph_mentions SET entity_id=? WHERE entity_id=? AND id IN ('+marks+')').bind(newId,sourceId,...mentionIds)
+            ]);
+            await audit(env,me.email,'intel.graph.entity.split','intel_graph_entities',sourceId,'new '+newId+': '+note);
+            return json({ok:true,id:newId,status:'pending_review',moved_mentions:mentionIds.length},201);
+          }catch(e){return json({error:'تعذر إنشاء الكيان المنفصل؛ ربما الاسم مستخدم بالفعل'},409)}
+        }
+        if ((m=path.match(/^\/api\/intel\/graph\/entities\/(\d+)\/review$/)) && method==='POST') {
+          if (!canEditGraph) return json({error:'editor permission required'},403);
+          const id=Number(m[1]),decision=String(body.decision||''),note=String(body.note||'').trim().slice(0,1000);
+          if (!['accepted','rejected'].includes(decision)||!note) return json({error:'قرار المراجعة وسببها مطلوبان'},400);
+          const entity=await env.DB.prepare('SELECT id FROM intel_graph_entities WHERE id=? AND merged_into IS NULL').bind(id).first();
+          if (!entity) return json({error:'entity not found'},404);
+          const prior=await env.DB.prepare('SELECT status FROM intel_graph_entity_review WHERE entity_id=?').bind(id).first();
+          if (prior && prior.status!=='pending_review') return json({error:'entity already reviewed'},409);
+          await env.DB.prepare(`INSERT INTO intel_graph_entity_review (entity_id,status,reviewed_by,reviewed_at,review_note)
+            VALUES (?,?,?,datetime('now'),?) ON CONFLICT(entity_id) DO UPDATE SET
+            status=excluded.status,reviewed_by=excluded.reviewed_by,reviewed_at=excluded.reviewed_at,review_note=excluded.review_note`)
+            .bind(id,decision,me.email,note).run();
+          await audit(env,me.email,'intel.graph.entity.review','intel_graph_entities',id,decision+': '+note);
+          return json({ok:true,id,status:decision});
+        }
+        if ((m=path.match(/^\/api\/intel\/graph\/entities\/(\d+)\/evidence$/)) && method==='GET') {
+          const id=Number(m[1]);
+          const exists=await env.DB.prepare('SELECT id FROM intel_graph_entities WHERE id=?').bind(id).first();
+          if(!exists)return json({error:'entity not found'},404);
+          const evidence=await env.DB.prepare('SELECT id,item_id,source_url,excerpt,created_by,created_at FROM intel_graph_evidence WHERE entity_id=? ORDER BY id').bind(id).all();
+          const mentions=await env.DB.prepare('SELECT em.id,em.item_id,em.surface,ci.title FROM intel_graph_mentions em JOIN content_items ci ON ci.id=em.item_id WHERE em.entity_id=? ORDER BY em.id').bind(id).all();
+          return json({evidence:evidence.results,mentions:mentions.results});
+        }
+        if (path === '/api/intel/graph/relationships' && method==='POST') {
+          if (!canEditGraph) return json({error:'editor permission required'},403);
+          const fromId=Number(body.from_id),toId=Number(body.to_id),kind=String(body.kind||'').trim().slice(0,100);
+          const itemId=Number(body.evidence_item_id)||null,urlRef=String(body.evidence_url||'').trim();
+          const note=String(body.evidence_note||'').trim().slice(0,1000);
+          if(!fromId||!toId||fromId===toId||!kind)return json({error:'طرفا العلاقة ونوعها مطلوبون ويجب أن يكون الطرفان مختلفين'},400);
+          if(!itemId&&!/^https?:\/\//i.test(urlRef))return json({error:'العلاقة تحتاج مادة أو رابط دليل'},400);
+          const pair=await env.DB.prepare(`SELECT count(*) AS n FROM intel_graph_entities e
+            JOIN intel_graph_entity_review r ON r.entity_id=e.id
+            WHERE e.id IN (?,?) AND e.merged_into IS NULL AND r.status='accepted'`).bind(fromId,toId).first();
+          if(Number(pair.n)!==2)return json({error:'يجب أن يكون الطرفان كيانين مقبولين في المراجعة'},409);
+          if(itemId&&!await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first())return json({error:'المادة المرجعية غير موجودة'},404);
+          const ins=await env.DB.prepare(`INSERT INTO intel_graph_relationships
+            (from_id,to_id,kind,evidence_url,evidence_item_id,evidence_note,created_by)
+            VALUES (?,?,?,?,?,?,?)`).bind(fromId,toId,kind,urlRef||null,itemId,note||null,me.email).run();
+          await audit(env,me.email,'intel.graph.relationship.create','intel_graph_relationships',ins.meta.last_row_id,kind);
+          return json({ok:true,id:ins.meta.last_row_id,status:'pending_review'},201);
+        }
+        if ((m=path.match(/^\/api\/intel\/graph\/relationships\/(\d+)\/review$/)) && method==='POST') {
+          if(!canEditGraph)return json({error:'editor permission required'},403);
+          const id=Number(m[1]),decision=String(body.decision||''),note=String(body.note||'').trim().slice(0,1000);
+          if(!['accepted','rejected'].includes(decision)||!note)return json({error:'قرار المراجعة وسببها مطلوبان'},400);
+          const row=await env.DB.prepare('SELECT id,status FROM intel_graph_relationships WHERE id=?').bind(id).first();
+          if(!row)return json({error:'relationship not found'},404);
+          if(row.status!=='pending_review')return json({error:'relationship already reviewed'},409);
+          await env.DB.prepare(`UPDATE intel_graph_relationships SET status=?,reviewed_by=?,reviewed_at=datetime('now'),review_note=? WHERE id=? AND status='pending_review'`)
+            .bind(decision,me.email,note,id).run();
+          await audit(env,me.email,'intel.graph.relationship.review','intel_graph_relationships',id,decision+': '+note);
+          return json({ok:true,id,status:decision});
+        }
+      }
+
+
+      // ===== مكتب التحقيقات: العضوية على مستوى القضية، وليس امتياز المنصة =====
+      if (path.startsWith('/api/intel/cases')) {
+        await ensureIntelCases(env);
+        const logCaseAccess = async (caseId, action, allowed) => env.DB.prepare(
+          'INSERT INTO investigation_access_log (case_id,user_id,action,allowed) VALUES (?,?,?,?)'
+        ).bind(caseId,me.id,action,allowed?1:0).run();
+        const caseAccess = async (caseId, action) => {
+          const row=await env.DB.prepare(`SELECT c.id,c.code,c.title,c.summary,c.status,c.sensitivity,c.owner,m.role
+            FROM investigation_cases c JOIN investigation_members m ON m.case_id=c.id
+            WHERE c.id=? AND m.user_id=?`).bind(caseId,me.id).first();
+          await logCaseAccess(caseId,action,!!row);
+          return row;
+        };
+        if(path==='/api/intel/cases'&&method==='GET'){
+          const rows=await env.DB.prepare(`SELECT c.id,c.code,c.title,c.status,c.sensitivity,m.role,
+            (SELECT count(*) FROM investigation_evidence e WHERE e.case_id=c.id AND (e.protected_source=0 OR m.role='owner')) AS evidence_count,
+            (SELECT count(*) FROM investigation_questions q WHERE q.case_id=c.id AND q.status='open') AS open_questions
+            FROM investigation_cases c JOIN investigation_members m ON m.case_id=c.id
+            WHERE m.user_id=? ORDER BY c.status,c.id DESC`).bind(me.id).all();
+          return json({cases:rows.results});
+        }
+        if(path==='/api/intel/cases'&&method==='POST'){
+          if(!['owner','editor'].includes(me.role))return json({error:'editor permission required'},403);
+          const code=String(body.code||'').trim().slice(0,60),title=String(body.title||'').trim().slice(0,180);
+          const summary=String(body.summary||'').trim().slice(0,3000),sensitivity=String(body.sensitivity||'restricted');
+          if(!code||!title||!['internal','restricted','confidential'].includes(sensitivity))return json({error:'code, title and valid sensitivity are required'},400);
+          try{
+            const ins=await env.DB.prepare('INSERT INTO investigation_cases (code,title,summary,sensitivity,owner) VALUES (?,?,?,?,?)')
+              .bind(code,title,summary||null,sensitivity,me.id).run();
+            const id=ins.meta.last_row_id;
+            await env.DB.prepare("INSERT INTO investigation_members (case_id,user_id,role) VALUES (?,?,'owner')").bind(id,me.id).run();
+            await audit(env,me.email,'intel.case.create','investigation_cases',id,code+' '+sensitivity);
+            return json({ok:true,id},201);
+          }catch(e){return json({error:'تعذر إنشاء القضية؛ ربما الكود مستخدم بالفعل'},409)}
+        }
+        let cm=path.match(/^\/api\/intel\/cases\/(\d+)$/);
+        if(cm&&method==='GET'){
+          const id=Number(cm[1]),access=await caseAccess(id,'read:detail');
+          if(!access)return json({error:'case access denied'},403);
+          const evidence=await env.DB.prepare(`SELECT id,kind,ref,description,protected_source,sha256,created_at
+            FROM investigation_evidence WHERE case_id=? ${access.role==='owner'?'':'AND protected_source=0'} ORDER BY id`).bind(id).all();
+          const questions=await env.DB.prepare('SELECT id,body,status,answer,answered_at,created_at FROM investigation_questions WHERE case_id=? ORDER BY id').bind(id).all();
+          const timeline=await env.DB.prepare('SELECT id,at_time,body,evidence_id,created_at FROM investigation_timeline WHERE case_id=? ORDER BY at_time,id').bind(id).all();
+          const members=await env.DB.prepare(`SELECT u.id,u.name,u.email,m.role FROM investigation_members m JOIN users u ON u.id=m.user_id WHERE m.case_id=? ORDER BY m.role,u.name`).bind(id).all();
+          await audit(env,me.email,'intel.case.read','investigation_cases',id,'detail');
+          return json({case:access,evidence:evidence.results,questions:questions.results,timeline:timeline.results,members:members.results});
+        }
+        cm=path.match(/^\/api\/intel\/cases\/(\d+)\/(evidence|questions|timeline|members|access-log)$/);
+        if(cm){
+          const id=Number(cm[1]),resource=cm[2],access=await caseAccess(id,resource+':'+method.toLowerCase());
+          if(!access)return json({error:'case access denied'},403);
+          if(resource==='access-log'&&method==='GET'){
+            if(access.role!=='owner')return json({error:'case owner membership required'},403);
+            const rows=await env.DB.prepare('SELECT user_id,action,allowed,at FROM investigation_access_log WHERE case_id=? ORDER BY id DESC LIMIT 100').bind(id).all();
+            return json({entries:rows.results});
+          }
+          if(resource==='members'&&method==='POST'){
+            if(access.role!=='owner')return json({error:'case owner membership required'},403);
+            const userId=Number(body.user_id),role=String(body.role||'collaborator');
+            if(!userId||!['collaborator','viewer'].includes(role))return json({error:'valid user and member role required'},400);
+            if(!await env.DB.prepare('SELECT id FROM users WHERE id=? AND active=1').bind(userId).first())return json({error:'user not found'},404);
+            await env.DB.prepare('INSERT INTO investigation_members (case_id,user_id,role) VALUES (?,?,?) ON CONFLICT(case_id,user_id) DO UPDATE SET role=excluded.role').bind(id,userId,role).run();
+            await audit(env,me.email,'intel.case.member','investigation_members',id,'user '+userId+' '+role);
+            return json({ok:true,case_id:id,user_id:userId,role});
+          }
+          if(resource==='evidence'&&method==='POST'){
+            if(access.role==='viewer')return json({error:'viewer cannot add evidence'},403);
+            const kind=String(body.kind||''),description=String(body.description||'').trim();
+            const protectedSource=!!body.protected_source;
+            if(!['document','link','photo','video','note','interview'].includes(kind)||!description)return json({error:'valid evidence kind and description required'},400);
+            if(protectedSource&&access.role!=='owner')return json({error:'only the case owner member may register protected-source evidence'},403);
+            const ins=await env.DB.prepare('INSERT INTO investigation_evidence (case_id,kind,ref,description,protected_source,sha256,added_by) VALUES (?,?,?,?,?,?,?)')
+              .bind(id,kind,body.ref||null,description,protectedSource?1:0,body.sha256||null,me.id).run();
+            await audit(env,me.email,'intel.case.evidence','investigation_evidence',ins.meta.last_row_id,'protected='+protectedSource);
+            return json({ok:true,id:ins.meta.last_row_id},201);
+          }
+          if(resource==='questions'&&method==='POST'){
+            if(access.role==='viewer')return json({error:'viewer cannot add questions'},403);
+            const text=String(body.body||'').trim();if(!text)return json({error:'question body required'},400);
+            const ins=await env.DB.prepare('INSERT INTO investigation_questions (case_id,body) VALUES (?,?)').bind(id,text.slice(0,2000)).run();
+            await audit(env,me.email,'intel.case.question','investigation_questions',ins.meta.last_row_id,'created');
+            return json({ok:true,id:ins.meta.last_row_id},201);
+          }
+          if(resource==='timeline'&&method==='POST'){
+            if(access.role==='viewer')return json({error:'viewer cannot add timeline events'},403);
+            const atTime=String(body.at_time||'').trim(),text=String(body.body||'').trim(),evidenceId=Number(body.evidence_id)||null;
+            if(!atTime||!text)return json({error:'time and timeline text required'},400);
+            if(evidenceId&&!await env.DB.prepare('SELECT id FROM investigation_evidence WHERE id=? AND case_id=?').bind(evidenceId,id).first())return json({error:'evidence not found in this case'},404);
+            const ins=await env.DB.prepare('INSERT INTO investigation_timeline (case_id,at_time,body,evidence_id,created_by) VALUES (?,?,?,?,?)').bind(id,atTime,text.slice(0,2000),evidenceId,me.id).run();
+            await audit(env,me.email,'intel.case.timeline','investigation_timeline',ins.meta.last_row_id,'created');
+            return json({ok:true,id:ins.meta.last_row_id},201);
+          }
+        }
+        cm=path.match(/^\/api\/intel\/cases\/(\d+)\/questions\/(\d+)\/answer$/);
+        if(cm&&method==='POST'){
+          const id=Number(cm[1]),questionId=Number(cm[2]),access=await caseAccess(id,'question:answer');
+          if(!access)return json({error:'case access denied'},403);
+          if(access.role==='viewer')return json({error:'viewer cannot answer questions'},403);
+          const answer=String(body.answer||'').trim();if(!answer)return json({error:'answer required'},400);
+          const qrow=await env.DB.prepare("SELECT id,status FROM investigation_questions WHERE id=? AND case_id=?").bind(questionId,id).first();
+          if(!qrow)return json({error:'question not found'},404);
+          if(qrow.status!=='open')return json({error:'question already closed'},409);
+          await env.DB.prepare("UPDATE investigation_questions SET status='answered',answer=?,answered_by=?,answered_at=datetime('now') WHERE id=? AND case_id=?").bind(answer.slice(0,3000),me.id,questionId,id).run();
+          await audit(env,me.email,'intel.case.answer','investigation_questions',questionId,'answered');
+          return json({ok:true,id:questionId,status:'answered'});
+        }
+      }
+
+
+      // ===== فحص الوسائط: بصمة وحجم ونوع فقط، بلا حكم آلي على الأصالة =====
+      if(path.startsWith('/api/intel/forensics')){
+        await ensureIntelForensics(env);
+        if(path==='/api/intel/forensics/jobs'&&method==='GET'){
+          const rows=await env.DB.prepare(`SELECT j.id,j.item_id,j.source_path,j.kind,j.sha256,j.byte_size,j.status,j.created_at,j.completed_at,
+            u.name AS created_by_name,(SELECT count(*) FROM media_analysis_results r WHERE r.job_id=j.id) AS method_count,
+            rv.note AS review_note,rv.reviewed_at FROM media_forensic_jobs j
+            LEFT JOIN users u ON u.id=j.created_by LEFT JOIN media_forensic_reviews rv ON rv.job_id=j.id
+            ORDER BY j.id DESC LIMIT 100`).all();
+          return json({jobs:rows.results,capabilities:{sha256:true,byte_size:true,media_type:true,exif:false,perceptual_similarity:false,reverse_image_search:false},
+            limitation:'الملف يُقرأ في الذاكرة لحساب البصمة ثم يُتلف من الطلب؛ لا تُخزّن نسخة منه ولا نستنتج الأصالة من البصمة.'});
+        }
+        if(path==='/api/intel/forensics/jobs'&&method==='POST'){
+          if(!['owner','editor'].includes(me.role))return json({error:'editor permission required'},403);
+          const form=await request.formData(),file=form.get('file');
+          if(!file||typeof file.arrayBuffer!=='function')return json({error:'اختر ملف صورة أو فيديو أولاً'},400);
+          if(file.size<1||file.size>10*1024*1024)return json({error:'حجم الملف يجب ألا يتجاوز 10 ميجابايت'},413);
+          const name=String(file.name||'media').slice(0,240),type=String(file.type||'').toLowerCase();
+          const ext=name.split('.').pop().toLowerCase();
+          const kind=type.startsWith('image/')||['jpg','jpeg','png','webp','tif','tiff','heic'].includes(ext)?'image':
+            type.startsWith('video/')||['mp4','mov','mkv','avi','webm','m4v'].includes(ext)?'video':'other';
+          const bytes=await file.arrayBuffer(),digest=await crypto.subtle.digest('SHA-256',bytes);
+          const sha=[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('');
+          const itemId=Number(form.get('item_id'))||null;
+          if(itemId&&!await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first())return json({error:'المادة المرتبطة غير موجودة'},404);
+          const ins=await env.DB.prepare(`INSERT INTO media_forensic_jobs (item_id,source_path,kind,sha256,byte_size,status,created_by,completed_at)
+            VALUES (?,?,?,?,?,'done',?,datetime('now'))`).bind(itemId,name,kind,sha,file.size,me.id).run();
+          const id=ins.meta.last_row_id;
+          await env.DB.prepare(`INSERT INTO media_analysis_results (job_id,method,result,confidence,limitations)
+            VALUES (?,?,?,?,?)`).bind(id,'sha256',JSON.stringify({sha256:sha,byteSize:file.size,kind}),
+            null,'البصمة تثبت تطابق البايتات عند المقارنة فقط؛ لا تثبت صحة المحتوى أو زمنه أو مصدره. لم تُخزّن نسخة الملف.').run();
+          await audit(env,me.email,'intel.forensics.hash','media_forensic_jobs',id,kind+' '+file.size+' bytes');
+          return json({ok:true,id,sha256:sha,byte_size:file.size,kind,stored_file:false},201);
+        }
+        let fm=path.match(/^\/api\/intel\/forensics\/jobs\/(\d+)$/);
+        if(fm&&method==='GET'){
+          const id=Number(fm[1]),job=await env.DB.prepare('SELECT * FROM media_forensic_jobs WHERE id=?').bind(id).first();
+          if(!job)return json({error:'job not found'},404);
+          const results=await env.DB.prepare('SELECT method,result,confidence,limitations,created_at FROM media_analysis_results WHERE job_id=? ORDER BY id').bind(id).all();
+          const review=await env.DB.prepare('SELECT note,reviewed_by,reviewed_at FROM media_forensic_reviews WHERE job_id=?').bind(id).first();
+          return json({job,results:results.results,review});
+        }
+        fm=path.match(/^\/api\/intel\/forensics\/jobs\/(\d+)\/review$/);
+        if(fm&&method==='POST'){
+          if(!['owner','editor'].includes(me.role))return json({error:'editor permission required'},403);
+          const id=Number(fm[1]),note=String(body.note||'').trim().slice(0,2000);
+          if(!note)return json({error:'ملاحظة المراجعة مطلوبة'},400);
+          if(!await env.DB.prepare('SELECT id FROM media_forensic_jobs WHERE id=?').bind(id).first())return json({error:'job not found'},404);
+          await env.DB.prepare(`INSERT INTO media_forensic_reviews (job_id,note,reviewed_by) VALUES (?,?,?)
+            ON CONFLICT(job_id) DO UPDATE SET note=excluded.note,reviewed_by=excluded.reviewed_by,reviewed_at=datetime('now')`).bind(id,note,me.id).run();
+          await audit(env,me.email,'intel.forensics.review','media_forensic_jobs',id,'human note saved; no authenticity verdict');
+          return json({ok:true,id});
+        }
+      }
+
+
+      // ===== فجوات التغطية والمتابعات: مقارنة مرصودة لا تُنتج مهامًا من تلقاء نفسها =====
+      if(path.startsWith('/api/intel/gaps')||path.startsWith('/api/intel/followups')){
+        await ensureIntelWarnings(env);
+        await ensureIntelCoverage(env);
+        const canManageIntel=me.role==='owner'||me.role==='editor';
+        if(path==='/api/intel/gaps'&&method==='GET'){
+          const status=url.searchParams.get('status')||'open';
+          if(!['open','converted','dismissed','all'].includes(status))return json({error:'invalid status'},400);
+          const where=status==='all'?'':'WHERE g.status=?',args=status==='all'?[]:[status];
+          const rows=await env.DB.prepare(`SELECT g.*,t.title AS topic_title,
+            (SELECT count(*) FROM intel_followup_tasks f WHERE f.gap_id=g.id) AS followup_count
+            FROM intel_coverage_gaps g JOIN intel_topics t ON t.id=g.topic_id ${where}
+            ORDER BY g.score DESC,g.id DESC LIMIT 100`).bind(...args).all();
+          return json({gaps:rows.results});
+        }
+        if(path==='/api/intel/gaps/scan'&&method==='POST'){
+          if(!canManageIntel)return json({error:'editor permission required'},403);
+          const hours=Math.min(168,Math.max(1,Number(body.window_hours)||24));
+          const topics=await env.DB.prepare('SELECT id,title FROM intel_topics WHERE active=1 ORDER BY id').all();
+          const created=[],skipped=[];
+          for(const topic of topics.results){
+            const external=await env.DB.prepare(`SELECT count(DISTINCT ci.id) AS items,
+              count(DISTINCT COALESCE(NULLIF(ci.source_name,''),ci.source_url)) AS sources
+              FROM intel_topic_items ti JOIN content_items ci ON ci.id=ti.item_id
+              WHERE ti.topic_id=? AND ci.source_url IS NOT NULL AND ci.source_url<>''
+                AND ci.observed_at>=datetime('now',?)`).bind(topic.id,'-'+hours+' hours').first();
+            const ours=await env.DB.prepare(`SELECT count(DISTINCT ci.id) AS items FROM intel_topic_items ti
+              JOIN content_items ci ON ci.id=ti.item_id WHERE ti.topic_id=?
+              AND ci.status IN ('approved','published') AND ci.observed_at>=datetime('now',?)`).bind(topic.id,'-'+hours+' hours').first();
+            if(Number(external.items||0)<3){skipped.push({topic_id:topic.id,reason:'below_minimum_external'});continue}
+            if(Number(ours.items||0)>0){skipped.push({topic_id:topic.id,reason:'we_covered_it'});continue}
+            const score=Math.round(Number(external.items)*(1+Math.min(Number(external.sources||0)/5,1))*10)/10;
+            const dedupe='topic:'+topic.id+':'+new Date().toISOString().slice(0,10)+':'+hours;
+            try{
+              const ins=await env.DB.prepare(`INSERT INTO intel_coverage_gaps
+                (topic_id,window_hours,external_items,external_sources,our_items,score,dedupe_key)
+                VALUES (?,?,?,?,?,?,?)`).bind(topic.id,hours,external.items,external.sources||0,ours.items||0,score,dedupe).run();
+              created.push({id:ins.meta.last_row_id,topic_id:topic.id,title:topic.title,external_items:external.items,external_sources:external.sources||0,score});
+              await audit(env,me.email,'intel.gap.detected','intel_coverage_gaps',ins.meta.last_row_id,topic.title);
+            }catch(e){if(String(e.message||e).toLowerCase().includes('unique'))skipped.push({topic_id:topic.id,reason:'already_recorded'});else throw e}
+          }
+          return json({ok:true,window_hours:hours,created,skipped,baseline:'approved_or_published_content'});
+        }
+
+        let gm=path.match(/^\/api\/intel\/gaps\/(\d+)\/dismiss$/);
+        if(gm&&method==='POST'){
+          if(!canManageIntel)return json({error:'editor permission required'},403);
+          const id=Number(gm[1]),gap=await env.DB.prepare("SELECT id,status FROM intel_coverage_gaps WHERE id=?").bind(id).first();
+          if(!gap)return json({error:'gap not found'},404);
+          if(gap.status!=='open')return json({error:'gap already closed'},409);
+          await env.DB.prepare("UPDATE intel_coverage_gaps SET status='dismissed',converted_at=datetime('now') WHERE id=? AND status='open'").bind(id).run();
+          await audit(env,me.email,'intel.gap.dismiss','intel_coverage_gaps',id,String(body.note||'dismissed').slice(0,300));
+          return json({ok:true,id,status:'dismissed'});
+        }
+        gm=path.match(/^\/api\/intel\/gaps\/(\d+)\/convert$/);
+        if(gm&&method==='POST'){
+          if(!canManageIntel)return json({error:'editor permission required'},403);
+          const gapId=Number(gm[1]),kind=String(body.kind||'question'),taskBody=String(body.body||'').trim();
+          if(!['question','missing_info','comment_request','assignment'].includes(kind)||!taskBody)return json({error:'نوع المتابعة ونصها مطلوبان'},400);
+          const gap=await env.DB.prepare("SELECT * FROM intel_coverage_gaps WHERE id=? AND status='open'").bind(gapId).first();
+          if(!gap)return json({error:'gap not found or already closed'},409);
+          const reason='coverage_gap:'+gapId;
+          const prior=await env.DB.prepare('SELECT id FROM intel_followup_tasks WHERE gap_id=? AND kind=? AND body=?').bind(gapId,kind,taskBody).first();
+          let taskId=prior?prior.id:null;
+          if(!prior){const ins=await env.DB.prepare('INSERT INTO intel_followup_tasks (gap_id,kind,body,reason,created_by) VALUES (?,?,?,?,?)').bind(gapId,kind,taskBody,reason,me.id).run();taskId=ins.meta.last_row_id;}
+          await env.DB.prepare("UPDATE intel_coverage_gaps SET status='converted',converted_at=datetime('now') WHERE id=? AND status='open'").bind(gapId).run();
+          await audit(env,me.email,'intel.gap.convert','intel_coverage_gaps',gapId,kind+' task '+taskId);
+          return json({ok:true,gap_id:gapId,task_id:taskId,duplicate:!!prior});
+        }
+        if(path==='/api/intel/followups'&&method==='GET'){
+          const status=url.searchParams.get('status')||'open';
+          if(!['open','sent','answered','closed','all'].includes(status))return json({error:'invalid status'},400);
+          const where=status==='all'?'':'WHERE f.status=?',args=status==='all'?[]:[status];
+          const rows=await env.DB.prepare(`SELECT f.*,u.name AS assignee_name,ci.title AS item_title,g.id AS gap_ref
+            FROM intel_followup_tasks f LEFT JOIN users u ON u.id=f.assignee
+            LEFT JOIN content_items ci ON ci.id=f.item_id LEFT JOIN intel_coverage_gaps g ON g.id=f.gap_id
+            ${where} ORDER BY (f.due_on IS NULL),f.due_on,f.id DESC LIMIT 200`).bind(...args).all();
+          return json({tasks:rows.results});
+        }
+        if(path==='/api/intel/followups'&&method==='POST'){
+          if(!canManageIntel)return json({error:'editor permission required'},403);
+          const itemId=Number(body.item_id)||null,gapId=Number(body.gap_id)||null;
+          const event=String(body.event||''),kind=String(body.kind||'question'),taskBody=String(body.body||'').trim();
+          if(!['external_comment','external_message','deadline','failure','decision'].includes(event))return json({error:'a real external event is required'},400);
+          if(!['question','missing_info','comment_request','assignment'].includes(kind)||!taskBody)return json({error:'valid task kind and body required'},400);
+          if(!itemId&&!gapId)return json({error:'link the task to an item or coverage gap'},400);
+          if(itemId&&!await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first())return json({error:'item not found'},404);
+          if(gapId&&!await env.DB.prepare('SELECT id FROM intel_coverage_gaps WHERE id=?').bind(gapId).first())return json({error:'gap not found'},404);
+          const reason=event+':'+String(body.event_ref||'').slice(0,180);
+          const prior=await env.DB.prepare('SELECT id FROM intel_followup_tasks WHERE COALESCE(item_id,0)=COALESCE(?,0) AND COALESCE(gap_id,0)=COALESCE(?,0) AND kind=? AND body=?').bind(itemId,gapId,kind,taskBody).first();
+          let taskId=prior?prior.id:null;
+          if(!prior){const ins=await env.DB.prepare('INSERT INTO intel_followup_tasks (item_id,gap_id,kind,body,reason,created_by) VALUES (?,?,?,?,?,?)').bind(itemId,gapId,kind,taskBody,reason,me.id).run();taskId=ins.meta.last_row_id;}
+          await audit(env,me.email,'intel.followup.create','intel_followup_tasks',taskId,reason);
+          return json({ok:true,id:taskId,duplicate:!!prior},201);
+        }
+        gm=path.match(/^\/api\/intel\/followups\/(\d+)\/(assign|advance)$/);
+        if(gm&&method==='POST'){
+          if(!canManageIntel)return json({error:'editor permission required'},403);
+          const id=Number(gm[1]),action=gm[2],task=await env.DB.prepare('SELECT * FROM intel_followup_tasks WHERE id=?').bind(id).first();
+          if(!task)return json({error:'task not found'},404);
+          if(action==='assign'){
+            const assignee=Number(body.assignee)||null,due=String(body.due_on||'').trim()||null;
+            if(!assignee||!await env.DB.prepare('SELECT id FROM users WHERE id=? AND active=1').bind(assignee).first())return json({error:'active assignee required'},400);
+            if(due&&!/^\d{4}-\d{2}-\d{2}$/.test(due))return json({error:'due_on must be YYYY-MM-DD'},400);
+            await env.DB.prepare('UPDATE intel_followup_tasks SET assignee=?,due_on=? WHERE id=?').bind(assignee,due,id).run();
+            await audit(env,me.email,'intel.followup.assign','intel_followup_tasks',id,'assignee '+assignee+' due '+(due||'none'));
+            return json({ok:true,id,assignee,due_on:due});
+          }
+          const next=String(body.to||''),allowed={open:['sent'],sent:['answered'],answered:['closed']};
+          if(!(allowed[task.status]||[]).includes(next))return json({error:'invalid follow-up status transition'},409);
+          const response=String(body.response||'').trim();
+          if(next==='answered'&&!response)return json({error:'response text required'},400);
+          await env.DB.prepare(`UPDATE intel_followup_tasks SET status=?,response=COALESCE(?,response),
+            closed_at=CASE WHEN ?='closed' THEN datetime('now') ELSE closed_at END WHERE id=?`)
+            .bind(next,response||null,next,id).run();
+          await audit(env,me.email,'intel.followup.advance','intel_followup_tasks',id,next);
+          return json({ok:true,id,status:next});
+        }
       }
 
       // ===== المركز الاستخباراتي =====
@@ -4608,38 +5573,97 @@ export default {
         return json({ ok: true, stats, runs: parsed, tasks_open: open ? Number(open.n) || 0 : 0, daily, queue, insight_limits: insightLimits });
       }
 
-      // ===== بحث في المنصة كلها: من نفس الجداول اللي فيها الشغل الحقيقي =====
+
+      // ===== البحث الموحد: فلاتر وترقيم صفحات من D1 على الخادم =====
       if (path === '/api/search' && method === 'GET') {
-        const q = String(url.searchParams.get('q') || '').trim().slice(0, 80);
-        if (q.length < 2) return json({ ok: false, reason: 'اكتب حرفين على الأقل.' }, 400);
-        const like = '%' + q + '%';
-        const LIM = 8;
-        const groups = [];
-        const push = (key, label, count, rows, route) => {
-          groups.push({ key, label, count: Number(count) || 0, rows: (rows || []).map((r) => Object.assign({ route }, r)) });
-        };
-        const content = await safeAll(env, 'SELECT id, title, status, created_at FROM content_items WHERE title LIKE ? OR body LIKE ? ORDER BY updated_at DESC LIMIT ' + LIM, like, like);
-        const contentN = await safeFirst(env, 'SELECT count(*) AS n FROM content_items WHERE title LIKE ? OR body LIKE ?', like, like);
-        push('content', 'المحتوى', contentN && contentN.n, content.map((r) => ({ id: r.id, label: r.title || ('محتوى #' + r.id), sub: String(r.status || '') + ' · ' + String(r.created_at || '').slice(0, 10), route: '#/content/' + r.id })), null);
-        const news = await safeAll(env, 'SELECT id, title, source_name, published_at FROM news_items WHERE title LIKE ? ORDER BY fetched_at DESC LIMIT ' + LIM, like);
-        const newsN = await safeFirst(env, 'SELECT count(*) AS n FROM news_items WHERE title LIKE ?', like);
-        push('news', 'الأخبار', newsN && newsN.n, news.map((r) => ({ id: r.id, label: r.title, sub: String(r.source_name || '') + ' · ' + String(r.published_at || '').slice(0, 16), route: '#/news' })), null);
-        const th = await safeAll(env, 'SELECT id, title, item_count, importance FROM threads WHERE title LIKE ? ORDER BY importance DESC LIMIT ' + LIM, like);
-        const thN = await safeFirst(env, 'SELECT count(*) AS n FROM threads WHERE title LIKE ?', like);
-        push('threads', 'الخيوط', thN && thN.n, th.map((r) => ({ id: r.id, label: r.title, sub: (r.item_count || 0) + ' مادة · أهمية ' + (r.importance || 0), route: '#/radar/' + r.id })), null);
-        const cl = await safeAll(env, 'SELECT id, text, status FROM claims WHERE text LIKE ? ORDER BY id DESC LIMIT ' + LIM, like);
-        const clN = await safeFirst(env, 'SELECT count(*) AS n FROM claims WHERE text LIKE ?', like);
-        push('claims', 'الادعاءات', clN && clN.n, cl.map((r) => ({ id: r.id, label: String(r.text || '').slice(0, 120), sub: String(r.status || ''), route: '#/claims/' + r.id })), null);
-        const tk = await safeAll(env, 'SELECT id, body, status, due_on FROM tasks WHERE body LIKE ? ORDER BY id DESC LIMIT ' + LIM, like);
-        const tkN = await safeFirst(env, 'SELECT count(*) AS n FROM tasks WHERE body LIKE ?', like);
-        push('tasks', 'المهام', tkN && tkN.n, tk.map((r) => ({ id: r.id, label: String(r.body || '').slice(0, 120), sub: String(r.status || '') + (r.due_on ? ' · ' + String(r.due_on).slice(0, 10) : ''), route: '#/tasks/' + r.id })), null);
-        const as = await safeAll(env, 'SELECT key, name, kind FROM assets WHERE name LIKE ? OR key LIKE ? LIMIT ' + LIM, like, like);
-        const asN = await safeFirst(env, 'SELECT count(*) AS n FROM assets WHERE name LIKE ? OR key LIKE ?', like, like);
-        push('assets', 'الصفحات والأصول', asN && asN.n, as.map((r) => ({ id: r.key, label: r.name, sub: String(r.kind || ''), route: '#/assets' })), null);
-        const total = groups.reduce((a, g) => a + g.count, 0);
-        // لو النتيجة صفر: نتأكد إن القراءة نفسها شغالة، عشان «مفيش نتائج» تبقى حقيقة مش خطأ مخفي
-        const probe = await safeFirst(env, 'SELECT count(*) AS n FROM news_items');
-        return json({ ok: true, q, total, groups, db_ok: !!(probe && Number(probe.n) > 0), db_items: probe ? Number(probe.n) : null });
+        const q=String(url.searchParams.get('q')||'').trim().slice(0,120);
+        if(q.length<2)return json({ok:false,reason:'اكتب حرفين على الأقل.'},400);
+        await ensureIntelWarnings(env); await ensureIntelGraph(env);
+        await ensureIntelCoverage(env); await ensureIntelCases(env); await ensureModules(env);
+        const page=Math.max(1,Math.min(10000,Number(url.searchParams.get('page'))||1));
+        const limit=Math.max(5,Math.min(100,Number(url.searchParams.get('limit'))||20));
+        const offset=(page-1)*limit,like='%'+q+'%';
+        const from=String(url.searchParams.get('from')||'').slice(0,10);
+        const to=String(url.searchParams.get('to')||'').slice(0,10);
+        const status=String(url.searchParams.get('status')||'').slice(0,40);
+        const source=String(url.searchParams.get('source')||'').slice(0,120);
+        const author=Number(url.searchParams.get('author'))||null;
+        const platform=String(url.searchParams.get('platform')||'').slice(0,40);
+        const kind=String(url.searchParams.get('kind')||'').slice(0,40);
+        const sort=url.searchParams.get('sort')==='oldest'?'ASC':'DESC';
+        const groups=[];
+        const push=(key,label,count,rows,route)=>groups.push({key,label,count:Number(count)||0,page,limit,has_more:(Number(count)||0)>offset+rows.length,rows:(rows||[]).map(r=>Object.assign({route},r))});
+        const cWhere=['(title LIKE ? OR body LIKE ?)'],cArgs=[like,like];
+        if(from){cWhere.push('date(created_at)>=date(?)');cArgs.push(from)}
+        if(to){cWhere.push('date(created_at)<=date(?)');cArgs.push(to)}
+        if(status){cWhere.push('status=?');cArgs.push(status)}
+        if(source){cWhere.push("(source_name LIKE ? OR source_url LIKE ?)");cArgs.push('%'+source+'%','%'+source+'%')}
+        if(author){cWhere.push('created_by=?');cArgs.push(author)}
+        if(kind){cWhere.push('kind=?');cArgs.push(kind)}
+        const cw=cWhere.join(' AND ');
+        const content=await safeAll(env,`SELECT id,title,status,kind,created_at,source_name FROM content_items WHERE ${cw} ORDER BY created_at ${sort} LIMIT ? OFFSET ?`,...cArgs,limit,offset);
+        const contentN=await safeFirst(env,`SELECT count(*) AS n FROM content_items WHERE ${cw}`,...cArgs);
+        push('content','المحتوى',contentN&&contentN.n,content.map(r=>({id:r.id,label:r.title||('محتوى #'+r.id),sub:String(r.kind||'')+' · '+String(r.status||'')+' · '+String(r.created_at||'').slice(0,10),route:'#/content/'+r.id})),'#/content');
+        const nWhere=['(title LIKE ? OR source_name LIKE ?)'],nArgs=[like,like];
+        if(from){nWhere.push('date(published_at)>=date(?)');nArgs.push(from)}
+        if(to){nWhere.push('date(published_at)<=date(?)');nArgs.push(to)}
+        if(source){nWhere.push('source_name LIKE ?');nArgs.push('%'+source+'%')}
+
+        const nw=nWhere.join(' AND ');
+        const news=await safeAll(env,`SELECT id,title,source_name,published_at FROM news_items WHERE ${nw} ORDER BY published_at ${sort} LIMIT ? OFFSET ?`,...nArgs,limit,offset);
+        const newsN=await safeFirst(env,`SELECT count(*) AS n FROM news_items WHERE ${nw}`,...nArgs);
+
+        const iWhere=['(title LIKE ? OR caption LIKE ? OR publisher LIKE ?)'],iArgs=[like,like,like];
+        if(platform){iWhere.push('platform=?');iArgs.push(platform)}
+        if(from){iWhere.push('date(COALESCE(published_at,fetched_at))>=date(?)');iArgs.push(from)}
+        if(to){iWhere.push('date(COALESCE(published_at,fetched_at))<=date(?)');iArgs.push(to)}
+        if(source){iWhere.push('publisher LIKE ?');iArgs.push('%'+source+'%')}
+        if(status){iWhere.push('state=?');iArgs.push(status)}
+        const iw=iWhere.join(' AND ');
+        const intakeRows=await safeAll(env,`SELECT id,title,publisher,platform,state,published_at FROM intake WHERE ${iw} ORDER BY fetched_at ${sort} LIMIT ? OFFSET ?`,...iArgs,limit,offset);
+        const intakeN=await safeFirst(env,`SELECT count(*) AS n FROM intake WHERE ${iw}`,...iArgs);
+        push('intake','مواد الرصد والاستقبال',intakeN&&intakeN.n,intakeRows.map(r=>({id:r.id,label:r.title||('مادة رصد #'+r.id),sub:String(r.publisher||'')+' · '+String(r.platform||'')+' · '+String(r.state||''),route:'#/radar'})),'#/radar');
+        push('news','الأخبار',newsN&&newsN.n,news.map(r=>({id:r.id,label:r.title,sub:String(r.source_name||'')+' · '+String(r.published_at||'').slice(0,16),route:'#/news'})),'#/news');
+        const clWhere=['text LIKE ?'],clArgs=[like];if(status){clWhere.push('status=?');clArgs.push(status)}
+        const clw=clWhere.join(' AND '),cl=await safeAll(env,`SELECT id,text,status FROM claims WHERE ${clw} ORDER BY id ${sort} LIMIT ? OFFSET ?`,...clArgs,limit,offset);
+        const clN=await safeFirst(env,`SELECT count(*) AS n FROM claims WHERE ${clw}`,...clArgs);
+        push('claims','الادعاءات',clN&&clN.n,cl.map(r=>({id:r.id,label:String(r.text||'').slice(0,120),sub:String(r.status||''),route:'#/claims/'+r.id})),'#/claims');
+        const tkWhere=['body LIKE ?'],tkArgs=[like];if(status){tkWhere.push('status=?');tkArgs.push(status)}
+        const tkw=tkWhere.join(' AND '),tk=await safeAll(env,`SELECT id,body,status,due_on FROM tasks WHERE ${tkw} ORDER BY id ${sort} LIMIT ? OFFSET ?`,...tkArgs,limit,offset);
+        const tkN=await safeFirst(env,`SELECT count(*) AS n FROM tasks WHERE ${tkw}`,...tkArgs);
+        push('tasks','المهام',tkN&&tkN.n,tk.map(r=>({id:r.id,label:String(r.body||'').slice(0,120),sub:String(r.status||'')+(r.due_on?' · '+String(r.due_on).slice(0,10):''),route:'#/tasks/'+r.id})),'#/tasks');
+        const asWhere=['(name LIKE ? OR key LIKE ?)'],asArgs=[like,like];if(kind){asWhere.push('kind=?');asArgs.push(kind)}
+        const asw=asWhere.join(' AND '),as=await safeAll(env,`SELECT key,name,kind FROM assets WHERE ${asw} ORDER BY name LIMIT ? OFFSET ?`,...asArgs,limit,offset);
+        const asN=await safeFirst(env,`SELECT count(*) AS n FROM assets WHERE ${asw}`,...asArgs);
+        push('assets','الصفحات والأصول',asN&&asN.n,as.map(r=>({id:r.key,label:r.name,sub:String(r.kind||''),route:'#/assets'})),'#/assets');
+        const entWhere=['(e.name LIKE ? OR e.aliases LIKE ?)'],entArgs=[like,like];if(status)entWhere.push("COALESCE(rv.status,'pending_review')=?"),entArgs.push(status);
+        const ew=entWhere.join(' AND ');
+        const entities=await safeAll(env,`SELECT e.id,e.name,e.kind,COALESCE(rv.status,'pending_review') AS status FROM intel_graph_entities e LEFT JOIN intel_graph_entity_review rv ON rv.entity_id=e.id WHERE ${ew} ORDER BY e.id DESC LIMIT ? OFFSET ?`,...entArgs,limit,offset);
+        const entitiesN=await safeFirst(env,`SELECT count(*) AS n FROM intel_graph_entities e LEFT JOIN intel_graph_entity_review rv ON rv.entity_id=e.id WHERE ${ew}`,...entArgs);
+        push('entities','كيانات الرسم المعرفي',entitiesN&&entitiesN.n,entities.map(r=>({id:r.id,label:r.name,sub:r.kind+' · '+r.status,route:'#/intel'})),'#/intel');
+        const wWhere=['w.headline LIKE ?'],wArgs=[like];if(status&&['pending_review','confirmed','dismissed'].includes(status)){wWhere.push('w.status=?');wArgs.push(status)}
+        const ww=wWhere.join(' AND ');
+        const warns=await safeAll(env,`SELECT w.id,w.headline,w.level,w.status,t.title AS topic FROM early_warnings w JOIN intel_topics t ON t.id=w.topic_id WHERE ${ww} ORDER BY w.created_at ${sort} LIMIT ? OFFSET ?`,...wArgs,limit,offset);
+        const warnsN=await safeFirst(env,`SELECT count(*) AS n FROM early_warnings w JOIN intel_topics t ON t.id=w.topic_id WHERE ${ww}`,...wArgs);
+        push('warnings','الإنذارات',warnsN&&warnsN.n,warns.map(r=>({id:r.id,label:r.headline,sub:r.level+' · '+r.status+' · '+r.topic,route:'#/intel'})),'#/intel');
+        const gapWhere=['t.title LIKE ?'],gapArgs=[like];if(status&&['open','converted','dismissed'].includes(status)){gapWhere.push('g.status=?');gapArgs.push(status)}
+        const gw=gapWhere.join(' AND ');
+        const gaps=await safeAll(env,`SELECT g.id,t.title,g.status,g.score FROM intel_coverage_gaps g JOIN intel_topics t ON t.id=g.topic_id WHERE ${gw} ORDER BY g.score DESC LIMIT ? OFFSET ?`,...gapArgs,limit,offset);
+        const gapsN=await safeFirst(env,`SELECT count(*) AS n FROM intel_coverage_gaps g JOIN intel_topics t ON t.id=g.topic_id WHERE ${gw}`,...gapArgs);
+        push('gaps','فجوات التغطية',gapsN&&gapsN.n,gaps.map(r=>({id:r.id,label:r.title,sub:r.status+' · درجة '+r.score,route:'#/intel'})),'#/intel');
+        const fuWhere=['f.body LIKE ?'],fuArgs=[like];if(status&&['open','sent','answered','closed'].includes(status)){fuWhere.push('f.status=?');fuArgs.push(status)}
+        const fuw=fuWhere.join(' AND ');
+        const followups=await safeAll(env,`SELECT f.id,f.body,f.status,f.kind FROM intel_followup_tasks f WHERE ${fuw} ORDER BY f.id ${sort} LIMIT ? OFFSET ?`,...fuArgs,limit,offset);
+        const followupsN=await safeFirst(env,`SELECT count(*) AS n FROM intel_followup_tasks f WHERE ${fuw}`,...fuArgs);
+        push('followups','المتابعات',followupsN&&followupsN.n,followups.map(r=>({id:r.id,label:r.body,sub:r.kind+' · '+r.status,route:'#/intel'})),'#/intel');
+        const cases=await safeAll(env,`SELECT c.id,c.code,c.title,c.status FROM investigation_cases c JOIN investigation_members m ON m.case_id=c.id
+          WHERE m.user_id=? AND (c.code LIKE ? OR c.title LIKE ? OR COALESCE(c.summary,'') LIKE ?) ORDER BY c.id ${sort} LIMIT ? OFFSET ?`,me.id,like,like,like,limit,offset);
+        const casesN=await safeFirst(env,`SELECT count(*) AS n FROM investigation_cases c JOIN investigation_members m ON m.case_id=c.id
+          WHERE m.user_id=? AND (c.code LIKE ? OR c.title LIKE ? OR COALESCE(c.summary,'') LIKE ?)`,me.id,like,like,like);
+        push('cases','القضايا المصرّح بها',casesN&&casesN.n,cases.map(r=>({id:r.id,label:r.code+' — '+r.title,sub:r.status,route:'#/intel'})),'#/intel');
+        const total=groups.reduce((n,g)=>n+g.count,0);
+        const probe=await safeFirst(env,'SELECT count(*) AS n FROM content_items');
+        return json({ok:true,q,total,page,limit,has_more:groups.some(g=>g.has_more),filters:{from,to,status,source,author,platform,kind,sort},groups,db_ok:!!probe,db_items:probe?Number(probe.n):null});
       }
 
       if (path === '/api/ai/ask' && method === 'POST') {
@@ -5229,7 +6253,7 @@ a{color:var(--gold);font-size:14px;text-decoration:none}
 <h1>مركز القيادة الإعلامي</h1>
 <p id="msg">جارٍ الدخول…</p>
 <div class="spin" id="spin"></div>
-<div id="act" style="margin-top:14px"></div>
+<div id="act" style="margin-top:14px"></div><button id="passkey" style="margin-top:14px;width:100%;padding:12px;border:1px solid #d9a93a;border-radius:10px;background:#1a2a49;color:#fff;font-size:15px" onclick="passkeyLogin()">الدخول بالبصمة أو مفتاح المرور</button>
 </div>
 <script>
 var K='mersad_token',q=new URLSearchParams(location.search),t=q.get('t');
@@ -5237,6 +6261,24 @@ function say(s){document.getElementById('msg').textContent=s}
 function stop(){var s=document.getElementById('spin');if(s)s.remove()}
 function strip(){try{history.replaceState({},'','/login')}catch(e){}}
 async function me(tok){try{var r=await fetch('/api/me',{headers:{authorization:'Bearer '+tok}});return r.ok}catch(e){return false}}
+
+function enc64u(buf){var a=new Uint8Array(buf),s='';for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replaceAll('=','').replaceAll('+','-').replaceAll('/','_')}
+function dec64u(s){s=String(s||'').replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';var b=atob(s),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
+async function passkeyLogin(){
+ var btn=document.getElementById('passkey');if(!window.PublicKeyCredential||!navigator.credentials){say('هذا المتصفح لا يدعم مفاتيح المرور. استخدم رابط الدخول أو متصفحًا أحدث.');return}
+ btn.disabled=true;say('جارٍ طلب التحقق بالبصمة أو قفل الجهاز…');
+ try{
+  var a=await fetch('/api/auth/passkeys/login/options',{method:'POST'}),o=await a.json();if(!a.ok)throw new Error(o.error||'تعذر بدء الدخول');
+  var credential=await navigator.credentials.get({publicKey:{challenge:dec64u(o.challenge),rpId:o.rpId,timeout:o.timeout,userVerification:o.userVerification}});
+  if(!credential)throw new Error('لم يتم اختيار مفتاح مرور');
+  var payload={credential:{id:credential.id,rawId:enc64u(credential.rawId),type:credential.type,response:{
+   clientDataJSON:enc64u(credential.response.clientDataJSON),authenticatorData:enc64u(credential.response.authenticatorData),
+   signature:enc64u(credential.response.signature),userHandle:credential.response.userHandle?enc64u(credential.response.userHandle):null}}};
+  var v=await fetch('/api/auth/passkeys/login/verify',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+  var j=await v.json();if(!v.ok)throw new Error(j.error||'فشل التحقق من مفتاح المرور');
+  localStorage.setItem(K,j.token);say('تم الدخول بنجاح.');location.replace('/');
+ }catch(e){say('تعذر الدخول بالبصمة: '+String(e.message||e));btn.disabled=false}
+}
 (async function(){
   var cur=localStorage.getItem(K);
   if(cur&&await me(cur)){strip();say('أنت داخل بالفعل…');location.replace('/');return}

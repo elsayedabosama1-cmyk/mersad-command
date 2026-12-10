@@ -383,6 +383,7 @@ function shellWire(){
  var m=q('#menu');if(m)m.onclick=function(){document.body.classList.toggle('open')};
  var b=q('#bd');if(b)b.onclick=function(){document.body.classList.remove('open')};
  document.addEventListener('keydown',function(e){if(e.key==='Escape')document.body.classList.remove('open')});
+ document.addEventListener('keydown',function(e){if((e.ctrlKey||e.metaKey)&&String(e.key).toLowerCase()==='k'){e.preventDefault();var h=q('#hq');if(h){h.focus();h.select()}else{location.hash='#/search/';}}});
  var tb=q('#themebtn');if(tb)tb.onclick=themeToggle;
  var bl=q('#bell');if(bl)bl.onclick=function(){
   var w=ST.dash&&ST.dash.waiting?ST.dash.waiting.length:null;
@@ -516,9 +517,18 @@ function composeView(key){
    '<label>النص</label><textarea id="cpText" rows="6" placeholder="اكتب المنشور..."></textarea>'+
    '<label>صور (لحد ١٠ صور، مجموع ٤٠ ميجا)</label><input id="cpImg" type="file" accept="image/*" multiple>'+
    '<label>فيديو (ملف واحد، لحد ٩٥ ميجا)</label><input id="cpVid" type="file" accept="video/*">'+
-   '<div class="btns"><button class="ghost" data-act="ai" data-v="titles">اقترح عناوين</button>'+
-   '<button class="ghost" data-act="ai" data-v="hashtags">اقترح هاشتاجات</button>'+
-   '<button class="ghost" data-act="ai" data-v="rewrite">أعد الصياغة</button></div>'+
+   '<div class="btns"><button class="ghost" data-act="ai" data-v="titles">عناوين</button>'+
+   '<button class="ghost" data-act="ai" data-v="hashtags">هاشتاجات</button>'+
+   '<button class="ghost" data-act="ai" data-v="keywords">كلمات مفتاحية</button>'+
+   '<button class="ghost" data-act="ai" data-v="summary">اختصار/ملخص</button>'+
+   '<button class="ghost" data-act="ai" data-v="rewrite">إعادة صياغة</button>'+
+   '<button class="ghost" data-act="ai" data-v="shorten">نسخة أقصر</button>'+
+   '<button class="ghost" data-act="ai" data-v="seo">SEO</button>'+
+   '<button class="ghost" data-act="ai" data-v="entities">أسماء وأماكن</button>'+
+   '<button class="ghost" data-act="ai" data-v="duplicates">كشف تشابه</button>'+
+   '<button class="ghost" data-act="ai" data-v="previous_coverage">تغطيات سابقة</button>'+
+   '<button class="ghost" data-act="ai" data-v="reel">تصور ريل</button>'+
+   '<button class="ghost" data-act="ai" data-v="infographic">تصور إنفوجراف</button></div>'+
    '<div class="sub" id="cpAi" style="margin-top:6px"></div>'+
    '<div class="sec">الصفحات</div>'+
    '<div class="sub">علّم على الصفحات اللي المنشور يروحلها. كل صفحة بتتسجل لوحدها، والنشر بيمشي صفحة صفحة.</div>'+
@@ -945,16 +955,40 @@ function actionAr(a){
  return M[a]||a;
 }
 
+
+function passkeyBytes(s){s=String(s||'').replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';var b=atob(s),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
+function passkeyB64u(buf){var a=new Uint8Array(buf),s='';for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replaceAll('=','').replaceAll('+','-').replaceAll('/','_')}
+async function passkeyEnroll(){
+ if(!navigator.credentials||!window.PublicKeyCredential){toast('المتصفح لا يدعم مفاتيح المرور.',1);return}
+ try{
+  var o=await api('/api/auth/passkeys/register/options',{method:'POST',body:{}});
+  o.challenge=passkeyBytes(o.challenge);o.user.id=passkeyBytes(o.user.id);
+  (o.excludeCredentials||[]).forEach(function(x){x.id=passkeyBytes(x.id)});
+  var credential=await navigator.credentials.create({publicKey:o});
+  if(!credential)throw new Error('لم يتم إنشاء مفتاح المرور');
+  var response=credential.response,transports=response.getTransports?response.getTransports():[];
+  await api('/api/auth/passkeys/register/verify',{method:'POST',body:{label:(q('#passkeyLabel')||{}).value||'جهاز جديد',
+   credential:{id:credential.id,rawId:passkeyB64u(credential.rawId),type:credential.type,response:{
+    clientDataJSON:passkeyB64u(response.clientDataJSON),attestationObject:passkeyB64u(response.attestationObject),transports:transports}}}});
+  toast('تم تسجيل مفتاح المرور على هذا الجهاز');settings();
+ }catch(e){toast('تعذر تسجيل مفتاح المرور: '+e.message,1)}
+}
 /* ---------- ١٢. الإعدادات ---------- */
 function settings(){
  setTab('settings');loading();
- Promise.all([api('/api/settings'),api('/api/platform')]).then(function(r){
-  var d=r[0],p=r[1];
+ Promise.all([api('/api/settings'),api('/api/platform'),api('/api/auth/passkeys'),api('/api/auth/sessions')]).then(function(r){
+  var d=r[0],p=r[1],passkeys=(r[2].passkeys||[]),sessions=(r[3].sessions||[]);
   var s='<div class="card"><h3>الحساب</h3><div class="kv"><b>الاسم</b><span>'+esc(d.user.name||'غير متاح')+'</span>'+
    '<b>البريد</b><span dir="ltr">'+esc(d.user.email)+'</span><b>الدور</b><span>'+esc(d.user.role)+'</span>'+
    '<b>انتهاء الجلسة</b><span>'+fmt(d.session_expires_at)+' ('+ar(d.session_days)+' يوماً)</span>'+
    '<b>جلسات مفتوحة</b><span>'+ar(d.sessions)+'</span></div></div>';
-  s+='<div class="sec">روابط الدخول</div>';
+  s+='<div class="card"><h3>الدخول بمفتاح المرور والبصمة</h3><div class="sub">يمكن للجهاز استخدام بصمة الإصبع أو الوجه أو قفل الشاشة وفق ما يدعمه. المنصة لا تصل إلى بيانات البصمة ولا تخزنها.</div>'+
+    '<input id="passkeyLabel" placeholder="اسم الجهاز، مثل هاتفي الأساسي">'+
+    '<div class="btns"><button class="act" data-act="passkey-add">إضافة بصمة/مفتاح مرور لهذا الجهاز</button></div>'+
+    '<div class="sub">المفاتيح المسجلة: '+ar(passkeys.length)+'</div>'+
+    (passkeys.length?passkeys.map(function(k){return '<div class="it"><b>'+esc(k.label)+'</b><div class="sub">أُضيف: '+fmt(k.created_at)+' · آخر استخدام: '+(k.last_used_at?fmt(k.last_used_at):'لم يستخدم بعد')+'</div><div class="btns"><button class="ghost" data-act="passkey-rename" data-id="'+esc(k.credential_id)+'">إعادة تسمية</button><button class="ghost" data-act="passkey-revoke" data-id="'+esc(k.credential_id)+'">إبطال</button></div></div>'}).join(''):'<div class="empty">لا توجد مفاتيح مرور مسجلة حتى الآن.</div>')+'</div>';
+   s+='<div class="card"><h3>الجلسات المفتوحة</h3>'+sessions.map(function(x){return '<div class="it"><div class="m"><span class="chip '+(x.current?'ok':'')+'">'+(x.current?'الجلسة الحالية':'جلسة أخرى')+'</span><span>'+fmt(x.created_at)+'</span></div><div class="sub">تنتهي: '+fmt(x.expires_at)+'</div>'+(x.current?'':'<button class="ghost" data-act="session-revoke" data-id="'+esc(x.id)+'">إبطال الجلسة</button>')+'</div>'}).join('')+'</div>';
+   s+='<div class="sec">روابط الدخول</div>';
   d.links.forEach(function(l){
    s+='<div class="card"><div class="m"><span class="chip '+(l.revoked_at?'bad':'ok')+'">'+(l.revoked_at?'مُبطل':'صالح')+'</span>'+
     '<span>'+esc(l.label||'بلا اسم')+'</span><span>استُخدم '+ar(l.use_count)+' مرة</span>'+
@@ -981,6 +1015,156 @@ function settings(){
 }
 
 /* ---------- التوجيه ---------- */
+
+function intelEarlyLoad(){
+ var host=q('#intelEarly');if(!host)return;
+ host.innerHTML='<div class="sub">جاري تحميل الموضوعات والإنذارات...</div>';
+ Promise.all([api('/api/intel/topics'),api('/api/intel/warnings?status=all')]).then(function(pair){
+  var topics=pair[0].topics||[],warnings=pair[1].warnings||[];
+  var s='<div class="card"><h3>الإنذار المبكر</h3><div class="sub">أنشئ موضوع رصد، اربط به موادًا موثقة، ثم شغّل الفحص. كل إنذار يحتاج مراجعة بشرية ولا يُنشر تلقائيًا.</div>'+
+  '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px;margin-top:10px"><input id="intelTopicTitle" placeholder="اسم الموضوع" maxlength="180"><input id="intelTopicSlug" placeholder="معرّف بالإنجليزية مثل mahalla-roads" maxlength="80"><input id="intelTopicKeys" placeholder="كلمات مفتاحية" maxlength="500"></div>'+
+  '<div class="btns" style="margin-top:8px"><button class="act" data-act="intel-topic-add">إضافة موضوع رصد</button></div></div>';
+  s+='<div class="card"><h3>موضوعات الرصد ('+ar(topics.length)+')</h3>';
+  if(!topics.length)s+='<div class="empty">لا توجد موضوعات بعد.</div>';
+  topics.forEach(function(t){s+='<div class="it"><b>'+esc(t.title)+'</b><div class="m"><span class="chip">'+esc(t.slug)+'</span><span class="chip">'+ar(t.item_count||0)+' مادة مرتبطة</span></div>'+
+   '<div class="grid" style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;margin-top:8px"><input id="intelItem-'+t.id+'" type="number" min="1" placeholder="رقم المادة لربطها"><button class="ghost" data-act="intel-link-item" data-id="'+t.id+'">ربط المادة</button></div>'+
+   '<div class="btns"><button class="act" data-act="intel-scan" data-id="'+t.id+'">شغّل فحص آخر 24 ساعة</button></div></div>'});
+  s+='</div><div class="card"><h3>الإنذارات ('+ar(warnings.length)+')</h3><div class="m">';
+  (pair[1].counts||[]).forEach(function(x){s+='<span class="chip">'+esc(x.status)+': '+ar(x.n)+'</span>'});
+  if(pair[1].accuracy!=null)s+='<span class="chip">نسبة التأكيد: '+ar(pair[1].accuracy)+'%</span>';
+  s+='</div>';if(!warnings.length)s+='<div class="empty">لا توجد إنذارات مسجلة.</div>';
+  warnings.forEach(function(w){var pending=w.status==='pending_review';s+='<div class="it"><b>'+esc(w.headline)+'</b><div class="m"><span class="chip">'+esc(w.level)+'</span><span class="chip">'+esc(w.topic_title)+'</span><span class="chip">'+esc(w.status)+'</span><span class="chip">ثقة '+ar(Math.round(Number(w.confidence)*100))+'%</span><span class="chip">'+ar(w.evidence_count||0)+' أدلة</span></div>'+
+   '<div class="btns"><button class="ghost" data-act="intel-evidence" data-id="'+w.id+'">عرض الأدلة</button>'+(pending?'<button class="act" data-act="intel-review" data-id="'+w.id+'" data-v="confirmed">تأكيد</button><button class="ghost" data-act="intel-review" data-id="'+w.id+'" data-v="dismissed">رفض الإنذار</button>':'')+'</div><div class="sub" id="intelEvidence-'+w.id+'"></div></div>'});
+  host.innerHTML=s+'</div>';
+ }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل الإنذار المبكر: '+esc(e.message)+'</div></div>'});
+}
+
+function intelGraphLoad(){
+ var host=q('#intelGraph');if(!host)return;
+ host.innerHTML='<div class="sub">جاري تحميل الرسم المعرفي...</div>';
+ api('/api/intel/graph').then(function(d){
+  var entities=d.entities||[],rels=d.relationships||[];
+  var accepted=entities.filter(function(e){return e.review_status==='accepted'&&!e.merged_into});
+  var s='<div class="card"><h3>الرسم المعرفي</h3><div class="sub">كيانات وعلاقات موثقة. كل كيان أو علاقة جديدة تظل قيد المراجعة حتى يراجعها محرر مخوّل؛ لا نستنتج علاقات حساسة تلقائيًا.</div>'+
+   '<div class="m" style="margin:8px 0"><span class="chip">كيانات: '+ar(entities.length)+'</span><span class="chip">علاقات: '+ar(rels.length)+'</span>'+
+   '<span class="chip warn">كيانات تنتظر: '+ar((d.entity_counts||[]).filter(function(x){return x.status==='pending_review'}).reduce(function(n,x){return n+Number(x.n)},0))+'</span></div>'+
+   '<div class="grid" style="display:grid;grid-template-columns:minmax(0,1fr) auto;gap:7px;margin:10px 0"><input id="graphExtractItem" type="number" min="1" placeholder="رقم مادة لاستخراج الإشارات المطابقة حرفيًا"><button class="ghost" data-act="graph-extract">استخراج الإشارات</button></div>'+
+   '<details><summary>إضافة كيان موثق</summary><div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:7px;margin-top:8px">'+
+   '<select id="graphKind"><option value="person">شخص</option><option value="organization">مؤسسة</option><option value="location">مكان</option><option value="event">حدث</option><option value="story">قصة</option><option value="source">مصدر</option></select>'+
+   '<input id="graphName" placeholder="اسم الكيان" maxlength="180"><input id="graphAliases" placeholder="أسماء بديلة (اختياري)">'+
+   '<input id="graphItem" type="number" min="1" placeholder="رقم مادة مرجعية (اختياري)"><input id="graphUrl" placeholder="أو رابط مصدر https://" dir="ltr">'+
+   '<input id="graphExcerpt" placeholder="مقتطف الدليل (اختياري)"></div><div class="btns"><button class="act" data-act="graph-entity-add">إرسال للمراجعة</button></div></details></div>';
+  s+='<div class="card"><h3>الكيانات</h3>';
+  if(!entities.length)s+='<div class="empty">لا توجد كيانات مسجلة.</div>';
+  entities.forEach(function(e){
+   s+='<div class="it"><b>'+esc(e.name)+'</b><div class="m"><span class="chip">'+esc(e.kind)+'</span><span class="chip '+(e.review_status==='accepted'?'ok':e.review_status==='rejected'?'bad':'warn')+'">'+esc(e.review_status)+'</span>'+
+   '<span class="chip">'+ar(e.evidence_count||0)+' دليل</span><span class="chip">'+ar(e.mention_count||0)+' ذكر</span></div>'+
+   (e.aliases?'<div class="sub">أسماء بديلة: '+esc(e.aliases)+'</div>':'')+
+   '<div class="btns"><button class="ghost" data-act="graph-evidence" data-id="'+e.id+'">الأدلة والظهور</button>'+
+   (e.review_status==='pending_review'?'<button class="act" data-act="graph-entity-review" data-id="'+e.id+'" data-v="accepted">قبول</button><button class="ghost" data-act="graph-entity-review" data-id="'+e.id+'" data-v="rejected">رفض</button>':'')+
+   (d.permissions&&d.permissions.merge_split&&e.review_status==='accepted'&&!e.merged_into?'<button class="ghost" data-act="graph-merge" data-id="'+e.id+'">دمج في كيان آخر</button><button class="ghost" data-act="graph-split" data-id="'+e.id+'">فصل إشارات</button>':'')+
+   (e.merged_into?'<span class="chip">مدمج في #'+ar(e.merged_into)+'</span>':'')+
+   '</div><div class="sub" id="graphEvidence-'+e.id+'"></div></div>';
+  });
+  s+='</div><div class="card"><h3>إضافة علاقة بين كيانين مقبولين</h3>';
+  if(accepted.length<2)s+='<div class="empty">يلزم قبول كيانين على الأقل قبل إنشاء علاقة.</div>';
+  else s+='<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:7px">'+
+   '<select id="graphFrom">'+accepted.map(function(e){return '<option value="'+e.id+'">'+esc(e.name)+'</option>'}).join('')+'</select>'+
+   '<select id="graphTo">'+accepted.map(function(e){return '<option value="'+e.id+'">'+esc(e.name)+'</option>'}).join('')+'</select>'+
+   '<input id="graphRelKind" placeholder="نوع العلاقة، مثل: يعمل لدى">'+
+   '<input id="graphRelItem" type="number" min="1" placeholder="رقم مادة الدليل (اختياري)">'+
+   '<input id="graphRelUrl" placeholder="أو رابط دليل https://" dir="ltr">'+
+   '<input id="graphRelNote" placeholder="ملاحظة توضح الدليل"></div><div class="btns"><button class="act" data-act="graph-rel-add">إرسال العلاقة للمراجعة</button></div>';
+  s+='</div><div class="card"><h3>العلاقات</h3>';
+  if(!rels.length)s+='<div class="empty">لا توجد علاقات بعد.</div>';
+  rels.forEach(function(r){s+='<div class="it"><b>'+esc(r.from_name)+' ← '+esc(r.kind)+' → '+esc(r.to_name)+'</b><div class="m"><span class="chip '+(r.status==='accepted'?'ok':r.status==='rejected'?'bad':'warn')+'">'+esc(r.status)+'</span>'+
+   (r.evidence_url?'<span class="chip">رابط دليل</span>':'')+(r.evidence_item_id?'<span class="chip">مادة #'+ar(r.evidence_item_id)+'</span>':'')+'</div>'+
+   (r.evidence_note?'<div class="sub">'+esc(r.evidence_note)+'</div>':'')+
+   (r.status==='pending_review'?'<div class="btns"><button class="act" data-act="graph-rel-review" data-id="'+r.id+'" data-v="accepted">قبول العلاقة</button><button class="ghost" data-act="graph-rel-review" data-id="'+r.id+'" data-v="rejected">رفض العلاقة</button></div>':'')+'</div>'});
+  host.innerHTML=s+'</div>';
+ }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل الرسم المعرفي: '+esc(e.message)+'</div></div>'});
+}
+
+function intelCaseDetailLoad(id){
+ var host=q('#intelCaseDetail');if(!host)return;
+ host.innerHTML='<div class="sub">جاري تحميل ملف القضية...</div>';
+ api('/api/intel/cases/'+id).then(function(d){
+  var k=d.case, s='<div class="card"><h3>'+esc(k.code)+' — '+esc(k.title)+'</h3><div class="m"><span class="chip">'+esc(k.sensitivity)+'</span><span class="chip">'+esc(k.status)+'</span><span class="chip">عضويتك: '+esc(k.role)+'</span></div>'+
+   '<div class="sub">'+esc(k.summary||'لا يوجد ملخص مسجل')+'</div><h4>الأدلة ('+ar(d.evidence.length)+')</h4>';
+  if(!d.evidence.length)s+='<div class="empty">لا توجد أدلة ظاهرة لهذه العضوية.</div>';
+  d.evidence.forEach(function(e){s+='<div class="it"><b>'+esc(e.kind)+'</b> '+esc(e.description)+'<div class="m"><span class="chip">'+(e.protected_source?'مصدر محمي':'عادي')+'</span>'+(e.ref?'<span class="chip">'+esc(e.ref)+'</span>':'')+'</div></div>'});
+  s+='<h4>الأسئلة ('+ar(d.questions.length)+')</h4>';
+  d.questions.forEach(function(qr){s+='<div class="it">'+esc(qr.body)+'<div class="m"><span class="chip">'+esc(qr.status)+'</span></div>'+(qr.answer?'<div class="sub">الإجابة: '+esc(qr.answer)+'</div>':(k.role!=='viewer'?'<button class="ghost" data-act="case-answer" data-id="'+id+'" data-qid="'+qr.id+'">إجابة السؤال</button>':''))+'</div>'});
+  s+='<h4>الخط الزمني ('+ar(d.timeline.length)+')</h4>';
+  d.timeline.forEach(function(t){s+='<div class="it"><b>'+esc(t.at_time)+'</b><div class="sub">'+esc(t.body)+'</div></div>'});
+  if(k.role!=='viewer'){
+   s+='<details><summary>إضافة دليل أو سؤال أو حدث</summary><div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:7px;margin-top:8px">'+
+    '<select id="caseEvidenceKind-'+id+'"><option value="document">مستند</option><option value="link">رابط</option><option value="photo">صورة</option><option value="video">فيديو</option><option value="note">ملاحظة</option><option value="interview">مقابلة</option></select>'+
+    '<input id="caseEvidenceText-'+id+'" placeholder="وصف الدليل">'+
+    '<input id="caseEvidenceRef-'+id+'" placeholder="مرجع/رابط الدليل">'+
+    (k.role==='owner'?'<label><input type="checkbox" id="caseProtected-'+id+'"> مصدر محمي (يراه مالك القضية فقط)</label>':'')+
+    '</div><div class="btns"><button class="act" data-act="case-evidence-add" data-id="'+id+'">إضافة الدليل</button></div>'+
+    '<input id="caseQuestion-'+id+'" placeholder="سؤال تحقيق جديد"><button class="ghost" data-act="case-question-add" data-id="'+id+'">إضافة سؤال</button>'+
+    '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:7px;margin-top:8px"><input id="caseTimelineTime-'+id+'" placeholder="التاريخ/الوقت"><input id="caseTimelineText-'+id+'" placeholder="حدث في الخط الزمني"></div>'+
+    '<button class="ghost" data-act="case-timeline-add" data-id="'+id+'">إضافة حدث زمني</button></details>';
+  }
+  if(k.role==='owner')s+='<div class="btns"><button class="ghost" data-act="case-access-log" data-id="'+id+'">سجل الوصول</button></div><div class="sub" id="caseAccessLog-'+id+'"></div>'+
+   '<details><summary>إضافة عضو للقضية</summary><input id="caseMember-'+id+'" type="number" min="1" placeholder="رقم حساب الموظف"><select id="caseMemberRole-'+id+'"><option value="collaborator">متعاون</option><option value="viewer">مشاهد</option></select><button class="ghost" data-act="case-member-add" data-id="'+id+'">إضافة العضو</button></details>';
+  host.innerHTML=s+'</div>';
+ }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر فتح القضية: '+esc(e.message)+'</div></div>'});
+}
+function intelCasesLoad(){
+ var host=q('#intelCases');if(!host)return;
+ api('/api/intel/cases').then(function(d){
+  var cases=d.cases||[],s='<div class="card"><h3>مكتب التحقيقات</h3><div class="sub">ملفات القضايا متاحة للأعضاء المحددين فقط. كل قراءة مسجلة، والمصادر المحمية لا تظهر إلا لمالك القضية المحدد كعضو مالك.</div>'+
+   '<details><summary>فتح قضية جديدة</summary><div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:7px;margin-top:8px"><input id="caseCode" placeholder="كود القضية"><input id="caseTitle" placeholder="عنوان القضية"><input id="caseSummary" placeholder="ملخص أولي"><select id="caseSensitivity"><option value="internal">داخلي</option><option value="restricted" selected>مقيّد</option><option value="confidential">سري</option></select></div><button class="act" data-act="case-create">إنشاء القضية</button></details></div>';
+  s+='<div class="card"><h3>قضاياك ('+ar(cases.length)+')</h3>';
+  if(!cases.length)s+='<div class="empty">لا توجد قضايا مضافة لعضويتك.</div>';
+  cases.forEach(function(k){s+='<div class="it"><b>'+esc(k.code)+' — '+esc(k.title)+'</b><div class="m"><span class="chip">'+esc(k.sensitivity)+'</span><span class="chip">'+esc(k.status)+'</span><span class="chip">'+esc(k.role)+'</span><span class="chip">'+ar(k.evidence_count||0)+' دليل ظاهر</span><span class="chip">'+ar(k.open_questions||0)+' سؤال مفتوح</span></div><button class="ghost" data-act="case-open" data-id="'+k.id+'">فتح ملف القضية</button></div>'});
+  host.innerHTML=s+'</div><div id="intelCaseDetail"></div>';
+ }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل مكتب التحقيقات: '+esc(e.message)+'</div></div>'});
+}
+
+function intelForensicsLoad(){
+ var host=q('#intelForensics');if(!host)return;
+ api('/api/intel/forensics/jobs').then(function(d){
+  var jobs=d.jobs||[],cap=d.capabilities||{};
+  var s='<div class="card"><h3>فحص الوسائط والأدلة الرقمية</h3><div class="sub">حساب SHA-256 وحجم الملف ونوعه. الملف يُقرأ مؤقتًا ولا تُخزّن نسخة منه. البصمة لا تثبت أن الصورة أو الفيديو أصلي أو مفبرك.</div>'+
+   '<div class="m"><span class="chip '+(cap.sha256?'ok':'warn')+'">SHA-256 '+(cap.sha256?'متاح':'غير متاح')+'</span><span class="chip">تحليل EXIF غير مفعّل</span><span class="chip">التشابه البصري غير مفعّل</span><span class="chip">البحث العكسي غير مفعّل</span></div>'+
+   '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:7px;margin-top:10px"><input id="forensicFile" type="file" accept="image/*,video/*"><input id="forensicItem" type="number" min="1" placeholder="رقم المادة المرتبطة (اختياري)"></div>'+
+   '<div class="btns"><button class="act" data-act="forensic-upload">احسب البصمة وسجّل الفحص</button></div></div>'+
+   '<div class="card"><h3>سجل الفحوصات ('+ar(jobs.length)+')</h3>';
+  if(!jobs.length)s+='<div class="empty">لا توجد ملفات مفحوصة حتى الآن.</div>';
+  jobs.forEach(function(j){s+='<div class="it"><b>'+esc(j.source_path)+'</b><div class="m"><span class="chip">'+esc(j.kind)+'</span><span class="chip">'+ar(j.byte_size)+' بايت</span><span class="chip">'+(j.review_note?'تمت مراجعة الملاحظة':'بانتظار ملاحظة تحريرية')+'</span></div>'+
+   '<div class="sub" dir="ltr" style="overflow-wrap:anywhere">'+esc(j.sha256)+'</div>'+
+   '<div class="sub">أنشأه: '+esc(j.created_by_name||'غير معروف')+' · '+esc(j.created_at)+'</div>'+
+   '<div class="btns"><button class="ghost" data-act="forensic-detail" data-id="'+j.id+'">تفاصيل الفحص</button><button class="ghost" data-act="forensic-review" data-id="'+j.id+'">إضافة ملاحظة مراجعة</button></div><div class="sub" id="forensicDetail-'+j.id+'"></div></div>'});
+  host.innerHTML=s+'</div>';
+ }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل سجل الفحوصات: '+esc(e.message)+'</div></div>'});
+}
+
+function intelCoverageLoad(){
+ var host=q('#intelCoverage');if(!host)return;
+ Promise.all([api('/api/intel/gaps?status=all'),api('/api/intel/followups?status=all')]).then(function(pair){
+  var gaps=pair[0].gaps||[],tasks=pair[1].tasks||[];
+  var s='<div class="card"><h3>فجوات التغطية</h3><div class="sub">الفجوة تعني أن مصادرنا المرصودة تتناول موضوعًا ولم نجد له تغطية معتمدة أو منشورة في الفترة نفسها. لا تعني اتهامًا أو تقصيرًا مثبتًا.</div>'+
+   '<div class="btns"><button class="act" data-act="coverage-scan">افحص فجوات آخر 24 ساعة</button></div></div>'+
+   '<div class="card"><h3>قائمة الفجوات ('+ar(gaps.length)+')</h3>';
+  if(!gaps.length)s+='<div class="empty">لا توجد فجوات مسجلة.</div>';
+  gaps.forEach(function(g){s+='<div class="it"><b>'+esc(g.topic_title)+'</b><div class="m"><span class="chip">'+esc(g.status)+'</span><span class="chip">'+ar(g.external_items)+' مادة خارجية</span><span class="chip">'+ar(g.external_sources)+' مصدر</span><span class="chip">'+ar(g.our_items)+' تغطية معتمدة</span><span class="chip">درجة '+ar(g.score)+'</span></div>'+
+   '<div class="sub">نافذة الرصد: '+ar(g.window_hours)+' ساعة · '+esc(g.created_at)+'</div>'+
+   (g.status==='open'?'<div class="btns"><button class="act" data-act="gap-convert" data-id="'+g.id+'">تحويل لمهمة متابعة</button><button class="ghost" data-act="gap-dismiss" data-id="'+g.id+'">استبعاد الفجوة</button></div>':'')+'</div>'});
+  s+='</div><div class="card"><h3>مهام المتابعة ('+ar(tasks.length)+')</h3>';
+  if(!tasks.length)s+='<div class="empty">لا توجد مهام متابعة مسجلة.</div>';
+  tasks.forEach(function(t){s+='<div class="it"><b>'+esc(t.body)+'</b><div class="m"><span class="chip">'+esc(t.kind)+'</span><span class="chip">'+esc(t.status)+'</span><span class="chip">'+esc(t.reason)+'</span></div>'+
+   '<div class="sub">المسؤول: '+esc(t.assignee_name||'غير معيّن')+' · الاستحقاق: '+esc(t.due_on||'غير محدد')+'</div>'+
+   (t.response?'<div class="sub">الرد: '+esc(t.response)+'</div>':'')+
+   '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:6px;margin-top:7px"><input id="followAssignee-'+t.id+'" type="number" min="1" placeholder="رقم المسؤول"><input id="followDue-'+t.id+'" type="date"></div>'+
+   '<div class="btns"><button class="ghost" data-act="follow-assign" data-id="'+t.id+'">تعيين وموعد</button>'+
+   (t.status==='open'?'<button class="act" data-act="follow-advance" data-id="'+t.id+'" data-v="sent">تسجيل الإرسال</button>':t.status==='sent'?'<button class="act" data-act="follow-advance" data-id="'+t.id+'" data-v="answered">تسجيل الرد</button>':t.status==='answered'?'<button class="act" data-act="follow-advance" data-id="'+t.id+'" data-v="closed">إغلاق المهمة</button>':'')+'</div></div>'});
+  host.innerHTML=s+'</div>';
+ }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل الفجوات والمتابعات: '+esc(e.message)+'</div></div>'});
+}
 function intel(){
  setTab('intel');loading();
  api('/api/intel').then(function(d){
@@ -991,6 +1175,31 @@ function intel(){
    '<span class="chip">'+ar(d.stats.comments)+' تعليق</span></div>'+
    '<div class="sub" style="margin-top:6px">آخر تحديث للبيانات: '+(d.generated_at?fmt(d.generated_at):'غير متاح')+'</div></div>';
 
+  // لقطة تشغيلية من نفس استجابة D1؛ لا نعرض تحذيرات تنبؤية قبل وجود محرك أدلة ومراجعة معتمد.
+  var pendingClaims=(d.claims.byStatus||[]).reduce(function(n,x){
+   return n+(['verified','supported'].indexOf(String(x.status||''))<0?(Number(x.n)||0):0);
+  },0);
+  var pendingRights=(d.rights||[]).filter(function(x){return x.status!=='cleared'&&x.status!=='denied'}).length;
+  var inactiveSources=(d.sources||[]).filter(function(x){return !Number(x.active)}).length;
+  s+='<section class="card"><div style="font-weight:700">مؤشرات التشغيل المباشرة</div>'+
+   '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;margin-top:10px">'+
+   '<div class="it"><div class="sub">مصادر نشطة</div><div style="font-size:22px;font-weight:700">'+ar(d.stats.sources_on||0)+' / '+ar(d.stats.sources||0)+'</div><div class="sub">'+ar(inactiveSources)+' متوقفة</div></div>'+
+   '<div class="it"><div class="sub">مواد مرصودة</div><div style="font-size:22px;font-weight:700">'+ar(d.stories.length)+'</div><div class="sub">في قائمة الرادار الحالية</div></div>'+
+   '<div class="it"><div class="sub">ادعاءات تحتاج مراجعة</div><div style="font-size:22px;font-weight:700">'+ar(pendingClaims)+'</div><div class="sub">غير محسومة وفق الحالة المسجلة</div></div>'+
+   '<div class="it"><div class="sub">حقوق تحتاج مراجعة</div><div style="font-size:22px;font-weight:700">'+ar(pendingRights)+'</div><div class="sub">من سجل الحقوق الحالي</div></div>'+
+   '<div class="it"><div class="sub">مهام مفتوحة</div><div style="font-size:22px;font-weight:700">'+ar(d.stats.tasks||0)+'</div><div class="sub">مسجلة في قاعدة البيانات</div></div></div>'+
+   '<div class="btns" style="margin-top:10px">'+
+   '<button class="ghost" data-act="tab" data-id="watch">الرصد والتتبع</button>'+
+   '<button class="ghost" data-act="tab" data-id="claims">مراجعة الادعاءات</button>'+
+   '<button class="ghost" data-act="tab" data-id="rights">مراجعة الحقوق</button>'+
+   '<button class="ghost" data-act="tab" data-id="tasks">المهام المفتوحة</button></div>'+
+   '<div class="sub" style="margin-top:7px">المؤشرات محسوبة من البيانات المسجلة وقت فتح الصفحة؛ لا تمثل تنبؤًا أو تقييمًا آليًا للمصداقية.</div></section>';
+
+  s+='<div id="intelEarly"></div>';
+  s+='<div id="intelGraph"></div>';
+  s+='<div id="intelCases"></div>';
+  s+='<div id="intelForensics"></div>';
+  s+='<div id="intelCoverage"></div>';
   s+='<details class="card" open><summary>رادار القصص ('+ar(d.stories.length)+')</summary>';
   if(!d.stories.length)s+='<div class="empty">لا قصص في الرصد.</div>';
   d.stories.forEach(function(x){
@@ -1074,7 +1283,7 @@ function intel(){
   });
   s+='<div class="btns"><button class="ghost" data-act="tab" data-id="rights">افتح سجل الحقوق</button></div></details>';
 
-  s+='<details class="card"><summary>الوحدات الخمس والثلاثون</summary>';
+  s+='<details class="card"><summary>الوحدات التشغيلية ('+ar(d.modules.length)+')</summary>';
   d.modules.forEach(function(m){
    s+='<div class="it"><div style="font-weight:600">'+ar(m.n)+'. '+esc(m.ar)+'</div>'+
     '<div class="m" style="margin:5px 0">'+(m.state==='live'
@@ -1087,6 +1296,11 @@ function intel(){
   s+='</details>';
 
   q('#app').innerHTML=s;
+  if(q('#intelEarly'))intelEarlyLoad();
+  if(q('#intelGraph'))intelGraphLoad();
+  if(q('#intelCases'))intelCasesLoad();
+  if(q('#intelForensics'))intelForensicsLoad();
+  if(q('#intelCoverage'))intelCoverageLoad();
  }).catch(function(e){fail('المركز الاستخباراتي',e)});
 }
 
@@ -1592,34 +1806,45 @@ function searchGo(v){
  if(!t)return;
  location.hash='#/search/'+encodeURIComponent(t);
 }
+
 function searchView(term){
  setTab('search');loading();
- var s='<div class="card"><h3>البحث في مركز القيادة</h3>'+
-  '<div class="sub">بيدور في المحتوى والأخبار والخيوط والادعاءات والمهام والصفحات، من نفس البيانات الحقيقية في D1.</div>'+
-  '<input id="sq" value="'+esc(term||'')+'" placeholder="اكتب كلمتين على الأقل…" onkeydown="if(event.key===\'Enter\'){searchGo(this.value)}">'+
-  '<div class="btns"><button class="act" data-act="search-run">ابحث</button></div>'+
+ var s='<div class="card"><h3>البحث الموحد في مركز القيادة</h3>'+
+  '<div class="sub">بحث خادمي في المحتوى والأخبار والرصد والادعاءات والمهام والأصول والكيانات والإنذارات والفجوات والمتابعات والقضايا المصرح لك بها.</div>'+
+  '<input id="sq" value="'+esc(term||'')+'" placeholder="اكتب كلمتين على الأقل…" onkeydown="if(event.key===\'Enter\'){searchRun(this.value,1)}">'+
+  '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:7px;margin-top:8px">'+
+  '<label class="sub">من تاريخ<input id="sfFrom" type="date"></label><label class="sub">إلى تاريخ<input id="sfTo" type="date"></label>'+
+  '<input id="sfSource" placeholder="المصدر"><input id="sfAuthor" type="number" min="1" placeholder="رقم المؤلف">'+
+  '<select id="sfStatus"><option value="">كل الحالات</option><option value="draft">مسودة</option><option value="pending_approval">بانتظار الموافقة</option><option value="approved">معتمد</option><option value="published">منشور</option><option value="pending_review">بانتظار المراجعة</option><option value="confirmed">مؤكد</option><option value="dismissed">مرفوض</option><option value="open">مفتوح</option><option value="closed">مغلق</option></select>'+
+  '<select id="sfKind"><option value="">كل أنواع المحتوى</option><option value="news">خبر</option><option value="post">منشور</option><option value="report">تقرير</option><option value="reel">ريل</option><option value="video">فيديو</option><option value="infographic">إنفوجراف</option></select>'+
+  '<select id="sfPlatform"><option value="">كل المنصات</option><option value="facebook">Facebook</option><option value="youtube">YouTube</option><option value="website">Website</option><option value="android">Android</option></select>'+
+  '<select id="sfSort"><option value="newest">الأحدث أولاً</option><option value="oldest">الأقدم أولاً</option></select></div>'+
+  '<div class="btns"><button class="act" data-act="search-run">ابحث بالفلاتر</button><button class="ghost" data-act="search-clear">مسح الفلاتر</button></div>'+
   '<div id="sres">'+(term?'<div class="sub">بيدور…</div>':'<div class="sub">اكتب كلمة وابدأ.</div>')+'</div></div>';
  q('#app').innerHTML=s;
- if(term)searchRun(term);
+ if(term)searchRun(term,1);
 }
-function searchRun(term){
+function searchRun(term,page){
  var out=q('#sres');if(!out)return;
- var t=String(term||'').trim();
+ var t=String(term||'').trim();page=Math.max(1,Number(page)||1);
  if(t.length<2){out.innerHTML='<div class="sub">اكتب حرفين على الأقل.</div>';return}
- out.innerHTML='<div class="sub">بيدور…</div>';
- api('/api/search?q='+encodeURIComponent(t)).then(function(d){
+ function val(id){return String((q(id)||{}).value||'').trim()}
+ var params=['q='+encodeURIComponent(t),'page='+page,'limit=20','from='+encodeURIComponent(val('#sfFrom')),'to='+encodeURIComponent(val('#sfTo')),'source='+encodeURIComponent(val('#sfSource')),'author='+encodeURIComponent(val('#sfAuthor')),'status='+encodeURIComponent(val('#sfStatus')),'kind='+encodeURIComponent(val('#sfKind')),'platform='+encodeURIComponent(val('#sfPlatform')),'sort='+encodeURIComponent(val('#sfSort'))].join('&');
+ out.innerHTML='<div class="sub">بيدور في قاعدة البيانات…</div>';
+ api('/api/search?'+params).then(function(d){
   if(!d.ok){out.innerHTML='<div class="sub">'+esc(d.reason||'تعذّر البحث')+'</div>';return}
-  if(!d.db_ok){out.innerHTML='<div class="empty">تعذّر قراءة البيانات، فمش هنقول «مفيش نتائج» من غير دليل. جرّب تاني بعد شوية.</div>';return}
-  if(!d.total){out.innerHTML='<div class="empty">مفيش نتائج لـ «'+esc(d.q)+'» في أي قسم. البحث شغّال: عندك '+ar(d.db_items||0)+' مادة خبرية في القاعدة.</div>';return}
-  var html='<div class="sub">'+ar(d.total)+' نتيجة لـ «'+esc(d.q)+'»</div>';
+  if(!d.db_ok){out.innerHTML='<div class="empty">تعذّر التحقق من قراءة البيانات؛ مش هنقول «مفيش نتائج» من غير دليل.</div>';return}
+  if(!d.total){out.innerHTML='<div class="empty">مفيش نتائج لـ «'+esc(d.q)+'» بالفلاتر الحالية.</div>';return}
+  var html='<div class="sub">'+ar(d.total)+' نتيجة إجمالية · صفحة '+ar(d.page)+' · '+ar(d.limit)+' نتيجة لكل قسم</div>';
   d.groups.filter(function(g){return g.count>0}).forEach(function(g){
    html+='<div class="sec">'+esc(g.label)+' — '+ar(g.count)+'</div>';
-   g.rows.forEach(function(r){
-    html+='<button class="row" data-act="go" data-href="'+esc(r.route||'')+'"><span class="t">'+esc(r.label||'')+'</span>'+
-     '<span class="m"><span class="chip">'+esc(r.sub||'')+'</span></span></button>';
-   });
-   if(g.count>g.rows.length)html+='<div class="sub">بيّنا أول '+ar(g.rows.length)+' من '+ar(g.count)+'.</div>';
+   g.rows.forEach(function(r){html+='<button class="row" data-act="go" data-href="'+esc(r.route||'')+'"><span class="t">'+esc(r.label||'')+'</span><span class="m"><span class="chip">'+esc(r.sub||'')+'</span></span></button>'});
+   if(g.has_more)html+='<div class="sub">توجد نتائج أخرى في هذا القسم.</div>';
   });
+  html+='<div class="btns" style="justify-content:space-between;margin-top:12px">'+
+   (d.page>1?'<button class="ghost" data-act="search-page" data-id="'+(d.page-1)+'">السابق</button>':'<span></span>')+
+   '<span class="sub">صفحة '+ar(d.page)+'</span>'+
+   (d.has_more?'<button class="act" data-act="search-page" data-id="'+(d.page+1)+'">التالي</button>':'')+'</div>';
   out.innerHTML=html;
  }).catch(function(e){out.innerHTML='<div class="sub">تعذّر البحث: '+esc(e.message)+'</div>'});
 }
@@ -2456,6 +2681,44 @@ window.addEventListener('hashchange',route);
 document.addEventListener('click',function(ev){
  var b=ev.target.closest('[data-act]');if(!b)return;
  var act=b.getAttribute('data-act'),id=b.getAttribute('data-id'),v=b.getAttribute('data-v');
+
+ if(act==='intel-topic-add'){var title=(q('#intelTopicTitle')||{}).value||'',slug=(q('#intelTopicSlug')||{}).value||'',keywords=(q('#intelTopicKeys')||{}).value||'';if(!title.trim()||!slug.trim()){toast('اكتب اسم الموضوع والمعرّف الإنجليزي.',1);return}b.disabled=true;api('/api/intel/topics',{method:'POST',body:{title:title,slug:slug,keywords:keywords}}).then(function(){toast('تم إنشاء موضوع الرصد');intelEarlyLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='intel-link-item'){var field=q('#intelItem-'+id),itemId=Number(field&&field.value);if(!itemId){toast('اكتب رقم مادة صحيحًا.',1);return}b.disabled=true;api('/api/intel/topics/'+id+'/items',{method:'POST',body:{item_id:itemId}}).then(function(){toast('تم ربط المادة بالموضوع');intelEarlyLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='intel-scan'){if(!confirm('تشغيل فحص آخر 24 ساعة؟ لن يتم نشر أي شيء تلقائيًا.'))return;b.disabled=true;api('/api/intel/warnings/scan',{method:'POST',body:{topic_id:Number(id),window_hours:24}}).then(function(r){toast(r.raised?'تم إنشاء إنذار للمراجعة':r.reason==='insufficient_evidence'?'الأدلة غير كافية':r.reason==='baseline_too_thin'?'خط الأساس غير كافٍ':r.reason==='already_raised_today'?'إنذار اليوم مسجل بالفعل':'لم تتجاوز البيانات عتبة الإنذار');intelEarlyLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='intel-review'){var decision=v,note=prompt(decision==='confirmed'?'ملاحظة التأكيد (اختياري):':'سبب الرفض (اختياري):','');if(note===null)return;if(!confirm(decision==='confirmed'?'تأكيد الإنذار بعد مراجعة الأدلة؟':'رفض الإنذار بعد مراجعة الأدلة؟'))return;b.disabled=true;api('/api/intel/warnings/'+id+'/review',{method:'POST',body:{decision:decision,note:note}}).then(function(){toast('تم حفظ المراجعة البشرية');intelEarlyLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='intel-evidence'){var target=q('#intelEvidence-'+id);if(!target)return;target.textContent='جاري تحميل الأدلة...';api('/api/intel/warnings/'+id+'/evidence').then(function(r){var items=r.evidence||[];target.innerHTML=items.length?items.map(function(x){return '<div class="sub">• '+esc(x.kind)+': '+esc(x.detail)+'</div>'}).join(''):'لا توجد أدلة مسجلة.'}).catch(function(e){target.textContent='تعذر تحميل الأدلة: '+e.message});return}
+
+
+ if(act==='graph-extract'){var item_id=Number((q('#graphExtractItem')||{}).value);if(!item_id){toast('رقم المادة مطلوب.',1);return}api('/api/intel/graph/mentions/extract',{method:'POST',body:{item_id:item_id}}).then(function(r){toast('تم العثور على '+ar(r.mentions.length)+' إشارة مطابقة حرفيًا');intelGraphLoad()}).catch(function(e){toast(e.message,1)});return}
+ if(act==='graph-merge'){var target_id=Number(prompt('اكتب رقم الكيان الذي سيبقى بعد الدمج:',''));if(!target_id)return;var note=prompt('سبب الدمج بعد التحقق من تطابق الكيانين:','');if(!note||!note.trim())return;if(!confirm('دمج الكيان الحالي في الكيان #'+target_id+'؟ سيتم نقل الإشارات والأدلة وتحديث الروابط.'))return;api('/api/intel/graph/entities/'+id+'/merge',{method:'POST',body:{target_id:target_id,note:note}}).then(function(){toast('تم الدمج مع الاحتفاظ بالأدلة');intelGraphLoad()}).catch(function(e){toast(e.message,1)});return}
+ if(act==='graph-split'){var name=prompt('اسم الكيان الجديد الذي ستُنقل إليه الإشارات المختارة:','');if(!name||!name.trim())return;var ids=prompt('أرقام الإشارات التي تريد فصلها، مفصولة بفواصل. اعرض الأدلة والظهور أولاً:','');if(!ids)return;var mention_ids=ids.split(',').map(function(x){return Number(x.trim())}).filter(function(x){return x>0});var item_id=Number(prompt('رقم مادة مرجعية للكيان الجديد:',''));if(!item_id)return;var note=prompt('سبب الفصل وتوضيح الفرق بين الكيانين:','');if(!note||!note.trim())return;if(!confirm('فصل '+mention_ids.length+' إشارة وإنشاء كيان جديد قيد المراجعة؟'))return;api('/api/intel/graph/entities/'+id+'/split',{method:'POST',body:{name:name,mention_ids:mention_ids,item_id:item_id,note:note}}).then(function(){toast('تم إنشاء الكيان الجديد ونقل الإشارات المختارة');intelGraphLoad()}).catch(function(e){toast(e.message,1)});return}
+ if(act==='graph-entity-add'){var kind=(q('#graphKind')||{}).value||'',name=(q('#graphName')||{}).value||'',aliases=(q('#graphAliases')||{}).value||'',item_id=Number((q('#graphItem')||{}).value)||null,source_url=(q('#graphUrl')||{}).value||'',excerpt=(q('#graphExcerpt')||{}).value||'';if(!name.trim()||(!item_id&&!/^https?:\/\//i.test(source_url))){toast('اسم الكيان ومادة مرجعية أو رابط مصدر مطلوبون.',1);return}b.disabled=true;api('/api/intel/graph/entities',{method:'POST',body:{kind:kind,name:name,aliases:aliases,item_id:item_id,source_url:source_url,excerpt:excerpt}}).then(function(){toast('تم إرسال الكيان للمراجعة');intelGraphLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='graph-entity-review'){var note=prompt(v==='accepted'?'اكتب ملاحظة توثيق القبول:':'اكتب سبب رفض الكيان:','');if(!note||!note.trim()){toast('ملاحظة المراجعة مطلوبة.',1);return}b.disabled=true;api('/api/intel/graph/entities/'+id+'/review',{method:'POST',body:{decision:v,note:note}}).then(function(){toast('تم حفظ مراجعة الكيان');intelGraphLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='graph-evidence'){var target=q('#graphEvidence-'+id);if(!target)return;target.textContent='جاري تحميل الأدلة...';api('/api/intel/graph/entities/'+id+'/evidence').then(function(r){var out=(r.evidence||[]).map(function(e){return '<div class="sub">'+(e.item_id?'مادة #'+ar(e.item_id):'')+(e.source_url?' · <a href="'+esc(e.source_url)+'" target="_blank" rel="noopener">فتح المصدر</a>':'')+(e.excerpt?' · '+esc(e.excerpt):'')+'</div>'}).join('');out+=(r.mentions||[]).map(function(m){return '<div class="sub">إشارة #'+ar(m.id)+' · مادة #'+ar(m.item_id)+': '+esc(m.title)+' — «'+esc(m.surface)+'»</div>'}).join('');target.innerHTML=out||'لا توجد تفاصيل إضافية.'}).catch(function(e){target.textContent=e.message});return}
+ if(act==='graph-rel-add'){var from_id=Number((q('#graphFrom')||{}).value),to_id=Number((q('#graphTo')||{}).value),kind=(q('#graphRelKind')||{}).value||'',evidence_item_id=Number((q('#graphRelItem')||{}).value)||null,evidence_url=(q('#graphRelUrl')||{}).value||'',evidence_note=(q('#graphRelNote')||{}).value||'';if(!kind.trim()||(!evidence_item_id&&!/^https?:\/\//i.test(evidence_url))){toast('نوع العلاقة ودليلها مطلوبان.',1);return}if(from_id===to_id){toast('اختر كيانين مختلفين.',1);return}b.disabled=true;api('/api/intel/graph/relationships',{method:'POST',body:{from_id:from_id,to_id:to_id,kind:kind,evidence_item_id:evidence_item_id,evidence_url:evidence_url,evidence_note:evidence_note}}).then(function(){toast('تم إرسال العلاقة للمراجعة');intelGraphLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='graph-rel-review'){var note=prompt(v==='accepted'?'ملاحظة قبول العلاقة بعد مراجعة الدليل:':'سبب رفض العلاقة:','');if(!note||!note.trim()){toast('ملاحظة المراجعة مطلوبة.',1);return}b.disabled=true;api('/api/intel/graph/relationships/'+id+'/review',{method:'POST',body:{decision:v,note:note}}).then(function(){toast('تم حفظ مراجعة العلاقة');intelGraphLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+
+ if(act==='case-create'){var code=(q('#caseCode')||{}).value||'',title=(q('#caseTitle')||{}).value||'',summary=(q('#caseSummary')||{}).value||'',sensitivity=(q('#caseSensitivity')||{}).value||'restricted';if(!code.trim()||!title.trim()){toast('كود القضية والعنوان مطلوبان.',1);return}b.disabled=true;api('/api/intel/cases',{method:'POST',body:{code:code,title:title,summary:summary,sensitivity:sensitivity}}).then(function(){toast('تم إنشاء القضية');intelCasesLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='case-open'){intelCaseDetailLoad(id);return}
+ if(act==='case-evidence-add'){var kind=(q('#caseEvidenceKind-'+id)||{}).value||'note',description=(q('#caseEvidenceText-'+id)||{}).value||'',ref=(q('#caseEvidenceRef-'+id)||{}).value||'',protected_source=!!(q('#caseProtected-'+id)&&q('#caseProtected-'+id).checked);if(!description.trim()){toast('وصف الدليل مطلوب.',1);return}b.disabled=true;api('/api/intel/cases/'+id+'/evidence',{method:'POST',body:{kind:kind,description:description,ref:ref,protected_source:protected_source}}).then(function(){toast('تم تسجيل الدليل');intelCaseDetailLoad(id)}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='case-question-add'){var body=(q('#caseQuestion-'+id)||{}).value||'';if(!body.trim()){toast('اكتب السؤال أولاً.',1);return}b.disabled=true;api('/api/intel/cases/'+id+'/questions',{method:'POST',body:{body:body}}).then(function(){toast('تمت إضافة السؤال');intelCaseDetailLoad(id)}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='case-timeline-add'){var at_time=(q('#caseTimelineTime-'+id)||{}).value||'',body=(q('#caseTimelineText-'+id)||{}).value||'';if(!at_time.trim()||!body.trim()){toast('التاريخ ووصف الحدث مطلوبان.',1);return}b.disabled=true;api('/api/intel/cases/'+id+'/timeline',{method:'POST',body:{at_time:at_time,body:body}}).then(function(){toast('تمت إضافة الحدث');intelCaseDetailLoad(id)}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='case-answer'){var answer=prompt('اكتب إجابة السؤال بعد التحقق:','');if(!answer||!answer.trim())return;b.disabled=true;api('/api/intel/cases/'+id+'/questions/'+b.getAttribute('data-qid')+'/answer',{method:'POST',body:{answer:answer}}).then(function(){toast('تم حفظ الإجابة');intelCaseDetailLoad(id)}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='case-access-log'){var target=q('#caseAccessLog-'+id);if(!target)return;target.textContent='جاري تحميل سجل الوصول...';api('/api/intel/cases/'+id+'/access-log').then(function(r){target.innerHTML=(r.entries||[]).map(function(x){return '<div class="sub">'+esc(x.at)+' · مستخدم #'+ar(x.user_id)+' · '+esc(x.action)+' · '+(x.allowed?'مسموح':'مرفوض')+'</div>'}).join('')||'لا توجد سجلات.'}).catch(function(e){target.textContent=e.message});return}
+ if(act==='case-member-add'){var user_id=Number((q('#caseMember-'+id)||{}).value),role=(q('#caseMemberRole-'+id)||{}).value||'viewer';if(!user_id){toast('رقم المستخدم مطلوب.',1);return}b.disabled=true;api('/api/intel/cases/'+id+'/members',{method:'POST',body:{user_id:user_id,role:role}}).then(function(){toast('تم تحديث عضوية القضية');intelCaseDetailLoad(id)}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+
+ if(act==='forensic-upload'){var input=q('#forensicFile'),file=input&&input.files&&input.files[0];if(!file){toast('اختر صورة أو فيديو أولاً.',1);return}if(file.size>10*1024*1024){toast('الحد الأقصى 10 ميجابايت.',1);return}var fd=new FormData();fd.append('file',file);var item=Number((q('#forensicItem')||{}).value)||'';if(item)fd.append('item_id',String(item));b.disabled=true;fetch('/api/intel/forensics/jobs',{method:'POST',headers:token()?{authorization:'Bearer '+token()}: {},body:fd}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||('HTTP '+r.status));return j})}).then(function(r){toast('تم حساب البصمة وتسجيل الفحص: '+r.sha256);intelForensicsLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='forensic-detail'){var target=q('#forensicDetail-'+id);if(!target)return;target.textContent='جاري تحميل التفاصيل...';api('/api/intel/forensics/jobs/'+id).then(function(r){var j=r.job;var out='<div class="sub">النوع: '+esc(j.kind)+' · الحجم: '+ar(j.byte_size)+' بايت · الحالة: '+esc(j.status)+'</div>';(r.results||[]).forEach(function(x){out+='<div class="it"><b>'+esc(x.method)+'</b><div class="sub" dir="ltr">'+esc(x.result)+'</div><div class="sub">حدود الطريقة: '+esc(x.limitations||'غير محددة')+'</div></div>'});if(r.review)out+='<div class="sub">ملاحظة المراجعة: '+esc(r.review.note)+'</div>';target.innerHTML=out}).catch(function(e){target.textContent=e.message});return}
+ if(act==='forensic-review'){var note=prompt('اكتب ملاحظة تحريرية عن سياق الملف أو ما يحتاج تحققًا إضافيًا. لا تصدر حكمًا بأنه مفبرك أو أصلي:','');if(!note||!note.trim())return;api('/api/intel/forensics/jobs/'+id+'/review',{method:'POST',body:{note:note}}).then(function(){toast('تم حفظ ملاحظة المراجعة');intelForensicsLoad()}).catch(function(e){toast(e.message,1)});return}
+
+ if(act==='coverage-scan'){if(!confirm('فحص فجوات التغطية لآخر 24 ساعة؟ سيُسجّل فرصًا تحريرية فقط ولن ينشئ مهامًا تلقائيًا.'))return;b.disabled=true;api('/api/intel/gaps/scan',{method:'POST',body:{window_hours:24}}).then(function(r){toast('الفحص انتهى: '+ar(r.created.length)+' فجوة جديدة');intelCoverageLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='gap-convert'){var body=prompt('اكتب مهمة متابعة تحريرية محددة لهذه الفجوة:','');if(!body||!body.trim())return;var kind=prompt('نوع المهمة: question أو missing_info أو comment_request أو assignment','question')||'question';if(!confirm('تحويل الفجوة إلى مهمة متابعة؟'))return;api('/api/intel/gaps/'+id+'/convert',{method:'POST',body:{body:body,kind:kind}}).then(function(){toast('تم تحويل الفجوة لمهمة متابعة');intelCoverageLoad()}).catch(function(e){toast(e.message,1)});return}
+ if(act==='gap-dismiss'){if(!confirm('استبعاد الفجوة من القائمة المفتوحة؟'))return;api('/api/intel/gaps/'+id+'/dismiss',{method:'POST',body:{note:'استبعاد تحريري'}}).then(function(){toast('تم استبعاد الفجوة');intelCoverageLoad()}).catch(function(e){toast(e.message,1)});return}
+ if(act==='follow-assign'){var assignee=Number((q('#followAssignee-'+id)||{}).value),due_on=(q('#followDue-'+id)||{}).value||null;if(!assignee){toast('رقم المسؤول مطلوب.',1);return}api('/api/intel/followups/'+id+'/assign',{method:'POST',body:{assignee:assignee,due_on:due_on}}).then(function(){toast('تم تعيين المهمة');intelCoverageLoad()}).catch(function(e){toast(e.message,1)});return}
+ if(act==='follow-advance'){var to=v,response='';if(to==='answered'){response=prompt('اكتب الرد الذي وصل أو نتيجة المتابعة:','')||'';if(!response.trim())return}if(!confirm('تحديث حالة المهمة إلى '+to+'؟'))return;api('/api/intel/followups/'+id+'/advance',{method:'POST',body:{to:to,response:response}}).then(function(){toast('تم تحديث المهمة');intelCoverageLoad()}).catch(function(e){toast(e.message,1)});return}
+
+ if(act==='search-page'){searchRun((q('#sq')||{}).value||'',Number(id));return}
+ if(act==='search-clear'){['#sfFrom','#sfTo','#sfSource','#sfAuthor','#sfStatus','#sfKind','#sfPlatform'].forEach(function(sel){var el=q(sel);if(el)el.value=''});var sort=q('#sfSort');if(sort)sort.value='newest';searchRun((q('#sq')||{}).value||'',1);return}
  if(act==='tab'){location.hash='#/'+id;return}
  if(act==='chart-days'){chartDays(Number(id));return}
  if(act==='open-account'){location.hash='#/home/'+id;return}
@@ -2472,13 +2735,14 @@ document.addEventListener('click',function(ev){
   api('/api/ai/assist',{method:'POST',body:{mode:md,text:tx,page:(ST.acc&&ST.acc.account?ST.acc.account.name:'')}})
    .then(function(r){b.disabled=false;
     if(!r.ok){box.textContent=r.reason||r.error||'مفيش مساعدة متاحة';return}
-    if(md==='rewrite'){q('#cpText').value=r.text||tx;box.textContent='اتكتبت صياغة جديدة في مربع النص.';return}
-    var note=r.note||'';
-    var warn=(r.warnings&&r.warnings.length)?('<div class="sub" style="margin-top:6px">ملاحظات: '+r.warnings.map(function(w){return esc(w)}).join(' · ')+'</div>'):'';
+    if(md==='rewrite'||md==='shorten'){box.innerHTML='<div class="sub" style="margin-bottom:6px">'+esc(r.note||'اقتراح فقط — النص الأصلي لم يتغير.')+'</div><textarea id="cpAiRewrite" rows="5">'+esc(r.text||tx)+'</textarea><div class="btns"><button class="act" data-act="ai-accept-rewrite">اعتماد الاقتراح في مربع النص</button><button class="ghost" data-act="ai-reject-rewrite">رفض الاقتراح</button></div>';return}
+    var note=r.note||'',warn=(r.warnings&&r.warnings.length)?('<div class="sub" style="margin-top:6px">ملاحظات: '+r.warnings.map(function(w){return esc(w)}).join(' · ')+'</div>'):'';
     var cat=r.category?(' · التصنيف: '+esc(r.category)):'';
-    box.innerHTML='<div class="sub" style="margin-bottom:6px">'+esc(note)+cat+'</div>'+
-     '<div>'+(r.items||[]).map(function(x){return '<button class="chip" data-act="ai-use" data-v="'+esc(x)+'">'+esc(x)+'</button>'}).join(' ')+'</div>'+warn;})
+    var items=(r.items||[]).map(function(x){return (md==='duplicates'||md==='previous_coverage')?'<div class="it">'+esc(x)+'</div>':'<button class="chip" data-act="ai-use" data-v="'+esc(x)+'">'+esc(x)+'</button>'}).join(' ');
+    box.innerHTML='<div class="sub" style="margin-bottom:6px">'+esc(note)+cat+'</div><div>'+items+'</div>'+warn;})
    .catch(function(e){b.disabled=false;box.textContent='تعذّرت المساعدة: '+e.message});return}
+ if(act==='ai-accept-rewrite'){var proposal=(q('#cpAiRewrite')||{}).value||'',target=q('#cpText');if(!proposal.trim()||!target)return;if(!confirm('استبدال النص الحالي بالاقتراح الذي راجعته؟'))return;target.value=proposal;target.oninput&&target.oninput();var panel=q('#cpAi');if(panel)panel.innerHTML='<div class="sub">تم اعتماد الاقتراح يدويًا. يمكنك مواصلة التعديل قبل النشر.</div>';return}
+ if(act==='ai-reject-rewrite'){var panel=q('#cpAi');if(panel)panel.innerHTML='<div class="sub">تم رفض الاقتراح؛ النص الأصلي كما هو.</div>';return}
  if(act==='ai-use'){var v=b.getAttribute('data-v'),ta=q('#cpText');if(ta){ta.value=(ta.value?ta.value+'\n':'')+v;ta.oninput&&ta.oninput()}return}
  if(act==='compose-publish'){
   var msg=q('#cpMsg'),tx2=q('#cpText').value||'';
@@ -2678,6 +2942,11 @@ document.addEventListener('click',function(ev){
   api('/api/forecast/run',{method:'POST',body:{}}).then(function(r){b.disabled=false;toast(r.ok?('اتولد '+ar(r.created||0)+' توقع'):('ماحصلش: '+(r.reason||'سبب غير معروف')));forecastView()}).catch(function(e){b.disabled=false;toast(e.message,1)});return}
  if(act==='fc-score'){b.disabled=true;toast('بيراجع المستحق…');
   api('/api/forecast/score',{method:'POST',body:{}}).then(function(r){b.disabled=false;toast('اتصصح '+ar(r.scored||0)+' توقع من '+ar(r.due||0)+' مستحق');forecastView()}).catch(function(e){b.disabled=false;toast(e.message,1)});return}
+
+ if(act==='passkey-add'){passkeyEnroll();return}
+ if(act==='passkey-rename'){var label=prompt('اسم الجهاز الجديد:','');if(!label||!label.trim())return;api('/api/auth/passkeys/'+encodeURIComponent(id)+'/label',{method:'POST',body:{label:label}}).then(function(){toast('تم تغيير اسم المفتاح');settings()}).catch(function(e){toast(e.message,1)});return}
+ if(act==='passkey-revoke'){if(!confirm('إبطال مفتاح المرور المحدد؟ سيظل رابط الدخول الاحتياطي متاحًا.'))return;api('/api/auth/passkeys/'+encodeURIComponent(id)+'/revoke',{method:'POST',body:{}}).then(function(){toast('تم إبطال مفتاح المرور');settings()}).catch(function(e){toast(e.message,1)});return}
+ if(act==='session-revoke'){if(!confirm('إبطال هذه الجلسة على الجهاز الآخر؟'))return;api('/api/auth/sessions/revoke',{method:'POST',body:{id:id}}).then(function(){toast('تم إبطال الجلسة');settings()}).catch(function(e){toast(e.message,1)});return}
  if(act==='logout'){
   api('/api/sessions',{method:'DELETE',body:{}}).then(function(){localStorage.removeItem(K);boot()})
    .catch(function(){localStorage.removeItem(K);boot()});return}
