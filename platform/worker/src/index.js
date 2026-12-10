@@ -6,6 +6,7 @@ import { PAGE } from './ui.js';
 import { CONSOLE_HTML } from './console.js';
 import { locate } from './geo.js';
 
+import { SQL_FILES } from './sql-bundle.js';
 const enc = new TextEncoder();
 // حد Cloudflare Workers لتكرارات PBKDF2 هو 100000، وأي قيمة أعلى ترفض الطلب كله.
 const ITER = 100000;
@@ -984,11 +985,12 @@ async function ensureModules(env) {
 // ---------- التهيئة الأولى (self-init) ----------
 // لا نطلب من المالك إعداد أسرار إضافية من الهاتف: إذا كانت القاعدة فارغة تماماً
 // نطبّق المخطط والبذرة مرة واحدة عند أول طلب، ثم نتوقف. لا يُعاد أي شيء بعد ذلك.
-const sqlBase = (env) => env.SQL_BASE || 'https://raw.githubusercontent.com/elsayedabosama1-cmyk/mersad-command/platform-dev/platform/d1/';
+// المخطط والبذرة بقوا جوه الحزمة (src/sql-bundle.js): مفيش أي طلب شبكة وقت التشغيل،
+// ومفيش اعتماد على برانش متغيّر. أي ملف ناقص بيفشل بخطأ واضح بدل ما ينزّل من الإنترنت.
 const grabSql = async (env, f) => {
-  const r = await fetch(sqlBase(env) + f, { cf: { cacheTtl: 60 } });
-  if (!r.ok) throw new Error('fetch failed ' + f + ' ' + r.status);
-  return await r.text();
+  const text = SQL_FILES[f];
+  if (typeof text !== 'string' || !text) throw new Error('missing bundled sql: ' + f);
+  return text;
 };
 // التعليقات في المخطط عربية وفيها علامات اقتباس مفردة، فكانت تخلط عدّاد النصوص
 // ويقسّم العبارات في منتصفها (فيصل «BEGIN» وحده إلى D1). نحذف التعليقات أولاً
