@@ -1,7 +1,7 @@
 # نشر عامل منصة مرصد من المستودع نفسه، بلا أي لصق يدوي في المتصفح.
 name = "media-command-center"
 account_id = "e4f656a59c1a3a202978a47f955b15b4"
-main = "src/index.js"
+main = "src/entry.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
 
