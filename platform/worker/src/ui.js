@@ -1047,6 +1047,46 @@ function intelGraphLoad(){
   host.innerHTML=s+'</div>';
  }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل الرسم المعرفي: '+esc(e.message)+'</div></div>'});
 }
+
+function intelCaseDetailLoad(id){
+ var host=q('#intelCaseDetail');if(!host)return;
+ host.innerHTML='<div class="sub">جاري تحميل ملف القضية...</div>';
+ api('/api/intel/cases/'+id).then(function(d){
+  var k=d.case, s='<div class="card"><h3>'+esc(k.code)+' — '+esc(k.title)+'</h3><div class="m"><span class="chip">'+esc(k.sensitivity)+'</span><span class="chip">'+esc(k.status)+'</span><span class="chip">عضويتك: '+esc(k.role)+'</span></div>'+
+   '<div class="sub">'+esc(k.summary||'لا يوجد ملخص مسجل')+'</div><h4>الأدلة ('+ar(d.evidence.length)+')</h4>';
+  if(!d.evidence.length)s+='<div class="empty">لا توجد أدلة ظاهرة لهذه العضوية.</div>';
+  d.evidence.forEach(function(e){s+='<div class="it"><b>'+esc(e.kind)+'</b> '+esc(e.description)+'<div class="m"><span class="chip">'+(e.protected_source?'مصدر محمي':'عادي')+'</span>'+(e.ref?'<span class="chip">'+esc(e.ref)+'</span>':'')+'</div></div>'});
+  s+='<h4>الأسئلة ('+ar(d.questions.length)+')</h4>';
+  d.questions.forEach(function(qr){s+='<div class="it">'+esc(qr.body)+'<div class="m"><span class="chip">'+esc(qr.status)+'</span></div>'+(qr.answer?'<div class="sub">الإجابة: '+esc(qr.answer)+'</div>':(k.role!=='viewer'?'<button class="ghost" data-act="case-answer" data-id="'+id+'" data-qid="'+qr.id+'">إجابة السؤال</button>':''))+'</div>'});
+  s+='<h4>الخط الزمني ('+ar(d.timeline.length)+')</h4>';
+  d.timeline.forEach(function(t){s+='<div class="it"><b>'+esc(t.at_time)+'</b><div class="sub">'+esc(t.body)+'</div></div>'});
+  if(k.role!=='viewer'){
+   s+='<details><summary>إضافة دليل أو سؤال أو حدث</summary><div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:7px;margin-top:8px">'+
+    '<select id="caseEvidenceKind-'+id+'"><option value="document">مستند</option><option value="link">رابط</option><option value="photo">صورة</option><option value="video">فيديو</option><option value="note">ملاحظة</option><option value="interview">مقابلة</option></select>'+
+    '<input id="caseEvidenceText-'+id+'" placeholder="وصف الدليل">'+
+    '<input id="caseEvidenceRef-'+id+'" placeholder="مرجع/رابط الدليل">'+
+    (k.role==='owner'?'<label><input type="checkbox" id="caseProtected-'+id+'"> مصدر محمي (يراه مالك القضية فقط)</label>':'')+
+    '</div><div class="btns"><button class="act" data-act="case-evidence-add" data-id="'+id+'">إضافة الدليل</button></div>'+
+    '<input id="caseQuestion-'+id+'" placeholder="سؤال تحقيق جديد"><button class="ghost" data-act="case-question-add" data-id="'+id+'">إضافة سؤال</button>'+
+    '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:7px;margin-top:8px"><input id="caseTimelineTime-'+id+'" placeholder="التاريخ/الوقت"><input id="caseTimelineText-'+id+'" placeholder="حدث في الخط الزمني"></div>'+
+    '<button class="ghost" data-act="case-timeline-add" data-id="'+id+'">إضافة حدث زمني</button></details>';
+  }
+  if(k.role==='owner')s+='<div class="btns"><button class="ghost" data-act="case-access-log" data-id="'+id+'">سجل الوصول</button></div><div class="sub" id="caseAccessLog-'+id+'"></div>'+
+   '<details><summary>إضافة عضو للقضية</summary><input id="caseMember-'+id+'" type="number" min="1" placeholder="رقم حساب الموظف"><select id="caseMemberRole-'+id+'"><option value="collaborator">متعاون</option><option value="viewer">مشاهد</option></select><button class="ghost" data-act="case-member-add" data-id="'+id+'">إضافة العضو</button></details>';
+  host.innerHTML=s+'</div>';
+ }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر فتح القضية: '+esc(e.message)+'</div></div>'});
+}
+function intelCasesLoad(){
+ var host=q('#intelCases');if(!host)return;
+ api('/api/intel/cases').then(function(d){
+  var cases=d.cases||[],s='<div class="card"><h3>مكتب التحقيقات</h3><div class="sub">ملفات القضايا متاحة للأعضاء المحددين فقط. كل قراءة مسجلة، والمصادر المحمية لا تظهر إلا لمالك القضية المحدد كعضو مالك.</div>'+
+   '<details><summary>فتح قضية جديدة</summary><div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:7px;margin-top:8px"><input id="caseCode" placeholder="كود القضية"><input id="caseTitle" placeholder="عنوان القضية"><input id="caseSummary" placeholder="ملخص أولي"><select id="caseSensitivity"><option value="internal">داخلي</option><option value="restricted" selected>مقيّد</option><option value="confidential">سري</option></select></div><button class="act" data-act="case-create">إنشاء القضية</button></details></div>';
+  s+='<div class="card"><h3>قضاياك ('+ar(cases.length)+')</h3>';
+  if(!cases.length)s+='<div class="empty">لا توجد قضايا مضافة لعضويتك.</div>';
+  cases.forEach(function(k){s+='<div class="it"><b>'+esc(k.code)+' — '+esc(k.title)+'</b><div class="m"><span class="chip">'+esc(k.sensitivity)+'</span><span class="chip">'+esc(k.status)+'</span><span class="chip">'+esc(k.role)+'</span><span class="chip">'+ar(k.evidence_count||0)+' دليل ظاهر</span><span class="chip">'+ar(k.open_questions||0)+' سؤال مفتوح</span></div><button class="ghost" data-act="case-open" data-id="'+k.id+'">فتح ملف القضية</button></div>'});
+  host.innerHTML=s+'</div><div id="intelCaseDetail"></div>';
+ }).catch(function(e){host.innerHTML='<div class="card"><div class="sub" style="color:var(--bad)">تعذر تحميل مكتب التحقيقات: '+esc(e.message)+'</div></div>'});
+}
 function intel(){
  setTab('intel');loading();
  api('/api/intel').then(function(d){
@@ -1079,6 +1119,7 @@ function intel(){
 
   s+='<div id="intelEarly"></div>';
   s+='<div id="intelGraph"></div>';
+  s+='<div id="intelCases"></div>';
   s+='<details class="card" open><summary>رادار القصص ('+ar(d.stories.length)+')</summary>';
   if(!d.stories.length)s+='<div class="empty">لا قصص في الرصد.</div>';
   d.stories.forEach(function(x){
@@ -1177,6 +1218,7 @@ function intel(){
   q('#app').innerHTML=s;
   if(q('#intelEarly'))intelEarlyLoad();
   if(q('#intelGraph'))intelGraphLoad();
+  if(q('#intelCases'))intelCasesLoad();
  }).catch(function(e){fail('المركز الاستخباراتي',e)});
 }
 
@@ -2558,6 +2600,15 @@ document.addEventListener('click',function(ev){
  if(act==='graph-evidence'){var target=q('#graphEvidence-'+id);if(!target)return;target.textContent='جاري تحميل الأدلة...';api('/api/intel/graph/entities/'+id+'/evidence').then(function(r){var out=(r.evidence||[]).map(function(e){return '<div class="sub">'+(e.item_id?'مادة #'+ar(e.item_id):'')+(e.source_url?' · <a href="'+esc(e.source_url)+'" target="_blank" rel="noopener">فتح المصدر</a>':'')+(e.excerpt?' · '+esc(e.excerpt):'')+'</div>'}).join('');out+=(r.mentions||[]).map(function(m){return '<div class="sub">ظهر في المادة #'+ar(m.item_id)+': '+esc(m.title)+' — «'+esc(m.surface)+'»</div>'}).join('');target.innerHTML=out||'لا توجد تفاصيل إضافية.'}).catch(function(e){target.textContent=e.message});return}
  if(act==='graph-rel-add'){var from_id=Number((q('#graphFrom')||{}).value),to_id=Number((q('#graphTo')||{}).value),kind=(q('#graphRelKind')||{}).value||'',evidence_item_id=Number((q('#graphRelItem')||{}).value)||null,evidence_url=(q('#graphRelUrl')||{}).value||'',evidence_note=(q('#graphRelNote')||{}).value||'';if(!kind.trim()||(!evidence_item_id&&!/^https?:\/\//i.test(evidence_url))){toast('نوع العلاقة ودليلها مطلوبان.',1);return}if(from_id===to_id){toast('اختر كيانين مختلفين.',1);return}b.disabled=true;api('/api/intel/graph/relationships',{method:'POST',body:{from_id:from_id,to_id:to_id,kind:kind,evidence_item_id:evidence_item_id,evidence_url:evidence_url,evidence_note:evidence_note}}).then(function(){toast('تم إرسال العلاقة للمراجعة');intelGraphLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
  if(act==='graph-rel-review'){var note=prompt(v==='accepted'?'ملاحظة قبول العلاقة بعد مراجعة الدليل:':'سبب رفض العلاقة:','');if(!note||!note.trim()){toast('ملاحظة المراجعة مطلوبة.',1);return}b.disabled=true;api('/api/intel/graph/relationships/'+id+'/review',{method:'POST',body:{decision:v,note:note}}).then(function(){toast('تم حفظ مراجعة العلاقة');intelGraphLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+
+ if(act==='case-create'){var code=(q('#caseCode')||{}).value||'',title=(q('#caseTitle')||{}).value||'',summary=(q('#caseSummary')||{}).value||'',sensitivity=(q('#caseSensitivity')||{}).value||'restricted';if(!code.trim()||!title.trim()){toast('كود القضية والعنوان مطلوبان.',1);return}b.disabled=true;api('/api/intel/cases',{method:'POST',body:{code:code,title:title,summary:summary,sensitivity:sensitivity}}).then(function(){toast('تم إنشاء القضية');intelCasesLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='case-open'){intelCaseDetailLoad(id);return}
+ if(act==='case-evidence-add'){var kind=(q('#caseEvidenceKind-'+id)||{}).value||'note',description=(q('#caseEvidenceText-'+id)||{}).value||'',ref=(q('#caseEvidenceRef-'+id)||{}).value||'',protected_source=!!(q('#caseProtected-'+id)&&q('#caseProtected-'+id).checked);if(!description.trim()){toast('وصف الدليل مطلوب.',1);return}b.disabled=true;api('/api/intel/cases/'+id+'/evidence',{method:'POST',body:{kind:kind,description:description,ref:ref,protected_source:protected_source}}).then(function(){toast('تم تسجيل الدليل');intelCaseDetailLoad(id)}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='case-question-add'){var body=(q('#caseQuestion-'+id)||{}).value||'';if(!body.trim()){toast('اكتب السؤال أولاً.',1);return}b.disabled=true;api('/api/intel/cases/'+id+'/questions',{method:'POST',body:{body:body}}).then(function(){toast('تمت إضافة السؤال');intelCaseDetailLoad(id)}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='case-timeline-add'){var at_time=(q('#caseTimelineTime-'+id)||{}).value||'',body=(q('#caseTimelineText-'+id)||{}).value||'';if(!at_time.trim()||!body.trim()){toast('التاريخ ووصف الحدث مطلوبان.',1);return}b.disabled=true;api('/api/intel/cases/'+id+'/timeline',{method:'POST',body:{at_time:at_time,body:body}}).then(function(){toast('تمت إضافة الحدث');intelCaseDetailLoad(id)}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='case-answer'){var answer=prompt('اكتب إجابة السؤال بعد التحقق:','');if(!answer||!answer.trim())return;b.disabled=true;api('/api/intel/cases/'+id+'/questions/'+b.getAttribute('data-qid')+'/answer',{method:'POST',body:{answer:answer}}).then(function(){toast('تم حفظ الإجابة');intelCaseDetailLoad(id)}).catch(function(e){toast(e.message,1);b.disabled=false});return}
+ if(act==='case-access-log'){var target=q('#caseAccessLog-'+id);if(!target)return;target.textContent='جاري تحميل سجل الوصول...';api('/api/intel/cases/'+id+'/access-log').then(function(r){target.innerHTML=(r.entries||[]).map(function(x){return '<div class="sub">'+esc(x.at)+' · مستخدم #'+ar(x.user_id)+' · '+esc(x.action)+' · '+(x.allowed?'مسموح':'مرفوض')+'</div>'}).join('')||'لا توجد سجلات.'}).catch(function(e){target.textContent=e.message});return}
+ if(act==='case-member-add'){var user_id=Number((q('#caseMember-'+id)||{}).value),role=(q('#caseMemberRole-'+id)||{}).value||'viewer';if(!user_id){toast('رقم المستخدم مطلوب.',1);return}b.disabled=true;api('/api/intel/cases/'+id+'/members',{method:'POST',body:{user_id:user_id,role:role}}).then(function(){toast('تم تحديث عضوية القضية');intelCaseDetailLoad(id)}).catch(function(e){toast(e.message,1);b.disabled=false});return}
  if(act==='tab'){location.hash='#/'+id;return}
  if(act==='chart-days'){chartDays(Number(id));return}
  if(act==='open-account'){location.hash='#/home/'+id;return}
