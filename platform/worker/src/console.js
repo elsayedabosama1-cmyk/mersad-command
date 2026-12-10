@@ -173,7 +173,7 @@ function draw(){
  el('ini').textContent=(u.name||'م').trim().charAt(0);
  el('ver').textContent=(D.at||'').slice(0,10);
  if(D.alerts&&D.alerts.count){el('bellc').style.display='';el('bellc').textContent=D.alerts.count}
- nav();kpis();alerts();mapc();trend();topics();tools();report();kb()}
+ nav();kpis();alerts()}
 function nav(){
  el('nav').innerHTML=(D.modules||[]).map(function(m){
   var cls='nv'+(m.k==='home'?' on':'');
@@ -237,11 +237,6 @@ function toolsRow(){
  var c='<div class="card"><div class="ct">بنك المعلومات <span class="more">▦</span></div><div class="kb">'+kb+'</div>'+
   '<a class="btn" href="#" data-nav="/#/search">ابحث في الأرشيف ←</a></div>';
  el('app').insertAdjacentHTML('beforeend','<div class="row3">'+a+b+c+'</div>')}
-function tools(){}
-function report(){}
-function kb(){}
-function mapc(){}
-function trend(){}
 function wire(){
  el('sf').addEventListener('submit',function(e){e.preventDefault();var v=el('sq').value.trim();
   if(v)location.href='/#/search/'+encodeURIComponent(v)});
