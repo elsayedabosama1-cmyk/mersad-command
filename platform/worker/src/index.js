@@ -2552,6 +2552,7 @@ export default {
       // ===== دخول Passkey: discoverable credential بلا كلمة مرور أو بريد عند الدخول =====
       if(path==='/api/auth/passkeys/login/options'&&method==='POST'){
         await ensurePasskeys(env);
+        await env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(now()).run();
         const challenge=b64url(crypto.getRandomValues(new Uint8Array(32)));
         const expires=new Date(Date.now()+5*60*1000).toISOString();
         await env.DB.prepare("INSERT INTO passkey_challenges (challenge,user_id,purpose,expires_at) VALUES (?,NULL,'login',?)").bind(challenge,expires).run();
@@ -2566,8 +2567,10 @@ export default {
           if(!challenge||new Date(challenge.expires_at).getTime()<Date.now())return json({error:'challenge expired or invalid'},401);
           await verifyWebAuthnClient(clientRaw,'webauthn.get',challenge.challenge,url.origin);
           const credentialId=String(credential.rawId||credential.id||'');
+          if(!credentialId||credentialId.length>2048)return json({error:'invalid credential id'},401);
           const stored=await env.DB.prepare('SELECT * FROM passkey_credentials WHERE credential_id=? AND revoked_at IS NULL').bind(credentialId).first();
           if(!stored)return json({error:'passkey not found or revoked'},401);
+          if(response.userHandle){const handle=b64url(fromB64url(response.userHandle));if(handle!==b64url(enc.encode(String(stored.user_id))))return json({error:'passkey user handle mismatch'},401)}
           const authData=fromB64url(response.authenticatorData),sig=fromB64url(response.signature);
           const rp=await verifyRpHash(authData,url.hostname);
           const clientHash=new Uint8Array(await crypto.subtle.digest('SHA-256',clientRaw));
@@ -2607,6 +2610,7 @@ export default {
       }
       if(path==='/api/auth/passkeys/register/options'&&method==='POST'){
         await ensurePasskeys(env);
+        await env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(now()).run();
         const challenge=b64url(crypto.getRandomValues(new Uint8Array(32))),expires=new Date(Date.now()+5*60*1000).toISOString();
         await env.DB.prepare("INSERT INTO passkey_challenges (challenge,user_id,purpose,expires_at) VALUES (?,?,'register',?)").bind(challenge,me.id,expires).run();
         const existing=await env.DB.prepare('SELECT credential_id,transports FROM passkey_credentials WHERE user_id=? AND revoked_at IS NULL').bind(me.id).all();
