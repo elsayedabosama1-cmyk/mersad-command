@@ -1,0 +1,98 @@
+name: deploy staging (media-command-center-staging)
+
+# بيئة تجريبية منفصلة تمامًا: العامل media-command-center الشغال ما بيتلمسش من هنا.
+# بينشر بس لما يتدفع على فرع `staging`، وبينشر بـ--env staging، وبيفحص اسم العامل قبل النشر.
+on:
+  push:
+    branches: [staging]
+    paths:
+      - 'platform/worker/**'
+      - 'platform/d1/**'
+      - '.github/workflows/deploy-staging.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-staging
+  cancel-in-progress: true
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: platform
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      WRANGLER_SEND_METRICS: 'false'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: the Cloudflare token secret must exist
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN is missing in this repository secrets"
+            exit 1
+          fi
+          echo "token present: ${#CLOUDFLARE_API_TOKEN} characters"
+
+      - name: the staging env block must exist and must NOT be the live worker
+        run: |
+          node -e '
+            const t = require("fs").readFileSync("worker/wrangler.toml", "utf8");
+            const i = t.indexOf("[env.staging]");
+            if (i < 0) { console.error("::error::[env.staging] block is missing"); process.exit(1); }
+            const block = t.slice(i);
+            if (!/name\s*=\s*"media-command-center-staging"/.test(block)) {
+              console.error("::error::staging name is not media-command-center-staging"); process.exit(1);
+            }
+            if (!/database_name\s*=\s*"mirsad_db_staging"/.test(block)) {
+              console.error("::error::staging D1 is not mirsad_db_staging"); process.exit(1);
+            }
+            console.log("staging env block ok");
+          '
+
+      - name: the worker script must parse
+        run: |
+          node worker/scripts/check-ui-script.cjs
+          node --check worker/src/index.js
+
+      - name: apply the schema to the staging database (idempotent)
+        run: npx --yes wrangler@3 d1 execute DB --remote --env staging --file=d1/001_schema.sql --yes
+
+      - name: seed the staging database once (skipped when users already exist)
+        run: |
+          n=$(npx --yes wrangler@3 d1 execute DB --remote --env staging --json --command "SELECT count(*) AS n FROM users" | jq -r '.[0].results[0].n')
+          echo "staging users: $n"
+          if [ "$n" = "0" ]; then
+            npx --yes wrangler@3 d1 execute DB --remote --env staging --file=d1/002_seed.sql --yes
+            echo "seeded"
+          else
+            echo "already seeded, skipping"
+          fi
+
+      - name: deploy the staging worker
+        run: npx --yes wrangler@3 deploy --env staging
+
+      - name: the staging worker must answer
+        run: |
+          URL="https://media-command-center-staging.elsayedabosama1.workers.dev"
+          for i in 1 2 3 4 5 6; do
+            sleep 15
+            code=$(curl -sS -m 25 -o /tmp/health.json -w '%{http_code}' "$URL/api/health" || echo 000)
+            echo "attempt $i: /api/health -> $code"
+            if [ "$code" = "200" ] && grep -q '"db":"d1"' /tmp/health.json; then
+              cat /tmp/health.json
+              body=$(curl -sS -m 25 "$URL/")
+              if echo "$body" | grep -q 'id="app"'; then
+                echo "staging verified: health ok and the app root is present"
+                exit 0
+              fi
+              echo "attempt $i: page came back without the app root"
+            fi
+          done
+          echo "::error::the staging worker did not verify"
+          exit 1
