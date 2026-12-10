@@ -1769,34 +1769,45 @@ function searchGo(v){
  if(!t)return;
  location.hash='#/search/'+encodeURIComponent(t);
 }
+
 function searchView(term){
  setTab('search');loading();
- var s='<div class="card"><h3>البحث في مركز القيادة</h3>'+
-  '<div class="sub">بيدور في المحتوى والأخبار والخيوط والادعاءات والمهام والصفحات، من نفس البيانات الحقيقية في D1.</div>'+
-  '<input id="sq" value="'+esc(term||'')+'" placeholder="اكتب كلمتين على الأقل…" onkeydown="if(event.key===\'Enter\'){searchGo(this.value)}">'+
-  '<div class="btns"><button class="act" data-act="search-run">ابحث</button></div>'+
+ var s='<div class="card"><h3>البحث الموحد في مركز القيادة</h3>'+
+  '<div class="sub">بحث خادمي في المحتوى والأخبار والرصد والادعاءات والمهام والأصول والكيانات والإنذارات والفجوات والمتابعات والقضايا المصرح لك بها.</div>'+
+  '<input id="sq" value="'+esc(term||'')+'" placeholder="اكتب كلمتين على الأقل…" onkeydown="if(event.key===\'Enter\'){searchRun(this.value,1)}">'+
+  '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:7px;margin-top:8px">'+
+  '<label class="sub">من تاريخ<input id="sfFrom" type="date"></label><label class="sub">إلى تاريخ<input id="sfTo" type="date"></label>'+
+  '<input id="sfSource" placeholder="المصدر"><input id="sfAuthor" type="number" min="1" placeholder="رقم المؤلف">'+
+  '<select id="sfStatus"><option value="">كل الحالات</option><option value="draft">مسودة</option><option value="pending_approval">بانتظار الموافقة</option><option value="approved">معتمد</option><option value="published">منشور</option><option value="pending_review">بانتظار المراجعة</option><option value="confirmed">مؤكد</option><option value="dismissed">مرفوض</option><option value="open">مفتوح</option><option value="closed">مغلق</option></select>'+
+  '<select id="sfKind"><option value="">كل أنواع المحتوى</option><option value="news">خبر</option><option value="post">منشور</option><option value="report">تقرير</option><option value="reel">ريل</option><option value="video">فيديو</option><option value="infographic">إنفوجراف</option></select>'+
+  '<select id="sfPlatform"><option value="">كل المنصات</option><option value="facebook">Facebook</option><option value="youtube">YouTube</option><option value="website">Website</option><option value="android">Android</option></select>'+
+  '<select id="sfSort"><option value="newest">الأحدث أولاً</option><option value="oldest">الأقدم أولاً</option></select></div>'+
+  '<div class="btns"><button class="act" data-act="search-run">ابحث بالفلاتر</button><button class="ghost" data-act="search-clear">مسح الفلاتر</button></div>'+
   '<div id="sres">'+(term?'<div class="sub">بيدور…</div>':'<div class="sub">اكتب كلمة وابدأ.</div>')+'</div></div>';
  q('#app').innerHTML=s;
- if(term)searchRun(term);
+ if(term)searchRun(term,1);
 }
-function searchRun(term){
+function searchRun(term,page){
  var out=q('#sres');if(!out)return;
- var t=String(term||'').trim();
+ var t=String(term||'').trim();page=Math.max(1,Number(page)||1);
  if(t.length<2){out.innerHTML='<div class="sub">اكتب حرفين على الأقل.</div>';return}
- out.innerHTML='<div class="sub">بيدور…</div>';
- api('/api/search?q='+encodeURIComponent(t)).then(function(d){
+ function val(id){return String((q(id)||{}).value||'').trim()}
+ var params=['q='+encodeURIComponent(t),'page='+page,'limit=20','from='+encodeURIComponent(val('#sfFrom')),'to='+encodeURIComponent(val('#sfTo')),'source='+encodeURIComponent(val('#sfSource')),'author='+encodeURIComponent(val('#sfAuthor')),'status='+encodeURIComponent(val('#sfStatus')),'kind='+encodeURIComponent(val('#sfKind')),'platform='+encodeURIComponent(val('#sfPlatform')),'sort='+encodeURIComponent(val('#sfSort'))].join('&');
+ out.innerHTML='<div class="sub">بيدور في قاعدة البيانات…</div>';
+ api('/api/search?'+params).then(function(d){
   if(!d.ok){out.innerHTML='<div class="sub">'+esc(d.reason||'تعذّر البحث')+'</div>';return}
-  if(!d.db_ok){out.innerHTML='<div class="empty">تعذّر قراءة البيانات، فمش هنقول «مفيش نتائج» من غير دليل. جرّب تاني بعد شوية.</div>';return}
-  if(!d.total){out.innerHTML='<div class="empty">مفيش نتائج لـ «'+esc(d.q)+'» في أي قسم. البحث شغّال: عندك '+ar(d.db_items||0)+' مادة خبرية في القاعدة.</div>';return}
-  var html='<div class="sub">'+ar(d.total)+' نتيجة لـ «'+esc(d.q)+'»</div>';
+  if(!d.db_ok){out.innerHTML='<div class="empty">تعذّر التحقق من قراءة البيانات؛ مش هنقول «مفيش نتائج» من غير دليل.</div>';return}
+  if(!d.total){out.innerHTML='<div class="empty">مفيش نتائج لـ «'+esc(d.q)+'» بالفلاتر الحالية.</div>';return}
+  var html='<div class="sub">'+ar(d.total)+' نتيجة إجمالية · صفحة '+ar(d.page)+' · '+ar(d.limit)+' نتيجة لكل قسم</div>';
   d.groups.filter(function(g){return g.count>0}).forEach(function(g){
    html+='<div class="sec">'+esc(g.label)+' — '+ar(g.count)+'</div>';
-   g.rows.forEach(function(r){
-    html+='<button class="row" data-act="go" data-href="'+esc(r.route||'')+'"><span class="t">'+esc(r.label||'')+'</span>'+
-     '<span class="m"><span class="chip">'+esc(r.sub||'')+'</span></span></button>';
-   });
-   if(g.count>g.rows.length)html+='<div class="sub">بيّنا أول '+ar(g.rows.length)+' من '+ar(g.count)+'.</div>';
+   g.rows.forEach(function(r){html+='<button class="row" data-act="go" data-href="'+esc(r.route||'')+'"><span class="t">'+esc(r.label||'')+'</span><span class="m"><span class="chip">'+esc(r.sub||'')+'</span></span></button>'});
+   if(g.has_more)html+='<div class="sub">توجد نتائج أخرى في هذا القسم.</div>';
   });
+  html+='<div class="btns" style="justify-content:space-between;margin-top:12px">'+
+   (d.page>1?'<button class="ghost" data-act="search-page" data-id="'+(d.page-1)+'">السابق</button>':'<span></span>')+
+   '<span class="sub">صفحة '+ar(d.page)+'</span>'+
+   (d.has_more?'<button class="act" data-act="search-page" data-id="'+(d.page+1)+'">التالي</button>':'')+'</div>';
   out.innerHTML=html;
  }).catch(function(e){out.innerHTML='<div class="sub">تعذّر البحث: '+esc(e.message)+'</div>'});
 }
@@ -2664,6 +2675,9 @@ document.addEventListener('click',function(ev){
  if(act==='gap-dismiss'){if(!confirm('استبعاد الفجوة من القائمة المفتوحة؟'))return;api('/api/intel/gaps/'+id+'/dismiss',{method:'POST',body:{note:'استبعاد تحريري'}}).then(function(){toast('تم استبعاد الفجوة');intelCoverageLoad()}).catch(function(e){toast(e.message,1)});return}
  if(act==='follow-assign'){var assignee=Number((q('#followAssignee-'+id)||{}).value),due_on=(q('#followDue-'+id)||{}).value||null;if(!assignee){toast('رقم المسؤول مطلوب.',1);return}api('/api/intel/followups/'+id+'/assign',{method:'POST',body:{assignee:assignee,due_on:due_on}}).then(function(){toast('تم تعيين المهمة');intelCoverageLoad()}).catch(function(e){toast(e.message,1)});return}
  if(act==='follow-advance'){var to=v,response='';if(to==='answered'){response=prompt('اكتب الرد الذي وصل أو نتيجة المتابعة:','')||'';if(!response.trim())return}if(!confirm('تحديث حالة المهمة إلى '+to+'؟'))return;api('/api/intel/followups/'+id+'/advance',{method:'POST',body:{to:to,response:response}}).then(function(){toast('تم تحديث المهمة');intelCoverageLoad()}).catch(function(e){toast(e.message,1)});return}
+
+ if(act==='search-page'){searchRun((q('#sq')||{}).value||'',Number(id));return}
+ if(act==='search-clear'){['#sfFrom','#sfTo','#sfSource','#sfAuthor','#sfStatus','#sfKind','#sfPlatform'].forEach(function(sel){var el=q(sel);if(el)el.value=''});var sort=q('#sfSort');if(sort)sort.value='newest';searchRun((q('#sq')||{}).value||'',1);return}
  if(act==='tab'){location.hash='#/'+id;return}
  if(act==='chart-days'){chartDays(Number(id));return}
  if(act==='open-account'){location.hash='#/home/'+id;return}
