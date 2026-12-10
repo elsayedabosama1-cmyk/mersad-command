@@ -2805,8 +2805,6 @@ document.addEventListener('click',function(ev){
   if(!keys.length){if(msg)msg.textContent='مفيش صفحة مختارة: علّم على الصفحات اللي المنشور يروحلها الأول.';toast('اختار صفحة واحدة على الأقل',1);return}
   if(!tx2.trim()&&(!imgs||!imgs.length)&&!vid&&!((q('#cpLink')||{}).value||'').trim()){toast('اكتب نص أو ضيف صورة أو فيديو أو رابط الأول',1);return}
   if(vid&&imgs&&imgs.length){toast('فيسبوك مش بيقبل صور وفيديو في نفس المنشور: اختار واحد',1);return}
-  var lkEl=q('#cpLink'),lkVal=lkEl?String(lkEl.value||'').trim():'';
-  if(lkVal&&imgs&&imgs.length){toast('اللينك مينفعش مع صور: الصور بتحل محل كارت اللينك',1);return}
   var list=imgs?[].slice.call(imgs):[];
   var lk=((q('#cpLink')||{}).value||'').trim(),fc=((q('#cpFirst')||{}).value||'').trim(),fit=(q('#cpFit')||{}).value||'';
   if(lk&&!/^https?:\/\/[^\s]+$/i.test(lk)){toast('الرابط لازم يبدأ بـ https://',1);return}
