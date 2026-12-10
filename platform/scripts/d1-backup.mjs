@@ -28,7 +28,10 @@ function query(sql) {
 }
 
 const tables = query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
-  .map((r) => r.name);
+  .map((r) => r.name)
+  // جداول Cloudflare الداخلية (_cf_KV وأمثالها) مش قابلة للقراءة بالتوكن، وبتفشل بـSQLITE_AUTH [7500].
+  // مش جزء من بياناتنا، فبنستثنيها من العدّ بدل ما النسخة الاحتياطية تفشل كلها.
+  .filter((t) => !/^_cf_/i.test(t));
 
 const counts = {};
 for (const t of tables) {
