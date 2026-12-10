@@ -252,7 +252,7 @@ function wire(){
    fetch('/api/ai/assist',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+tok()},
     body:JSON.stringify({mode:m,text:text})}).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j}})})
     .then(function(o){if(!o.ok||o.j.ok===false){alert('غير متاح: '+(o.j.reason||o.j.error||'الخدمة مش مضبوطة'));return}
-     alert((o.j.items||[]).join('\n')||o.j.summary||'مفيش نتيجة')}).catch(function(err){alert('فشل الطلب: '+err.message)})}});
+     alert((o.j.items||[]).join(' · ')||o.j.summary||'مفيش نتيجة')}).catch(function(err){alert('فشل الطلب: '+err.message)})}});
  el('fp').addEventListener('click',function(){alert('الدخول بالبصمة مش متاح: المنصة بتدخل بلينك مباشر بس.')});
  el('msg').addEventListener('click',function(){alert('الرسائل الداخلية مش موجودة في المنصة بعد.')});
  el('bell').addEventListener('click',function(){location.href='/#/content'});
