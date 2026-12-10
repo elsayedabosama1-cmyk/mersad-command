@@ -783,6 +783,34 @@ async function ensureIntelCases(env) {
   ]);
   INTEL_CASES_READY = true;
 }
+
+let INTEL_FORENSICS_READY = false;
+async function ensureIntelForensics(env) {
+  if (INTEL_FORENSICS_READY) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS media_forensic_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, item_id INTEGER REFERENCES content_items(id) ON DELETE SET NULL,
+      source_path TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('image','video','other')),
+      sha256 TEXT NOT NULL, byte_size INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'done'
+        CHECK(status IN ('queued','done','failed')), failure TEXT, created_by INTEGER REFERENCES users(id),
+      created_at TEXT NOT NULL DEFAULT (datetime('now')), completed_at TEXT
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS media_analysis_results (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER NOT NULL REFERENCES media_forensic_jobs(id) ON DELETE CASCADE,
+      method TEXT NOT NULL, result TEXT NOT NULL, confidence REAL, limitations TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS media_forensic_reviews (
+      job_id INTEGER PRIMARY KEY REFERENCES media_forensic_jobs(id) ON DELETE CASCADE,
+      note TEXT NOT NULL, reviewed_by INTEGER REFERENCES users(id),
+      reviewed_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_forensic_jobs_item ON media_forensic_jobs(item_id)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_forensic_jobs_hash ON media_forensic_jobs(sha256)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_forensic_results_job ON media_analysis_results(job_id)')
+  ]);
+  INTEL_FORENSICS_READY = true;
+}
 let MODULES_READY = false;
 async function ensureModules(env) {
   if (MODULES_READY) return;
@@ -4056,6 +4084,62 @@ export default {
           await env.DB.prepare("UPDATE investigation_questions SET status='answered',answer=?,answered_by=?,answered_at=datetime('now') WHERE id=? AND case_id=?").bind(answer.slice(0,3000),me.id,questionId,id).run();
           await audit(env,me.email,'intel.case.answer','investigation_questions',questionId,'answered');
           return json({ok:true,id:questionId,status:'answered'});
+        }
+      }
+
+
+      // ===== فحص الوسائط: بصمة وحجم ونوع فقط، بلا حكم آلي على الأصالة =====
+      if(path.startsWith('/api/intel/forensics')){
+        await ensureIntelForensics(env);
+        if(path==='/api/intel/forensics/jobs'&&method==='GET'){
+          const rows=await env.DB.prepare(`SELECT j.id,j.item_id,j.source_path,j.kind,j.sha256,j.byte_size,j.status,j.created_at,j.completed_at,
+            u.name AS created_by_name,(SELECT count(*) FROM media_analysis_results r WHERE r.job_id=j.id) AS method_count,
+            rv.note AS review_note,rv.reviewed_at FROM media_forensic_jobs j
+            LEFT JOIN users u ON u.id=j.created_by LEFT JOIN media_forensic_reviews rv ON rv.job_id=j.id
+            ORDER BY j.id DESC LIMIT 100`).all();
+          return json({jobs:rows.results,capabilities:{sha256:true,byte_size:true,media_type:true,exif:false,perceptual_similarity:false,reverse_image_search:false},
+            limitation:'الملف يُقرأ في الذاكرة لحساب البصمة ثم يُتلف من الطلب؛ لا تُخزّن نسخة منه ولا نستنتج الأصالة من البصمة.'});
+        }
+        if(path==='/api/intel/forensics/jobs'&&method==='POST'){
+          if(!['owner','editor'].includes(me.role))return json({error:'editor permission required'},403);
+          const form=await request.formData(),file=form.get('file');
+          if(!file||typeof file.arrayBuffer!=='function')return json({error:'اختر ملف صورة أو فيديو أولاً'},400);
+          if(file.size<1||file.size>10*1024*1024)return json({error:'حجم الملف يجب ألا يتجاوز 10 ميجابايت'},413);
+          const name=String(file.name||'media').slice(0,240),type=String(file.type||'').toLowerCase();
+          const ext=name.split('.').pop().toLowerCase();
+          const kind=type.startsWith('image/')||['jpg','jpeg','png','webp','tif','tiff','heic'].includes(ext)?'image':
+            type.startsWith('video/')||['mp4','mov','mkv','avi','webm','m4v'].includes(ext)?'video':'other';
+          const bytes=await file.arrayBuffer(),digest=await crypto.subtle.digest('SHA-256',bytes);
+          const sha=[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('');
+          const itemId=Number(form.get('item_id'))||null;
+          if(itemId&&!await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first())return json({error:'المادة المرتبطة غير موجودة'},404);
+          const ins=await env.DB.prepare(`INSERT INTO media_forensic_jobs (item_id,source_path,kind,sha256,byte_size,status,created_by,completed_at)
+            VALUES (?,?,?,?,?,'done',?,datetime('now'))`).bind(itemId,name,kind,sha,file.size,me.id).run();
+          const id=ins.meta.last_row_id;
+          await env.DB.prepare(`INSERT INTO media_analysis_results (job_id,method,result,confidence,limitations)
+            VALUES (?,?,?,?,?)`).bind(id,'sha256',JSON.stringify({sha256:sha,byteSize:file.size,kind}),
+            null,'البصمة تثبت تطابق البايتات عند المقارنة فقط؛ لا تثبت صحة المحتوى أو زمنه أو مصدره. لم تُخزّن نسخة الملف.').run();
+          await audit(env,me.email,'intel.forensics.hash','media_forensic_jobs',id,kind+' '+file.size+' bytes');
+          return json({ok:true,id,sha256:sha,byte_size:file.size,kind,stored_file:false},201);
+        }
+        let fm=path.match(/^\/api\/intel\/forensics\/jobs\/(\d+)$/);
+        if(fm&&method==='GET'){
+          const id=Number(fm[1]),job=await env.DB.prepare('SELECT * FROM media_forensic_jobs WHERE id=?').bind(id).first();
+          if(!job)return json({error:'job not found'},404);
+          const results=await env.DB.prepare('SELECT method,result,confidence,limitations,created_at FROM media_analysis_results WHERE job_id=? ORDER BY id').bind(id).all();
+          const review=await env.DB.prepare('SELECT note,reviewed_by,reviewed_at FROM media_forensic_reviews WHERE job_id=?').bind(id).first();
+          return json({job,results:results.results,review});
+        }
+        fm=path.match(/^\/api\/intel\/forensics\/jobs\/(\d+)\/review$/);
+        if(fm&&method==='POST'){
+          if(!['owner','editor'].includes(me.role))return json({error:'editor permission required'},403);
+          const id=Number(fm[1]),note=String(body.note||'').trim().slice(0,2000);
+          if(!note)return json({error:'ملاحظة المراجعة مطلوبة'},400);
+          if(!await env.DB.prepare('SELECT id FROM media_forensic_jobs WHERE id=?').bind(id).first())return json({error:'job not found'},404);
+          await env.DB.prepare(`INSERT INTO media_forensic_reviews (job_id,note,reviewed_by) VALUES (?,?,?)
+            ON CONFLICT(job_id) DO UPDATE SET note=excluded.note,reviewed_by=excluded.reviewed_by,reviewed_at=datetime('now')`).bind(id,note,me.id).run();
+          await audit(env,me.email,'intel.forensics.review','media_forensic_jobs',id,'human note saved; no authenticity verdict');
+          return json({ok:true,id});
         }
       }
 
