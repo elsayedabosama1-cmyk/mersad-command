@@ -259,6 +259,9 @@ test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, pri
     }
     const advanced=await call(env,ownerToken,'/api/ai/assist',{method:'POST',body:{mode:'rewrite',text}});
     assert.equal(advanced.status,200);assert.equal(advanced.body.ok,false,'rewrite must not silently fabricate when no AI provider is configured');
+    const aiEnv={DB:env.DB,AI:{run:async()=>({response:'نسخة مقترحة للمراجعة'})}};
+    const generated=await call(aiEnv,ownerToken,'/api/ai/assist',{method:'POST',body:{mode:'rewrite',text}});
+    assert.equal(generated.body.ok,true);assert.equal(generated.body.text,'نسخة مقترحة للمراجعة');assert.match(generated.body.note,/النص الأصلي لم يتغير/);
     const prior=await call(env,ownerToken,'/api/ai/assist',{method:'POST',body:{mode:'previous_coverage',text:'شركة المحلة'}});
     assert.equal(prior.status,200);assert.equal(prior.body.source,'database');
   });
