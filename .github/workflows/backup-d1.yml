@@ -46,4 +46,4 @@ jobs:
             destinations.sql
             counts.json
             tables.txt
-          retention-days: 1
+          retention-days: 90
