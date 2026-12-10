@@ -3,6 +3,7 @@
 // سجل تدقيق، وإصدارات محتوى غير قابلة للتعديل (مفروضة في مخطط قاعدة البيانات).
 
 import { PAGE } from './ui.js';
+import { CONSOLE_HTML } from './console.js';
 
 const enc = new TextEncoder();
 // حد Cloudflare Workers لتكرارات PBKDF2 هو 100000، وأي قيمة أعلى ترفض الطلب كله.
@@ -2146,6 +2147,9 @@ export default {
 
       if (path === '/' || path === '/index.html') return new Response(PAGE, { headers: { 'content-type': 'text/html; charset=utf-8' } });
 
+      // لوحة القيادة: التخطيط المعتمد من المالك. صفحة عامة، وبياناتها من /api/console بجلسة.
+      if (path === '/console') return new Response(CONSOLE_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+
       // صفحة الرابط المباشر: لا تفعل شيئاً بنفسها، فقط تبدّل الرمز بجلسة ثم تدخل.
       if (path === '/login')
         return new Response(LOGIN_PAGE, {
@@ -2288,6 +2292,105 @@ export default {
       const me = auth.user;
 
       if (path === '/api/me' && method === 'GET') return json({ user: me, session_expires_at: me.expires_at, session_days: SESSION_DAYS });
+
+      // ===== بيانات لوحة القيادة =====
+      // كل رقم هنا مقروء من جدول حقيقي. أي قيمة مش موجودة بترجع null، والواجهة بتكتب «غير متاح».
+      if (path === '/api/console' && method === 'GET') {
+        await ensureTrack(env); await ensureModules(env);
+        const one = async (sql, ...a) => { try { return (await env.DB.prepare(sql).bind(...a).first()) || null; } catch (e) { return null; } };
+        const many = async (sql, ...a) => { try { return (await env.DB.prepare(sql).bind(...a).all()).results || []; } catch (e) { return []; } };
+        const val = async (sql, ...a) => { const r = await one(sql, ...a); if (!r) return null; const k = Object.keys(r)[0]; return r[k] == null ? null : Number(r[k]); };
+
+        const postNow = await one(`SELECT COALESCE(SUM(reactions),0) r, COALESCE(SUM(comments),0) c, COALESCE(SUM(shares),0) s, MAX(checked_at) at FROM check_latest WHERE scope='post'`);
+        const postPrev = await one(`SELECT COALESCE(SUM(prev_reactions),0) r, COALESCE(SUM(prev_comments),0) c, COALESCE(SUM(prev_shares),0) s FROM check_latest WHERE scope='post' AND prev_at IS NOT NULL`);
+        const iNow = postNow ? (Number(postNow.r) || 0) + (Number(postNow.c) || 0) + (Number(postNow.s) || 0) : null;
+        const iPrev = postPrev ? (Number(postPrev.r) || 0) + (Number(postPrev.c) || 0) + (Number(postPrev.s) || 0) : null;
+        const interDelta = iNow != null && iPrev ? Math.round(((iNow - iPrev) / iPrev) * 1000) / 10 : null;
+
+        const views = await val(`SELECT COALESCE(SUM(views),0) v FROM check_latest WHERE scope='page'`);
+        const viewsAt = await one(`SELECT MAX(checked_at) at FROM check_latest WHERE scope='page'`);
+        const cApproved = await val(`SELECT count(*) n FROM content_items WHERE status IN ('approved','published','scheduled')`);
+        const cAll = await val(`SELECT count(*) n FROM content_items`);
+        const cPub = await val(`SELECT count(*) n FROM content_items WHERE status='published'`);
+        const cDraft = await val(`SELECT count(*) n FROM content_items WHERE status='draft'`);
+        const cPend = await val(`SELECT count(*) n FROM content_items WHERE status='pending_approval'`);
+        const nNews = await val(`SELECT count(*) n FROM news_items`);
+        const nSrc = await val(`SELECT count(*) n FROM sources WHERE active=1`);
+        const nThr = await val(`SELECT count(*) n FROM threads`);
+        const nClm = await val(`SELECT count(*) n FROM claims`);
+        const nAlerts = await val(`SELECT count(*) n FROM alerts WHERE severity='urgent' AND read_at IS NULL`);
+        const alertRows = await many(`SELECT severity, title, created_at FROM alerts ORDER BY CASE severity WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, created_at DESC LIMIT 5`);
+        const dayRows = await many(`SELECT day, COALESCE(SUM(views),0) v, COALESCE(SUM(COALESCE(reactions,0)+COALESCE(comments,0)+COALESCE(shares,0)),0) i, COALESCE(SUM(comments),0) c FROM check_daily WHERE day >= date('now','-13 day') GROUP BY day ORDER BY day`);
+        const thrRows = await many(`SELECT title, item_count FROM threads WHERE title IS NOT NULL AND COALESCE(item_count,0) > 0 ORDER BY item_count DESC LIMIT 3`);
+        const thrTotal = await val(`SELECT COALESCE(SUM(item_count),0) n FROM threads`);
+
+        const topics = (thrRows || []).map((t) => ({
+          title: String(t.title || '').slice(0, 40),
+          n: Number(t.item_count) || 0,
+          pct: thrTotal ? (Number(t.item_count) || 0) / thrTotal * 100 : 0,
+        }));
+
+        return json({
+          ok: true,
+          at: now(),
+          user: { name: me.name, role: me.role },
+          kpis: [
+            { key: 'inter', label: 'نمو التفاعل', icon: '↗', value: iNow, sub: interDelta == null ? 'مفيش فحص سابق للمقارنة' : 'مقارنة بآخر فحص سابق: ' + interDelta + '%', d: interDelta },
+            { key: 'approved', label: 'خبر معتمد', icon: '✓', value: cApproved, sub: cAll == null ? 'إجمالي المحتوى غير متاح' : 'من إجمالي ' + cAll },
+            { key: 'urgent', label: 'تنبيه عاجل', icon: '!', value: nAlerts, sub: nAlerts === 0 ? 'مفيش تنبيهات عاجلة غير مقروءة' : 'أحداث محتاجة متابعة' },
+            { key: 'reach', label: 'إجمالي الوصول', icon: '◍', value: views, sub: viewsAt && viewsAt.at ? 'مشاهدات آخر فحص · ' + String(viewsAt.at).slice(0, 10) : 'مفيش قياس مشاهدات' },
+          ],
+          alerts: {
+            count: nAlerts,
+            items: (alertRows || []).map((a) => ({ sev: a.severity === 'urgent' ? 'urgent' : a.severity === 'important' ? 'imp' : a.severity === 'normal' ? 'norm' : 'low', title: a.title, at: a.created_at })),
+            note: 'جدول التنبيهات فاضي: مفيش أي تنبيه اتسجل. المنصة مش بتولّد تنبيهات تلقائيًا لسه.',
+          },
+          map: { available: false, reason: 'الأخبار مش متوسّمة بموقع، فمفيش نقاط حقيقية تتحط على الخريطة. محتاجة توسيم جغرافي للأخبار الأول.' },
+          trends: {
+            available: (dayRows || []).length > 1,
+            series: (dayRows || []).map((d) => ({ day: d.day, views: Number(d.v) || 0, inter: Number(d.i) || 0, comments: Number(d.c) || 0 })),
+            delta_pct: interDelta,
+            note: 'غير متاح: مفيش سلسلة يومية كفاية في check_daily.',
+          },
+          topics,
+          tools: [
+            { k: 'analyze', label: 'تحليل الخبر', icon: '✦', mode: 'rewrite', off: 'يحتاج مفتاح' },
+            { k: 'rumor', label: 'كشف الشائعات', icon: '⚑', mode: 'rewrite', off: 'يحتاج مفتاح' },
+            { k: 'reports', label: 'مولد التقارير', icon: '▤', mode: 'rewrite', off: 'يحتاج مفتاح' },
+            { k: 'titles', label: 'اقتراح العناوين', icon: '✎', mode: 'titles' },
+            { k: 'kw', label: 'استخراج الكلمات', icon: '⌗', mode: 'hashtags' },
+            { k: 'inter', label: 'تحليل التفاعلات', icon: '◔', href: '/#/numbers' },
+          ],
+          report: {
+            ready: cAll ? Math.round(((cPub || 0) / cAll) * 1000) / 10 : null,
+            label: 'نسبة المحتوى المنشور من إجمالي المحتوى',
+            levels: [
+              { label: 'أخبار مرصودة', value: nNews },
+              { label: 'موضوعات متجمّعة', value: nThr },
+              { label: 'مسودات بانتظار الاعتماد', value: cPend },
+              { label: 'محتوى منشور', value: cPub },
+            ],
+          },
+          knowledge: [
+            { label: 'مصدر موثوق', value: nSrc },
+            { label: 'خبر في الأرشيف', value: nNews },
+            { label: 'ادعاء مسجّل', value: nClm },
+          ],
+          modules: [
+            { k: 'home', label: 'الرئيسية', icon: '⌂', href: '/console' },
+            { k: 'intel', label: 'وحدة الاستخبارات', icon: '◉', href: '/#/intel' },
+            { k: 'content', label: 'الأخبار والمحتوى', icon: '▤', href: '/#/content' },
+            { k: 'assets', label: 'المصادر والصفحات', icon: '▦', href: '/#/assets' },
+            { k: 'tasks', label: 'المهام والمشروعات', icon: '☑', href: '/#/tasks' },
+            { k: 'claims', label: 'الشكاوى والمتابعات', icon: '☎', href: '/#/claims' },
+            { k: 'campaigns', label: 'الحملات الإعلامية', icon: '♫', soon: true },
+            { k: 'reports', label: 'التقارير والتحليلات', icon: '▥', href: '/#/numbers' },
+            { k: 'ads', label: 'الإعلانات والعملاء', icon: '◈', soon: true },
+            { k: 'users', label: 'المستخدمون والصلاحيات', icon: '⚇', href: '/#/settings' },
+            { k: 'settings', label: 'الإعدادات العامة', icon: '⚙', href: '/#/settings' },
+          ],
+        });
+      }
 
       // تخزين إعداد (زي مفتاح يوتيوب) من غير ما يرجع في الرد.
       if (path === '/api/admin/settings' && method === 'POST') {
