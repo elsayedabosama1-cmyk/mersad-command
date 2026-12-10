@@ -3,6 +3,8 @@
 // سجل تدقيق، وإصدارات محتوى غير قابلة للتعديل (مفروضة في مخطط قاعدة البيانات).
 
 import { PAGE } from './ui.js';
+import { CONSOLE_HTML } from './console.js';
+import { locate } from './geo.js';
 
 const enc = new TextEncoder();
 // حد Cloudflare Workers لتكرارات PBKDF2 هو 100000، وأي قيمة أعلى ترفض الطلب كله.
@@ -2416,6 +2418,9 @@ export default {
 
       if (path === '/' || path === '/index.html') return new Response(PAGE, { headers: { 'content-type': 'text/html; charset=utf-8' } });
 
+      // لوحة القيادة: التخطيط المعتمد من المالك. صفحة عامة، وبياناتها من /api/console بجلسة.
+      if (path === '/console') return new Response(CONSOLE_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+
       // صفحة الرابط المباشر: لا تفعل شيئاً بنفسها، فقط تبدّل الرمز بجلسة ثم تدخل.
       if (path === '/login')
         return new Response(LOGIN_PAGE, {
@@ -2683,6 +2688,147 @@ export default {
 
 
       if (path === '/api/me' && method === 'GET') return json({ user: me, session_expires_at: me.expires_at, session_days: SESSION_DAYS });
+
+      // ===== التوسيم الجغرافي للأخبار =====
+      // بيضيف أعمدة الموقع مرة واحدة، وبعدين بيوسّم دفعة من الأخبار اللي لسه من غير موقع.
+      // اللي مافيهوش اسم مكان معروف بيتسجّل geo_at بلا إحداثيات: مش بيتحط على الخريطة ولا بيتحوّل للقاهرة.
+      if (path === '/api/news/geo' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        for (const col of ['geo_name TEXT', 'geo_kind TEXT', 'geo_lat REAL', 'geo_lon REAL', 'geo_at TEXT']) {
+          try { await env.DB.prepare('ALTER TABLE news_items ADD COLUMN ' + col).run(); } catch (e) { /* موجود */ }
+        }
+        const lim = Math.max(1, Math.min(500, Number(body.limit) || 200));
+        const rows = await env.DB.prepare(
+          'SELECT id, title, body FROM news_items WHERE geo_at IS NULL ORDER BY id LIMIT ?'
+        ).bind(lim).all();
+        const list = rows.results || [];
+        let hit = 0;
+        const st = [];
+        for (const r of list) {
+          const g = locate((r.title || '') + ' ' + String(r.body || '').slice(0, 800));
+          if (g) hit++;
+          st.push(env.DB.prepare('UPDATE news_items SET geo_name=?, geo_kind=?, geo_lat=?, geo_lon=?, geo_at=? WHERE id=?')
+            .bind(g ? g.name : null, g ? g.kind : null, g ? g.lat : null, g ? g.lon : null, now(), r.id));
+        }
+        for (let i = 0; i < st.length; i += 40) await env.DB.batch(st.slice(i, i + 40));
+        const left = await env.DB.prepare('SELECT count(*) AS n FROM news_items WHERE geo_at IS NULL').first();
+        return json({ ok: true, scanned: list.length, located: hit, remaining: Number(left && left.n) || 0 });
+      }
+
+      // ===== بيانات لوحة القيادة =====
+      // كل رقم هنا مقروء من جدول حقيقي. أي قيمة مش موجودة بترجع null، والواجهة بتكتب «غير متاح».
+      if (path === '/api/console' && method === 'GET') {
+        await ensureTrack(env); await ensureModules(env);
+        const one = async (sql, ...a) => { try { return (await env.DB.prepare(sql).bind(...a).first()) || null; } catch (e) { return null; } };
+        const many = async (sql, ...a) => { try { return (await env.DB.prepare(sql).bind(...a).all()).results || []; } catch (e) { return []; } };
+        const val = async (sql, ...a) => { const r = await one(sql, ...a); if (!r) return null; const k = Object.keys(r)[0]; return r[k] == null ? null : Number(r[k]); };
+
+        const postNow = await one(`SELECT COALESCE(SUM(reactions),0) r, COALESCE(SUM(comments),0) c, COALESCE(SUM(shares),0) s, MAX(checked_at) at FROM check_latest WHERE scope='post'`);
+        const postPrev = await one(`SELECT COALESCE(SUM(prev_reactions),0) r, COALESCE(SUM(prev_comments),0) c, COALESCE(SUM(prev_shares),0) s FROM check_latest WHERE scope='post' AND prev_at IS NOT NULL`);
+        const iNow = postNow ? (Number(postNow.r) || 0) + (Number(postNow.c) || 0) + (Number(postNow.s) || 0) : null;
+        const iPrev = postPrev ? (Number(postPrev.r) || 0) + (Number(postPrev.c) || 0) + (Number(postPrev.s) || 0) : null;
+        const interDelta = iNow != null && iPrev ? Math.round(((iNow - iPrev) / iPrev) * 1000) / 10 : null;
+
+        const views = await val(`SELECT COALESCE(SUM(views),0) v FROM check_latest WHERE scope='page'`);
+        const viewsAt = await one(`SELECT MAX(checked_at) at FROM check_latest WHERE scope='page'`);
+        const cApproved = await val(`SELECT count(*) n FROM content_items WHERE status IN ('approved','published','scheduled')`);
+        const cAll = await val(`SELECT count(*) n FROM content_items`);
+        const cPub = await val(`SELECT count(*) n FROM content_items WHERE status='published'`);
+        const cDraft = await val(`SELECT count(*) n FROM content_items WHERE status='draft'`);
+        const cPend = await val(`SELECT count(*) n FROM content_items WHERE status='pending_approval'`);
+        const nNews = await val(`SELECT count(*) n FROM news_items`);
+        const nSrc = await val(`SELECT count(*) n FROM sources WHERE active=1`);
+        const nThr = await val(`SELECT count(*) n FROM threads`);
+        const nClm = await val(`SELECT count(*) n FROM claims`);
+        const nAlerts = await val(`SELECT count(*) n FROM alerts WHERE severity='urgent' AND read_at IS NULL`);
+        const alertRows = await many(`SELECT severity, title, created_at FROM alerts ORDER BY CASE severity WHEN 'urgent' THEN 0 WHEN 'important' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, created_at DESC LIMIT 5`);
+        const dayRows = await many(`SELECT day, COALESCE(SUM(views),0) v, COALESCE(SUM(COALESCE(reactions,0)+COALESCE(comments,0)+COALESCE(shares,0)),0) i, COALESCE(SUM(comments),0) c FROM check_daily WHERE day >= date('now','-13 day') GROUP BY day ORDER BY day`);
+        const thrRows = await many(`SELECT title, item_count FROM threads WHERE title IS NOT NULL AND COALESCE(item_count,0) > 0 ORDER BY item_count DESC LIMIT 3`);
+        const thrTotal = await val(`SELECT COALESCE(SUM(item_count),0) n FROM threads`);
+
+        const topics = (thrRows || []).map((t) => ({
+          title: String(t.title || '').slice(0, 40),
+          n: Number(t.item_count) || 0,
+          pct: thrTotal ? (Number(t.item_count) || 0) / thrTotal * 100 : 0,
+        }));
+
+        return json({
+          ok: true,
+          at: now(),
+          user: { name: me.name, role: me.role },
+          kpis: [
+            { key: 'inter', label: 'نمو التفاعل', icon: '↗', value: iNow, sub: interDelta == null ? 'مفيش فحص سابق للمقارنة' : 'مقارنة بآخر فحص سابق: ' + interDelta + '%', d: interDelta },
+            { key: 'approved', label: 'خبر معتمد', icon: '✓', value: cApproved, sub: cAll == null ? 'إجمالي المحتوى غير متاح' : 'من إجمالي ' + cAll },
+            { key: 'urgent', label: 'تنبيه عاجل', icon: '!', value: nAlerts, sub: nAlerts === 0 ? 'مفيش تنبيهات عاجلة غير مقروءة' : 'أحداث محتاجة متابعة' },
+            { key: 'reach', label: 'إجمالي الوصول', icon: '◍', value: views, sub: viewsAt && viewsAt.at ? 'مشاهدات آخر فحص · ' + String(viewsAt.at).slice(0, 10) : 'مفيش قياس مشاهدات' },
+          ],
+          alerts: {
+            count: nAlerts,
+            items: (alertRows || []).map((a) => ({ sev: a.severity === 'urgent' ? 'urgent' : a.severity === 'important' ? 'imp' : a.severity === 'normal' ? 'norm' : 'low', title: a.title, at: a.created_at })),
+            note: 'جدول التنبيهات فاضي: مفيش أي تنبيه اتسجل. المنصة مش بتولّد تنبيهات تلقائيًا لسه.',
+          },
+          map: await (async () => {
+            const pts = await many(`SELECT geo_name AS name, geo_kind AS kind, geo_lat AS lat, geo_lon AS lon, count(*) AS n
+                                      FROM news_items WHERE geo_lat IS NOT NULL AND geo_lon IS NOT NULL
+                                      GROUP BY geo_name, geo_kind, geo_lat, geo_lon ORDER BY n DESC LIMIT 40`);
+            const tagged = await val('SELECT count(*) n FROM news_items WHERE geo_lat IS NOT NULL');
+            const total = await val('SELECT count(*) n FROM news_items');
+            const seen = await val('SELECT count(*) n FROM news_items WHERE geo_at IS NOT NULL');
+            const points = (pts || []).map((p) => ({ name: p.name, kind: p.kind, lat: Number(p.lat), lon: Number(p.lon), n: Number(p.n) || 0 }));
+            return {
+              available: points.length > 0,
+              points,
+              tagged: tagged == null ? null : Number(tagged),
+              total: total == null ? null : Number(total),
+              scanned: seen == null ? null : Number(seen),
+              reason: points.length ? null : (seen ? 'التوسيم اشتغل بس مفيش ولا خبر فيه اسم مكان معروف لحد دلوقتي.' : 'التوسيم الجغرافي لسه ما اشتغلش على الأخبار.'),
+            };
+          })(),
+          trends: {
+            available: (dayRows || []).length > 1,
+            series: (dayRows || []).map((d) => ({ day: d.day, views: Number(d.v) || 0, inter: Number(d.i) || 0, comments: Number(d.c) || 0 })),
+            delta_pct: interDelta,
+            note: 'غير متاح: مفيش سلسلة يومية كفاية في check_daily.',
+          },
+          topics,
+          tools: [
+            { k: 'analyze', label: 'تحليل الخبر', icon: '✦', mode: 'rewrite', off: 'يحتاج مفتاح' },
+            { k: 'rumor', label: 'كشف الشائعات', icon: '⚑', mode: 'rewrite', off: 'يحتاج مفتاح' },
+            { k: 'reports', label: 'مولد التقارير', icon: '▤', mode: 'rewrite', off: 'يحتاج مفتاح' },
+            { k: 'titles', label: 'اقتراح العناوين', icon: '✎', mode: 'titles' },
+            { k: 'kw', label: 'استخراج الكلمات', icon: '⌗', mode: 'hashtags' },
+            { k: 'inter', label: 'تحليل التفاعلات', icon: '◔', href: '/#/numbers' },
+          ],
+          report: {
+            ready: cAll ? Math.round(((cPub || 0) / cAll) * 1000) / 10 : null,
+            label: 'نسبة المحتوى المنشور من إجمالي المحتوى',
+            levels: [
+              { label: 'أخبار مرصودة', value: nNews },
+              { label: 'موضوعات متجمّعة', value: nThr },
+              { label: 'مسودات بانتظار الاعتماد', value: cPend },
+              { label: 'محتوى منشور', value: cPub },
+            ],
+          },
+          knowledge: [
+            { label: 'مصدر موثوق', value: nSrc },
+            { label: 'خبر في الأرشيف', value: nNews },
+            { label: 'ادعاء مسجّل', value: nClm },
+          ],
+          modules: [
+            { k: 'home', label: 'الرئيسية', icon: '⌂', href: '/console' },
+            { k: 'intel', label: 'وحدة الاستخبارات', icon: '◉', href: '/#/intel' },
+            { k: 'content', label: 'الأخبار والمحتوى', icon: '▤', href: '/#/content' },
+            { k: 'assets', label: 'المصادر والصفحات', icon: '▦', href: '/#/assets' },
+            { k: 'tasks', label: 'المهام والمشروعات', icon: '☑', href: '/#/tasks' },
+            { k: 'claims', label: 'الشكاوى والمتابعات', icon: '☎', href: '/#/claims' },
+            { k: 'campaigns', label: 'الحملات الإعلامية', icon: '♫', soon: true },
+            { k: 'reports', label: 'التقارير والتحليلات', icon: '▥', href: '/#/numbers' },
+            { k: 'ads', label: 'الإعلانات والعملاء', icon: '◈', soon: true },
+            { k: 'users', label: 'المستخدمون والصلاحيات', icon: '⚇', href: '/#/settings' },
+            { k: 'settings', label: 'الإعدادات العامة', icon: '⚙', href: '/#/settings' },
+          ],
+        });
+      }
 
       // تخزين إعداد (زي مفتاح يوتيوب) من غير ما يرجع في الرد.
       if (path === '/api/admin/settings' && method === 'POST') {
@@ -3761,6 +3907,10 @@ export default {
         await fbTrace(env, me.email, 'parsed', 'images=' + form.getAll('images').length + ' textlen=' + String(form.get('text') || '').length);
         const destKey = String(form.get('key') || '');
         const text = String(form.get('text') || '').trim().slice(0, 6000);
+        // لينك اختياري: فيسبوك بيعمل منه كارت معاينة. مينفعش مع صور (الصور بتحل محل الكارت).
+        const linkRaw = String(form.get('link') || '').trim().slice(0, 500);
+        const link = /^https?:\/\/[^\s]+$/i.test(linkRaw) ? linkRaw : '';
+        if (linkRaw && !link) return json({ error: 'اللينك لازم يبدأ بـhttp:// أو https://' }, 400);
         const images = form.getAll('images').filter((f) => f && typeof f === 'object' && f.size > 0);
         const dest = await env.DB.prepare('SELECT * FROM destinations WHERE key = ?').bind(destKey).first();
         if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
@@ -3828,7 +3978,7 @@ export default {
             const fr = await fetch(FB_API + '/' + pid + '/feed', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify({ message: text, access_token: page.access_token }),
+              body: JSON.stringify(link ? { message: text, link, access_token: page.access_token } : { message: text, access_token: page.access_token }),
             });
             const fj = await fr.json().catch(() => ({}));
             if (!fr.ok || fj.error || !fj.id) {
@@ -3846,6 +3996,77 @@ export default {
           await fbTrace(env, me.email, 'exception', why.slice(0, 150));
           await composeFailed(env, me, dest, itemId, why, 'exception');
           return json({ error: 'تعذّر النشر: ' + why, itemId }, 502);
+        }
+      }
+
+      // ===== ريلز: نفس رفع الفيديو لكن على واجهة video_reels (٣ مراحل: start ثم رفع ثم finish) =====
+      if (path === '/api/compose/reel' && method === 'POST') {
+        if (!['owner', 'editor'].includes(me.role)) return json({ error: 'الدور ده مش مسموح له بالنشر' }, 403);
+        const destKey = url.searchParams.get('key') || '';
+        const text = String(url.searchParams.get('text') || '').slice(0, 2200);
+        const fname = String(url.searchParams.get('name') || 'reel.mp4').replace(/[\r\n"]/g, '');
+        const ftype = request.headers.get('content-type') || 'video/mp4';
+        const clen = Number(request.headers.get('content-length') || 0);
+        if (!clen) return json({ error: 'الطلب جاله بدون حجم معروف، جرّب ترفع الريل تاني.' }, 400);
+        if (clen > 95 * 1024 * 1024) return json({ error: 'الريل أكبر من ٩٥ ميجا. Cloudflare بيرفض أي طلب أكبر من ١٠٠ ميجا قبل ما يوصل للخادم.' }, 413);
+        if (!/^video\//i.test(ftype)) return json({ error: 'الريل لازم يكون ملف فيديو.' }, 400);
+        const dest = await env.DB.prepare('SELECT * FROM destinations WHERE key = ?').bind(destKey).first();
+        if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
+        if (dest.kind !== 'facebook_page') return json({ error: 'الريلز متاحة لصفحات فيسبوك بس' }, 409);
+        const target = await fbTarget(env, dest);
+        if (target.error) return json({ error: target.error }, target.status || 409);
+        const page = target.page;
+        const pid = target.pid;
+        const title = (text.split('\n')[0] || 'ريل من الصفحة').slice(0, 120);
+        const itemId = await composeItem(env, me, dest, 'reel', title, text);
+        try {
+          const st = await fetch(FB_API + '/' + pid + '/video_reels', {
+            method: 'POST',
+            body: new URLSearchParams({ upload_phase: 'start', access_token: page.access_token }),
+          });
+          const sj = await st.json().catch(() => ({}));
+          if (!st.ok || sj.error || !sj.upload_url || !sj.video_id) {
+            const why = String((sj.error && sj.error.message) || ('HTTP ' + st.status));
+            await composeFailed(env, me, dest, itemId, why, 'reel-start');
+            return json({ error: 'فيسبوك رفض بدء الريل: ' + why, itemId }, 502);
+          }
+          await fbTrace(env, me.email, 'reel-start', String(sj.video_id));
+          const up = await fetch(sj.upload_url, {
+            method: 'POST',
+            headers: { authorization: 'OAuth ' + page.access_token, offset: '0', file_size: String(clen), 'content-type': ftype },
+            body: request.body,
+            duplex: 'half',
+          });
+          const uj = await up.json().catch(() => ({}));
+          if (!up.ok || uj.success === false) {
+            const why = String((uj.debug_info && uj.debug_info.message) || (uj.error && uj.error.message) || ('HTTP ' + up.status));
+            await composeFailed(env, me, dest, itemId, why, 'reel-upload');
+            return json({ error: 'فيسبوك رفض رفع الريل: ' + why, itemId }, 502);
+          }
+          await fbTrace(env, me.email, 'reel-upload', fname);
+          const fin = await fetch(FB_API + '/' + pid + '/video_reels', {
+            method: 'POST',
+            body: new URLSearchParams({
+              upload_phase: 'finish',
+              video_id: String(sj.video_id),
+              description: text,
+              video_state: 'PUBLISHED',
+              access_token: page.access_token,
+            }),
+          });
+          const fj = await fin.json().catch(() => ({}));
+          if (!fin.ok || fj.error || fj.success === false) {
+            const why = String((fj.error && fj.error.message) || ('HTTP ' + fin.status));
+            await composeFailed(env, me, dest, itemId, why, 'reel-finish');
+            return json({ error: 'فيسبوك رفض نشر الريل: ' + why, itemId }, 502);
+          }
+          const fbUrl = 'https://www.facebook.com/reel/' + String(sj.video_id);
+          const postId = await composeDone(env, me, dest, itemId, String(sj.video_id), fbUrl, 'reel');
+          return json({ ok: true, postId, itemId, external: true, platform: 'facebook', kind: 'reel', url: fbUrl }, 201);
+        } catch (e) {
+          const why = String((e && e.message) || e);
+          await composeFailed(env, me, dest, itemId, why, 'reel-exception');
+          return json({ error: 'تعذّر نشر الريل: ' + why, itemId }, 502);
         }
       }
 
@@ -6281,7 +6502,7 @@ async function passkeyLogin(){
 }
 (async function(){
   var cur=localStorage.getItem(K);
-  if(cur&&await me(cur)){strip();say('أنت داخل بالفعل…');location.replace('/');return}
+  if(cur&&await me(cur)){strip();say('أنت داخل بالفعل…');location.replace('/console');return}
   if(!t){stop();say('الرابط ناقص أو انتهى — اطلب رابط جديد من المالك.');document.getElementById('act').innerHTML='<a href="/">رجوع لمركز القيادة</a>';return}
   try{
     var r=await fetch('/api/auth/login-link',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({t:t})});
@@ -6289,7 +6510,7 @@ async function passkeyLogin(){
     if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
     localStorage.setItem(K,j.token);strip();
     say('تم الدخول: '+(j.user&&j.user.role==='owner'?'المالك':(j.user&&j.user.name)||''));
-    location.replace('/');
+    location.replace('/console');
   }catch(e){
     stop();say('الرابط انتهى أو مش صالح — اطلب رابط جديد من المالك.');
     document.getElementById('act').innerHTML='<span style="color:#9aa8c6;font-size:12px">'+String(e.message||"").slice(0,80)+'</span>';

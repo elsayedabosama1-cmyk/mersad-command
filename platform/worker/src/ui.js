@@ -517,6 +517,8 @@ function composeView(key){
    '<label>النص</label><textarea id="cpText" rows="6" placeholder="اكتب المنشور..."></textarea>'+
    '<label>صور (لحد ١٠ صور، مجموع ٤٠ ميجا)</label><input id="cpImg" type="file" accept="image/*" multiple>'+
    '<label>فيديو (ملف واحد، لحد ٩٥ ميجا)</label><input id="cpVid" type="file" accept="video/*">'+
+   '<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input id="cpReel" type="checkbox"> انشر الفيديو كـ«ريل» (ريلز فيسبوك)</label>'+
+   '<label>لينك (اختياري، لكارت المعاينة — مينفعش مع صور)</label><input id="cpLink" type="url" placeholder="https://...">'+
    '<div class="btns"><button class="ghost" data-act="ai" data-v="titles">عناوين</button>'+
    '<button class="ghost" data-act="ai" data-v="hashtags">هاشتاجات</button>'+
    '<button class="ghost" data-act="ai" data-v="keywords">كلمات مفتاحية</button>'+
@@ -2752,6 +2754,8 @@ document.addEventListener('click',function(ev){
   if(!keys.length){if(msg)msg.textContent='مفيش صفحة مختارة: علّم على الصفحات اللي المنشور يروحلها الأول.';toast('اختار صفحة واحدة على الأقل',1);return}
   if(!tx2.trim()&&(!imgs||!imgs.length)&&!vid){toast('اكتب نص أو ضيف صورة أو فيديو الأول',1);return}
   if(vid&&imgs&&imgs.length){toast('فيسبوك مش بيقبل صور وفيديو في نفس المنشور: اختار واحد',1);return}
+  var lkEl=q('#cpLink'),lkVal=lkEl?String(lkEl.value||'').trim():'';
+  if(lkVal&&imgs&&imgs.length){toast('اللينك مينفعش مع صور: الصور بتحل محل كارت اللينك',1);return}
   var list=imgs?[].slice.call(imgs):[];
   var ck0=Date.now().toString(36)+Math.random().toString(36).slice(2,10);
   var hd={authorization:'Bearer '+token()};
@@ -2785,6 +2789,8 @@ document.addEventListener('click',function(ev){
    var ck=ck0+'-'+key,tried=false;
    function once(){
     var fd=new FormData();fd.append('key',key);fd.append('text',tx2);fd.append('ck',ck);
+    var lk=q('#cpLink'),linkV=lk?String(lk.value||'').trim():'';
+    if(linkV)fd.append('link',linkV);
     for(var i=0;i<files.length;i++)fd.append('images',files[i],files[i].name||('image'+i+'.jpg'));
     return uploadWithTimeout('/api/compose/publish',{method:'POST',headers:hd,body:fd},120000).then(parse);
    }
@@ -2794,7 +2800,9 @@ document.addEventListener('click',function(ev){
    });
   }
   function sendVideo(key){
-   return uploadWithTimeout('/api/compose/video?key='+encodeURIComponent(key)+'&text='+encodeURIComponent(tx2)+'&name='+encodeURIComponent(vid.name),{method:'POST',headers:Object.assign({'content-type':vid.type||'video/mp4'},hd),body:vid},180000).then(parse);
+   var rb=q('#cpReel'),asReel=!!(rb&&rb.checked);
+   var route=asReel?'/api/compose/reel':'/api/compose/video';
+   return uploadWithTimeout(route+'?key='+encodeURIComponent(key)+'&text='+encodeURIComponent(tx2)+'&name='+encodeURIComponent(vid.name),{method:'POST',headers:Object.assign({'content-type':vid.type||'video/mp4'},hd),body:vid},180000).then(parse);
   }
   b.disabled=true;draw();
   Promise.all(list.map(shrinkImg)).then(function(files){
