@@ -68,7 +68,7 @@ function cbor(value){
   if(value instanceof Map){const h=cborHead(5,value.size),parts=[h];for(const [k,v] of value){parts.push(cbor(k),cbor(v))}return new Uint8Array(parts.flatMap(x=>[...x]))}
   throw new Error('unsupported test CBOR value');
 }
-function joinBytes(...parts){return new Uint8Array(parts.reduce((n,x)=>n+x.length,0)).map((_,i)=>0).constructor===Uint8Array?(()=>{const out=new Uint8Array(parts.reduce((n,x)=>n+x.length,0));let p=0;for(const x of parts){out.set(x,p);p+=x.length}return out})():null}
+function joinBytes(...parts){const out=new Uint8Array(parts.reduce((n,x)=>n+x.length,0));let p=0;for(const x of parts){out.set(x,p);p+=x.length}return out}
 
 test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, privacy and deduplication', async (t) => {
   const db=new DatabaseSync(':memory:');
