@@ -35,6 +35,13 @@ const RAW = [
   ['طنطا', 'مدينة', 30.7885, 31.0019],
   ['الزقازيق', 'مدينة', 30.5877, 31.5020],
   ['المحلة الكبرى', 'مدينة', 30.9706, 31.1669],
+  ['المحلة', 'مدينة', 30.9706, 31.1669, 'المحلة الكبرى'],
+  ['كفر الزيات', 'مدينة', 30.8247, 30.8153],
+  ['زفتى', 'مدينة', 30.7142, 31.2440],
+  ['السنطة', 'مدينة', 30.7431, 31.1325],
+  ['سمنود', 'مدينة', 30.9617, 31.2411],
+  ['قطور', 'مدينة', 30.9714, 30.9561],
+  ['بسيون', 'مدينة', 30.9411, 30.8194],
   ['بنها', 'مدينة', 30.4648, 31.1848],
   ['شبرا الخيمة', 'مدينة', 30.1286, 31.2422],
   ['دمنهور', 'مدينة', 31.0341, 30.4682],
@@ -114,13 +121,28 @@ function stem(w) {
 
 const MAP = new Map();
 const MAXW = 3;
-for (const [name, kind, lat, lon] of RAW) {
-  const key = norm(name).split(' ').map(stem).join(' ');
-  if (!MAP.has(key)) MAP.set(key, { name, kind, lat, lon, weak: WEAK.has(name) });
+for (const [raw, kind, lat, lon, shown] of RAW) {
+  const key = norm(raw).split(' ').map(stem).join(' ');
+  const name = shown || raw;
+  if (!MAP.has(key)) MAP.set(key, { name, kind, lat, lon, weak: WEAK.has(raw) });
 }
 const KEYS = Array.from(MAP.keys()).sort((a, b) => b.split(' ').length - a.split(' ').length);
 
-const CUES = new Set(['محافظه', 'محافظات', 'في', 'ب', 'من', 'مركز', 'مدينه', 'حي', 'شمال', 'جنوب', 'شرق', 'غرب']);
+// حروف الجر والعطف اللي بتلزق في أول الكلمة: «بالمحلة»، «والغربية»، «لطنطا»، «فبالغربية».
+// بيرجّع كل الأشكال الممكنة للكلمة، وهل كان فيها حرف جر (ده نفسه إشارة مكان).
+function variants(w) {
+  const out = [{ s: stem(w), cue: false }];
+  let x = w;
+  if (x.length > 3 && (x[0] === 'و' || x[0] === 'ف')) { x = x.slice(1); out.push({ s: stem(x), cue: false }); }
+  if (x.length > 3 && (x[0] === 'ب' || x[0] === 'ل' || x[0] === 'ك')) {
+    let y = x.slice(1);
+    if (x[0] === 'ل' && y.startsWith('ل')) y = 'ا' + y; // «للغربية» = ل + الغربية
+    out.push({ s: stem(y), cue: x[0] === 'ب' });
+  }
+  return out;
+}
+
+const CUES = new Set(['محافظ', 'اهالي', 'اهل', 'قري', 'قريه', 'مستشفي', 'جامعه', 'محافظه', 'محافظات', 'في', 'ب', 'من', 'مركز', 'مدينه', 'حي', 'شمال', 'جنوب', 'شرق', 'غرب']);
 
 // كلمات جاية جوه هاشتاج (#الغربية) بتعتبر إشارة مكان كافية، لأن الهاشتاج نفسه ادعاء جغرافي.
 function hashtagWords(text) {
@@ -142,17 +164,20 @@ export function locate(text) {
   if (!t) return null;
   const tags = hashtagWords(text);
   const words = t.split(' ');
-  const st = words.map(stem);
+  const vs = words.map(variants);
   for (const key of KEYS) {
     const parts = key.split(' ');
     const hit = MAP.get(key);
-    for (let i = 0; i + parts.length <= st.length; i++) {
+    for (let i = 0; i + parts.length <= vs.length; i++) {
+      // الكلمة الأولى بس ممكن يكون لازق فيها حرف جر؛ الباقي لازم يطابق كما هو.
+      const first = vs[i].find((v) => v.s === parts[0]);
+      if (!first) continue;
       let ok = true;
-      for (let j = 0; j < parts.length; j++) if (st[i + j] !== parts[j]) { ok = false; break; }
+      for (let j = 1; j < parts.length; j++) if (vs[i + j][0].s !== parts[j]) { ok = false; break; }
       if (!ok) continue;
       if (hit.weak) {
         const prev = i > 0 ? words[i - 1] : '';
-        if (!CUES.has(prev) && !tags.has(st[i])) continue;
+        if (!first.cue && !CUES.has(prev) && !tags.has(first.s)) continue;
       }
       // «مصر» لوحدها = مستوى الدولة، مش نقطة على الخريطة
       return { name: hit.name, kind: hit.kind, lat: hit.lat, lon: hit.lon };
