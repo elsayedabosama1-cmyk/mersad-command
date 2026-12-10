@@ -122,10 +122,25 @@ const KEYS = Array.from(MAP.keys()).sort((a, b) => b.split(' ').length - a.split
 
 const CUES = new Set(['محافظه', 'محافظات', 'في', 'ب', 'من', 'مركز', 'مدينه', 'حي', 'شمال', 'جنوب', 'شرق', 'غرب']);
 
-// بيرجّع أول مكان قوي، أو مكان ضعيف لو قبله إشارة مكان.
+// كلمات جاية جوه هاشتاج (#الغربية) بتعتبر إشارة مكان كافية، لأن الهاشتاج نفسه ادعاء جغرافي.
+function hashtagWords(text) {
+  const set = new Set();
+  const s = String(text == null ? '' : text);
+  const re = /#([^\s#]{2,60})/g;
+  let m;
+  while ((m = re.exec(s))) {
+    for (const w of norm(m[1].replace(/_/g, ' ')).split(' ')) {
+      if (w) set.add(stem(w));
+    }
+  }
+  return set;
+}
+
+// بيرجّع أول مكان قوي، أو مكان ضعيف لو قبله إشارة مكان أو جه جوه هاشتاج.
 export function locate(text) {
   const t = norm(text);
   if (!t) return null;
+  const tags = hashtagWords(text);
   const words = t.split(' ');
   const st = words.map(stem);
   for (const key of KEYS) {
@@ -137,7 +152,7 @@ export function locate(text) {
       if (!ok) continue;
       if (hit.weak) {
         const prev = i > 0 ? words[i - 1] : '';
-        if (!CUES.has(prev)) continue;
+        if (!CUES.has(prev) && !tags.has(st[i])) continue;
       }
       // «مصر» لوحدها = مستوى الدولة، مش نقطة على الخريطة
       return { name: hit.name, kind: hit.kind, lat: hit.lat, lon: hit.lon };
