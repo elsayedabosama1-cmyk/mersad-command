@@ -2993,6 +2993,48 @@ export default {
         return json({ ok: true, key: key });
       }
 
+      // الوجهات اللي مالهاش API (جروبات فيسبوك، الموقع، التطبيق): النشر بيحصل بره المنصة.
+      // المنصة بتسجّله عشان يبان في السجل وما يتكررش — ومفيش أي ادعاء بتكامل مش موجود.
+      const MANUAL_KINDS = ['facebook_group', 'website', 'android'];
+
+      // نص المحتوى اللي هيتنقل يدويًا. القراءة للمالك بس، ومفيش أي كتابة هنا.
+      if (path === '/api/destinations/manual-preview' && method === 'GET') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const itemId = Number(url.searchParams.get('item_id') || 0);
+        if (!itemId) return json({ error: 'item_id required' }, 400);
+        const it = await env.DB.prepare('SELECT id, title, body, status, current_version FROM content_items WHERE id = ?').bind(itemId).first();
+        if (!it) return json({ error: 'item not found' }, 404);
+        return json({ item: it });
+      }
+
+      // تسجيل نشر يدوي حصل بره المنصة: صف في posts بالحالة published وبدون external_id.
+      if (path === '/api/destinations/manual-publish' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const key = String(body.key || '').trim();
+        const itemId = Number(body.item_id || 0);
+        const link = body.url ? String(body.url).trim() : null;
+        if (!key) return json({ error: 'key required' }, 400);
+        if (!itemId) return json({ error: 'item_id required' }, 400);
+        if (link && !/^https:\/\//i.test(link)) return json({ error: 'الرابط لازم يبدأ بـhttps://' }, 400);
+        const dest = await env.DB.prepare('SELECT id, key, kind, name FROM destinations WHERE key = ?').bind(key).first();
+        if (!dest) return json({ error: 'destination not found' }, 404);
+        if (MANUAL_KINDS.indexOf(dest.kind) < 0) return json({ error: 'الوجهة دي ليها مسار نشر آلي — استخدم مسار النشر العادي' }, 400);
+        const it = await env.DB.prepare('SELECT id, current_version FROM content_items WHERE id = ?').bind(itemId).first();
+        if (!it) return json({ error: 'item not found' }, 404);
+        let r;
+        try {
+          r = await env.DB.prepare('INSERT INTO posts (item_id, destination_id, version, external_id, url, published_by, status) VALUES (?,?,?,?,?,?,?)')
+            .bind(itemId, dest.id, Number(it.current_version) || 1, null, link, me.id, 'published').run();
+        } catch (e) {
+          // قواعد قاعدة البيانات (موافقة على نفس الإصدار، المحتوى المجمّد) بترفض هنا: نرجّعها 409 واضحة مش 500.
+          const m = String((e && e.message) || e);
+          if (/requires approval|frozen/i.test(m)) return json({ error: /frozen/i.test(m) ? 'المحتوى مجمّد ومينفعش يتسجّل له نشر' : 'الوجهة دي بتتطلب موافقة على نفس إصدار المحتوى قبل تسجيل النشر' }, 409);
+          throw e;
+        }
+        await audit(env, me.email, 'content.manual_publish', 'content_items', itemId, dest.key + (link ? ' ' + link : ' بدون رابط'));
+        return json({ ok: true, id: r.meta.last_row_id, key: dest.key, url: link, at: now() });
+      }
+
       // مزامنة المحتوى الحقيقي من قاعدة المنصة المحلية ولقطات الصفحات إلى D1.
       // للمالك فقط. replace=true يستبدل كل المحتوى (التحميل الحقيقي الأول بدل بيانات البذرة)،
       // وprune=true يحذف ما ليس في الحمولة (يُستخدم لإزالة عناصر الاختبار).
