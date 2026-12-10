@@ -57,9 +57,13 @@ Last verified against branch `work/intelligence-control-tower`. This is an imple
 ## Explicitly not complete / not enabled
 
 ### Passkeys / biometric sign-in
-- The deployed Worker currently uses bearer sessions and owner login links; this is passwordless link authentication, not WebAuthn.
-- No biometric templates are collected or stored.
-- Passkey registration/assertion verification, multi-device credential management, and session revocation UI are not yet implemented. They must not be represented as available until cryptographic verification, origin/RP binding, replay protection, sign-counter handling, recovery, and tests are complete.
+- Implemented on the feature branch using native WebAuthn in the Cloudflare Worker; no Better Auth assumption and no biometric templates are collected or stored.
+- Owner/staff login page offers discoverable passkey login with user verification; registration requires a resident credential and user verification.
+- Registration accepts `none` attestation and currently supports ES256 and RS256 credential public keys.
+- Challenge checks bind the ceremony to the exact origin and RP ID, require user presence and user verification, expire after five minutes, and are single-use.
+- Assertion signatures are verified with the stored public key; authenticator counters are checked when the authenticator supplies non-zero counters.
+- Users can register multiple devices, name/revoke individual credentials, and revoke other active sessions. Existing owner login links remain as a recovery path.
+- Integration tests generate a test credential, exercise registration and signed login, reject replay, verify session revocation, and reject a revoked credential.
 
 ### Forensics beyond fingerprinting
 - EXIF, perceptual similarity, video frame analysis, and reverse-image search remain unavailable in the Worker. The existing Node/SQLite forensic library is not imported into the Worker because it depends on Node filesystem/process APIs.
@@ -71,6 +75,6 @@ Last verified against branch `work/intelligence-control-tower`. This is an imple
 
 ## Verification
 
-- Added Worker integration tests with a D1-compatible SQLite test adapter.
+- Added Worker integration tests with a D1-compatible SQLite test adapter, including a synthetic WebAuthn registration/assertion ceremony.
 - Coverage includes authorization, warning thresholds/deduplication/review, no auto-publication, graph provenance/review/merge/split, case membership and protected evidence, forensic fingerprint limitations, gap conversion, follow-up deduplication/assignment/state transitions, and search access boundaries.
 - Latest verified CI result recorded separately from deployment state. A passing CI run proves branch tests, not that the production Worker has been deployed.
