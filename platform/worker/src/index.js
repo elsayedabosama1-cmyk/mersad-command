@@ -334,6 +334,48 @@ function ytDonePage(title, note, ok) {
   return new Response(html, { status: ok ? 200 : 400, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
 }
 
+async function setSetting(env, key, value) {
+  await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)').bind(key, String(value), now()).run();
+}
+
+// توكن وصول ليوتيوب من ال-refresh token. بيخزّن التوكن القصير في app_settings عشان ما نطلبهوش كل مرة،
+// ولو جوجل رفضت (401/invalid_grant) بيسجل الحالة في مكان واحد باين من /api/youtube/oauth/status.
+async function ytAccessToken(env, opts) {
+  const refresh = await getSetting(env, 'youtube_refresh_token');
+  if (!refresh) return { ok: false, error: 'no_refresh_token' };
+  if (!opts || !opts.force) {
+    const cached = await getSetting(env, 'youtube_access_token');
+    const exp = Number(await getSetting(env, 'youtube_access_exp') || 0);
+    if (cached && exp > Math.floor(Date.now() / 1000) + 60) return { ok: true, token: cached, cached: true };
+  }
+  const cid = await getSetting(env, 'youtube_client_id');
+  const csec = await getSetting(env, 'youtube_client_secret');
+  if (!cid || !csec) return { ok: false, error: 'client_credentials_missing' };
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ client_id: cid, client_secret: csec, refresh_token: refresh, grant_type: 'refresh_token' }).toString(),
+  });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok || !j.access_token) {
+    const err = String(j.error || ('HTTP ' + r.status));
+    const prev = await getSetting(env, 'youtube_token_state');
+    let wasOk = true;
+    try { wasOk = JSON.parse(prev || '{}').ok !== false; } catch (e) {}
+    await setSetting(env, 'youtube_token_state', JSON.stringify({ ok: false, error: err, status: r.status, at: now() })).catch(() => {});
+    if (wasOk) await audit(env, 'system', 'youtube.token_fail', 'app_settings', null, err).catch(() => {});
+    return { ok: false, error: err, status: r.status };
+  }
+  await setSetting(env, 'youtube_access_token', j.access_token).catch(() => {});
+  await setSetting(env, 'youtube_access_exp', String(Math.floor(Date.now() / 1000) + (Number(j.expires_in) || 3600))).catch(() => {});
+  const prev = await getSetting(env, 'youtube_token_state');
+  let wasBad = false;
+  try { wasBad = JSON.parse(prev || '{}').ok === false; } catch (e) {}
+  await setSetting(env, 'youtube_token_state', JSON.stringify({ ok: true, at: now() })).catch(() => {});
+  if (wasBad) await audit(env, 'system', 'youtube.token_recovered', 'app_settings', null, null).catch(() => {});
+  return { ok: true, token: j.access_token };
+}
+
 const YT_CHANNEL_ID = 'UC_AaGEyOmpe8bmDF1iQDRkg';
 
 // أرقام قناة يوتيوب من YouTube Data API v3 — مفيش أي رقم تقديري: لو النداء فشل بنكتب الخطأ ومش بنلمس الأرقام القديمة.
@@ -2978,7 +3020,10 @@ export default {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
         const rt = await getSetting(env, 'youtube_refresh_token');
         const at = await getSetting(env, 'youtube_refresh_at');
-        return json({ connected: !!rt, connected_at: at || null });
+        let token = null;
+        try { token = JSON.parse((await getSetting(env, 'youtube_token_state')) || 'null'); } catch (e) {}
+        const ageDays = at ? Math.floor((Date.now() - new Date(at).getTime()) / 86400000) : null;
+        return json({ connected: !!rt, connected_at: at || null, refresh_age_days: ageDays, token_state: token });
       }
 
       // رابط الموافقة الواحد على يوتيوب (للمالك). POST عشان الكاش على الحافة ما يخزّنش الحالة.
@@ -3035,6 +3080,50 @@ export default {
         const h = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'recovery_code_hash'").first().catch(() => null);
         const u = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'recovery_code_used_at'").first().catch(() => null);
         return json({ set: !!(h && h.value), used_at: (u && u.value) || null });
+      }
+
+      // فحص توكن يوتيوب الآن (للمالك): بيحاول يجيب توكن جديد ويقول النتيجة من غير ما يطبع أي سر.
+      if (path === '/api/admin/youtube/token-check' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const r = await ytAccessToken(env, { force: true });
+        return json({ ok: !!r.ok, error: r.error || null, status: r.status || null, checked_at: now() }, r.ok ? 200 : 409);
+      }
+
+      // رفع فيديو تجريبي (للمالك). الخصوصية private ثابتة في الكود، مفيش أي طريق يرفع public من هنا.
+      if (path === '/api/admin/youtube/upload-test' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const src = String(body.url || '').trim();
+        if (!/^https:\/\//.test(src)) return json({ error: 'url required (https)' }, 400);
+        const title = String(body.title || 'اختبار مرصد').slice(0, 90);
+        const tok = await ytAccessToken(env);
+        if (!tok.ok) return json({ error: 'youtube token: ' + tok.error, token_state: 'fail' }, 409);
+        const media = await fetch(src);
+        if (!media.ok) return json({ error: 'source fetch failed HTTP ' + media.status }, 400);
+        const buf = new Uint8Array(await media.arrayBuffer());
+        if (!buf.length) return json({ error: 'empty source file' }, 400);
+        if (buf.length > 50 * 1024 * 1024) return json({ error: 'file too big for this route (max 50MB)' }, 413);
+        const mime = media.headers.get('content-type') || 'video/mp4';
+        const PRIVACY = 'private';
+        const start = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', {
+          method: 'POST',
+          headers: { authorization: 'Bearer ' + tok.token, 'content-type': 'application/json', 'x-upload-content-type': mime, 'x-upload-content-length': String(buf.length) },
+          body: JSON.stringify({ snippet: { title, description: '' }, status: { privacyStatus: PRIVACY } }),
+        });
+        if (!start.ok) {
+          const detail = (await start.text().catch(() => '')).slice(0, 300);
+          await audit(env, me.email, 'youtube.upload_fail', 'youtube', null, 'init HTTP ' + start.status).catch(() => {});
+          return json({ error: 'upload init failed HTTP ' + start.status, detail }, 502);
+        }
+        const upUrl = start.headers.get('location');
+        if (!upUrl) return json({ error: 'no upload url returned' }, 502);
+        const put = await fetch(upUrl, { method: 'PUT', headers: { 'content-type': mime, 'content-length': String(buf.length) }, body: buf });
+        const vj = await put.json().catch(() => ({}));
+        if (!put.ok) {
+          await audit(env, me.email, 'youtube.upload_fail', 'youtube', null, 'put HTTP ' + put.status).catch(() => {});
+          return json({ error: 'upload failed HTTP ' + put.status, detail: JSON.stringify(vj).slice(0, 300) }, 502);
+        }
+        await audit(env, me.email, 'youtube.upload_private', 'youtube', vj.id || null, PRIVACY).catch(() => {});
+        return json({ ok: true, id: vj.id || null, url: vj.id ? 'https://www.youtube.com/watch?v=' + vj.id : null, privacy: PRIVACY }, 201);
       }
 
       // تحديث أرقام قناة يوتيوب من الـAPI (للمالك).
@@ -6756,7 +6845,7 @@ export default {
       return;
     }
     // الكرون الدوري: الفحص من العامل نفسه، من غير أي caller خارجي.
-    ctx.waitUntil((async () => { await ensureTrack(env).catch(() => {}); await ensureCheckLatest(env).catch(() => {}); await ensureDailySnapshots(env).catch(() => {}); })().then(() => runAllJobs(env, 'cron:' + cron)).then(() => snapshotDaily(env).catch(() => {})).then(() => refreshYouTubeAsset(env).catch(() => {})).catch(() => {}));
+    ctx.waitUntil((async () => { await ensureTrack(env).catch(() => {}); await ensureCheckLatest(env).catch(() => {}); await ensureDailySnapshots(env).catch(() => {}); })().then(() => runAllJobs(env, 'cron:' + cron)).then(() => snapshotDaily(env).catch(() => {})).then(() => refreshYouTubeAsset(env).catch(() => {})).then(() => ytAccessToken(env, { force: true }).catch(() => {})).catch(() => {}));
   },
 };
 

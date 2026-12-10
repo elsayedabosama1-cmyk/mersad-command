@@ -319,3 +319,54 @@ test('تسجيل البصمة وكود الاسترجاع: المتخزن hash �
   assert.equal(db.prepare("SELECT count(*) AS n FROM app_settings WHERE key='recovery_code_used_at'").get().n,0,'الكود الجديد يرجّع الحساب قابل للاستخدام');
   assert.equal((await call(env,'','/api/auth/recovery',{method:'POST',body:{code:fresh}})).status,200);
 });
+
+test('يوتيوب: توكن الوصول بينجح وبيتكاش، الفشل بيتسجل مرة واحدة، والرفع التجريبي private إجباري', async () => {
+  const db=new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys=ON');
+  db.exec(readFileSync(new URL('../d1/001_schema.sql',import.meta.url),'utf8'));
+  db.exec('CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)');
+  const owner=Number(db.prepare("INSERT INTO users(email,name,role) VALUES('owner@test.local','Owner','owner')").run().lastInsertRowid);
+  const env={DB:new D1Database(db)};
+  const ownerToken=session(db,owner);
+
+  for(const [k,v] of [['youtube_refresh_token','rt_test'],['youtube_client_id','cid_test'],['youtube_client_secret','csec_test']]){
+    assert.equal((await call(env,ownerToken,'/api/admin/settings',{method:'POST',body:{key:k,value:v}})).status,200);
+  }
+
+  const realFetch=globalThis.fetch;
+  const uploadBodies=[];
+  globalThis.fetch=async (url,init)=>{
+    const u=String(url);
+    if(u.indexOf('https://oauth2.googleapis.com/token')===0)return new Response(JSON.stringify({access_token:'at_1',expires_in:3600}),{status:200,headers:{'content-type':'application/json'}});
+    if(u.indexOf('https://example.test/clip.mp4')===0)return new Response(new Uint8Array([1,2,3]),{status:200,headers:{'content-type':'video/mp4'}});
+    if(u.indexOf('upload/youtube/v3/videos')>-1){uploadBodies.push(JSON.parse(init.body));return new Response('',{status:200,headers:{location:'https://up.test/1'}})}
+    if(u==='https://up.test/1')return new Response(JSON.stringify({id:'vid123'}),{status:200,headers:{'content-type':'application/json'}});
+    throw new Error('unexpected fetch '+u);
+  };
+  try{
+    const check=await call(env,ownerToken,'/api/admin/youtube/token-check',{method:'POST',body:{}});
+    assert.equal(check.status,200);assert.equal(check.body.ok,true);
+    assert.equal(JSON.stringify(check.body).indexOf('at_1'),-1,'التوكن ما يرجعش في الرد');
+    assert.equal(db.prepare("SELECT value FROM app_settings WHERE key='youtube_access_token'").get().value,'at_1');
+
+    const up=await call(env,ownerToken,'/api/admin/youtube/upload-test',{method:'POST',body:{url:'https://example.test/clip.mp4',title:'اختبار'}});
+    assert.equal(up.status,201);
+    assert.equal(up.body.privacy,'private');
+    assert.equal(uploadBodies.length,1);
+    assert.equal(uploadBodies[0].status.privacyStatus,'private','الخصوصية لازم تتبعت private في الطلب نفسه');
+    assert.equal(db.prepare("SELECT count(*) AS n FROM audit_log WHERE action='youtube.upload_private'").get().n,1);
+
+    globalThis.fetch=async()=>new Response(JSON.stringify({error:'invalid_grant'}),{status:400,headers:{'content-type':'application/json'}});
+    const bad=await call(env,ownerToken,'/api/admin/youtube/token-check',{method:'POST',body:{}});
+    assert.equal(bad.status,409);assert.equal(bad.body.error,'invalid_grant');
+    assert.match(db.prepare("SELECT value FROM app_settings WHERE key='youtube_token_state'").get().value,/invalid_grant/);
+    const again=await call(env,ownerToken,'/api/admin/youtube/token-check',{method:'POST',body:{}});
+    assert.equal(again.status,409);
+    assert.equal(db.prepare("SELECT count(*) AS n FROM audit_log WHERE action='youtube.token_fail'").get().n,1,'الفشل المتكرر ما يعملش ضوضاء في السجل');
+
+    const status=await call(env,ownerToken,'/api/youtube/oauth/status');
+    assert.equal(status.body.connected,true);
+    assert.equal(status.body.token_state.ok,false);
+    assert.equal(JSON.stringify(status.body).indexOf('rt_test'),-1,'الـrefresh token ما يظهرش');
+  }finally{globalThis.fetch=realFetch}
+});
