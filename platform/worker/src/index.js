@@ -653,6 +653,41 @@ const INTEL_MODULES = [
 // ===== جداول الوحدات =====
 // D1 لا يدعم CREATE TRIGGER، والقواعد الحقيقية في الشيفرة. هذه الجداول تُنشأ عند أول
 // طلب في كل نسخة من العامل، فلا تحتاج خطوة نشر يدوية.
+let INTEL_WARNINGS_READY = false;
+async function ensureIntelWarnings(env) {
+  if (INTEL_WARNINGS_READY) return;
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS intel_topics (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT NOT NULL UNIQUE, title TEXT NOT NULL,
+      keywords TEXT NOT NULL DEFAULT '', active INTEGER NOT NULL DEFAULT 1,
+      created_by TEXT NOT NULL, created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS intel_topic_items (
+      topic_id INTEGER NOT NULL REFERENCES intel_topics(id) ON DELETE CASCADE,
+      item_id INTEGER NOT NULL REFERENCES content_items(id) ON DELETE CASCADE,
+      linked_by TEXT NOT NULL, linked_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY(topic_id,item_id)
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS early_warnings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, topic_id INTEGER NOT NULL REFERENCES intel_topics(id),
+      level TEXT NOT NULL CHECK(level IN ('LOW','MEDIUM','HIGH','CRITICAL')),
+      score REAL NOT NULL, confidence REAL NOT NULL, headline TEXT NOT NULL,
+      dedupe_key TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'pending_review' CHECK(status IN ('pending_review','confirmed','dismissed')),
+      reviewed_by TEXT, reviewed_at TEXT, review_note TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS warning_evidence (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, warning_id INTEGER NOT NULL REFERENCES early_warnings(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL, ref TEXT, detail TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_topic_items_item ON intel_topic_items(item_id)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS early_warnings_status ON early_warnings(status,created_at)'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS warning_evidence_warning ON warning_evidence(warning_id)')
+  ]);
+  INTEL_WARNINGS_READY = true;
+}
 let MODULES_READY = false;
 async function ensureModules(env) {
   if (MODULES_READY) return;
@@ -3614,6 +3649,109 @@ export default {
         await env.DB.prepare('DELETE FROM destinations WHERE id = ?').bind(id).run();
         await audit(env, me.email, 'destination.delete', 'destinations', id, dest.key);
         return json({ ok: true, deleted: id });
+      }
+
+      // ===== الإنذار المبكر: موضوعات موثقة + خط أساس + أدلة + مراجعة بشرية =====
+      if (path.startsWith('/api/intel/warnings') || path.startsWith('/api/intel/topics')) {
+        await ensureIntelWarnings(env);
+        if (path === '/api/intel/topics' && method === 'GET') {
+          const { results } = await env.DB.prepare(`SELECT t.*,
+            (SELECT count(*) FROM intel_topic_items ti WHERE ti.topic_id=t.id) AS item_count
+            FROM intel_topics t ORDER BY t.id DESC`).all();
+          return json({ topics: results });
+        }
+        if (path === '/api/intel/topics' && method === 'POST') {
+          if (me.role !== 'owner' && me.role !== 'editor') return json({error:'editor permission required'},403);
+          const title=String(body.title||'').trim(), slug=String(body.slug||'').trim().toLowerCase();
+          if(!title||!slug||!/^[a-z0-9-]{2,80}$/.test(slug)) return json({error:'title and valid slug are required'},400);
+          try {
+            const r=await env.DB.prepare('INSERT INTO intel_topics (slug,title,keywords,created_by) VALUES (?,?,?,?)')
+              .bind(slug,title.slice(0,180),String(body.keywords||'').slice(0,500),me.email).run();
+            await audit(env,me.email,'intel.topic.create','intel_topics',r.meta.last_row_id,title);
+            return json({ok:true,id:r.meta.last_row_id},201);
+          } catch(e) { return json({error:'تعذر إنشاء الموضوع؛ ربما الاسم المختصر مستخدم بالفعل'},409); }
+        }
+        if ((m=path.match(/^\/api\/intel\/topics\/(\d+)\/items$/)) && method==='POST') {
+          if(me.role!=='owner'&&me.role!=='editor') return json({error:'editor permission required'},403);
+          const topicId=Number(m[1]), itemId=Number(body.item_id);
+          const topic=await env.DB.prepare('SELECT id FROM intel_topics WHERE id=? AND active=1').bind(topicId).first();
+          const item=await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first();
+          if(!topic||!item) return json({error:'topic or content item not found'},404);
+          await env.DB.prepare('INSERT OR IGNORE INTO intel_topic_items (topic_id,item_id,linked_by) VALUES (?,?,?)').bind(topicId,itemId,me.email).run();
+          await audit(env,me.email,'intel.topic.link','intel_topic_items',topicId,'item '+itemId);
+          return json({ok:true,topic_id:topicId,item_id:itemId});
+        }
+        if (path === '/api/intel/warnings' && method === 'GET') {
+          const status=url.searchParams.get('status')||'pending_review';
+          const valid=['pending_review','confirmed','dismissed','all'];
+          if(!valid.includes(status)) return json({error:'invalid status'},400);
+          const where=status==='all'?'':'WHERE w.status=?';
+          const args=status==='all'?[]:[status];
+          const {results}=await env.DB.prepare(`SELECT w.*,t.title AS topic_title,
+            (SELECT count(*) FROM warning_evidence e WHERE e.warning_id=w.id) AS evidence_count
+            FROM early_warnings w JOIN intel_topics t ON t.id=w.topic_id ${where}
+            ORDER BY w.created_at DESC LIMIT 100`).bind(...args).all();
+          const counts=await env.DB.prepare("SELECT status,count(*) AS n FROM early_warnings GROUP BY status").all();
+          const reviewed=counts.results.filter(x=>x.status!=='pending_review').reduce((n,x)=>n+Number(x.n),0);
+          const confirmed=Number((counts.results.find(x=>x.status==='confirmed')||{}).n||0);
+          return json({warnings:results,counts:counts.results,accuracy:reviewed?Math.round(confirmed/reviewed*100):null,reviewed});
+        }
+        if ((m=path.match(/^\/api\/intel\/warnings\/(\d+)\/evidence$/)) && method==='GET') {
+          const {results}=await env.DB.prepare('SELECT kind,ref,detail,created_at FROM warning_evidence WHERE warning_id=? ORDER BY id').bind(Number(m[1])).all();
+          return json({evidence:results});
+        }
+        if (path === '/api/intel/warnings/scan' && method === 'POST') {
+          if(me.role!=='owner'&&me.role!=='editor') return json({error:'editor permission required'},403);
+          const topicId=Number(body.topic_id), hours=Math.min(168,Math.max(1,Number(body.window_hours)||24));
+          const topic=await env.DB.prepare('SELECT * FROM intel_topics WHERE id=? AND active=1').bind(topicId).first();
+          if(!topic) return json({error:'topic not found'},404);
+          const recent=await env.DB.prepare(`SELECT count(DISTINCT ci.id) AS items,
+            count(DISTINCT COALESCE(NULLIF(ci.source_name,''),ci.source_url)) AS sources
+            FROM intel_topic_items ti JOIN content_items ci ON ci.id=ti.item_id
+            WHERE ti.topic_id=? AND ci.observed_at>=datetime('now',?)`).bind(topicId,'-'+hours+' hours').first();
+          const baseline=await env.DB.prepare(`SELECT count(DISTINCT ci.id) AS items
+            FROM intel_topic_items ti JOIN content_items ci ON ci.id=ti.item_id
+            WHERE ti.topic_id=? AND ci.observed_at>=datetime('now',?) AND ci.observed_at<datetime('now',?)`)
+            .bind(topicId,'-'+(hours*8)+' hours','-'+hours+' hours').first();
+          const baselineDaily=Math.round((Number(baseline.items||0)/7)*10)/10;
+          const ratio=Math.round((Number(recent.items||0)/Math.max(baselineDaily,1))*10)/10;
+          if(Number(recent.items||0)<5) return json({raised:false,reason:'insufficient_evidence',signals:{items:recent.items,sources:recent.sources,baseline_daily:baselineDaily}});
+          if(baselineDaily<1) return json({raised:false,reason:'baseline_too_thin',signals:{items:recent.items,sources:recent.sources,baseline_daily:baselineDaily}});
+          let level=null;
+          if(ratio>=4&&Number(recent.sources)>=3) level='CRITICAL';
+          else if(ratio>=3) level='HIGH'; else if(ratio>=2) level='MEDIUM'; else if(ratio>=1.5) level='LOW';
+          if(!level) return json({raised:false,reason:'below_threshold',signals:{items:recent.items,sources:recent.sources,baseline_daily:baselineDaily,ratio}});
+          const confidence=Math.round(Math.min(.9,.4+.1*Math.min(Number(recent.sources),3)+.05*Math.min(Math.floor(Number(recent.items)/2),4))*100)/100;
+          const day=new Date().toISOString().slice(0,10), dedupe='topic:'+topicId+':'+day;
+          const headline=topic.title+': '+recent.items+' مادة خلال '+hours+' ساعة ('+ratio+'× المعتاد) من '+recent.sources+' مصدر';
+          try {
+            const ins=await env.DB.prepare("INSERT INTO early_warnings (topic_id,level,score,confidence,headline,dedupe_key) VALUES (?,?,?,?,?,?)")
+              .bind(topicId,level,ratio,confidence,headline,dedupe).run();
+            const wid=ins.meta.last_row_id;
+            await env.DB.batch([
+              env.DB.prepare('INSERT INTO warning_evidence (warning_id,kind,ref,detail) VALUES (?,?,?,?)').bind(wid,'volume',String(topicId),recent.items+' مادة خلال '+hours+' ساعة؛ خط الأساس '+baselineDaily+' يومياً'),
+              env.DB.prepare('INSERT INTO warning_evidence (warning_id,kind,ref,detail) VALUES (?,?,?,?)').bind(wid,'sources',String(topicId),recent.sources+' مصدر مختلف'),
+              env.DB.prepare('INSERT INTO warning_evidence (warning_id,kind,ref,detail) VALUES (?,?,?,?)').bind(wid,'threshold','ratio',ratio+'× المعدل؛ المستوى '+level)
+            ]);
+            await audit(env,me.email,'intel.warning.created','early_warnings',wid,headline);
+            return json({raised:true,warning:{id:wid,level,confidence,headline,score:ratio},signals:{items:recent.items,sources:recent.sources,baseline_daily:baselineDaily}});
+          } catch(e) {
+            if(String(e.message||e).toLowerCase().includes('unique')) return json({raised:false,reason:'already_raised_today'});
+            throw e;
+          }
+        }
+        if ((m=path.match(/^\/api\/intel\/warnings\/(\d+)\/review$/)) && method==='POST') {
+          if(me.role!=='owner'&&me.role!=='editor') return json({error:'editor permission required'},403);
+          const id=Number(m[1]), decision=String(body.decision||'');
+          if(!['confirmed','dismissed'].includes(decision)) return json({error:'decision must be confirmed or dismissed'},400);
+          const row=await env.DB.prepare("SELECT id,status FROM early_warnings WHERE id=?").bind(id).first();
+          if(!row) return json({error:'warning not found'},404);
+          if(row.status!=='pending_review') return json({error:'warning already reviewed'},409);
+          await env.DB.prepare("UPDATE early_warnings SET status=?,reviewed_by=?,reviewed_at=datetime('now'),review_note=? WHERE id=? AND status='pending_review'")
+            .bind(decision,me.email,String(body.note||'').slice(0,1000)||null,id).run();
+          await audit(env,me.email,'intel.warning.review','early_warnings',id,decision);
+          return json({ok:true,id,status:decision,reviewed_by:me.email});
+        }
       }
 
       // ===== المركز الاستخباراتي =====
