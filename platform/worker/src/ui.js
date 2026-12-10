@@ -991,6 +991,26 @@ function intel(){
    '<span class="chip">'+ar(d.stats.comments)+' تعليق</span></div>'+
    '<div class="sub" style="margin-top:6px">آخر تحديث للبيانات: '+(d.generated_at?fmt(d.generated_at):'غير متاح')+'</div></div>';
 
+  // لقطة تشغيلية من نفس استجابة D1؛ لا نعرض تحذيرات تنبؤية قبل وجود محرك أدلة ومراجعة معتمد.
+  var pendingClaims=(d.claims.byStatus||[]).reduce(function(n,x){
+   return n+(['verified','supported'].indexOf(String(x.status||''))<0?(Number(x.n)||0):0);
+  },0);
+  var pendingRights=(d.rights||[]).filter(function(x){return x.status!=='cleared'&&x.status!=='denied'}).length;
+  var inactiveSources=(d.sources||[]).filter(function(x){return !Number(x.active)}).length;
+  s+='<section class="card"><div style="font-weight:700">مؤشرات التشغيل المباشرة</div>'+
+   '<div class="grid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;margin-top:10px">'+
+   '<div class="it"><div class="sub">مصادر نشطة</div><div style="font-size:22px;font-weight:700">'+ar(d.stats.sources_on||0)+' / '+ar(d.stats.sources||0)+'</div><div class="sub">'+ar(inactiveSources)+' متوقفة</div></div>'+
+   '<div class="it"><div class="sub">مواد مرصودة</div><div style="font-size:22px;font-weight:700">'+ar(d.stories.length)+'</div><div class="sub">في قائمة الرادار الحالية</div></div>'+
+   '<div class="it"><div class="sub">ادعاءات تحتاج مراجعة</div><div style="font-size:22px;font-weight:700">'+ar(pendingClaims)+'</div><div class="sub">غير محسومة وفق الحالة المسجلة</div></div>'+
+   '<div class="it"><div class="sub">حقوق تحتاج مراجعة</div><div style="font-size:22px;font-weight:700">'+ar(pendingRights)+'</div><div class="sub">من سجل الحقوق الحالي</div></div>'+
+   '<div class="it"><div class="sub">مهام مفتوحة</div><div style="font-size:22px;font-weight:700">'+ar(d.stats.tasks||0)+'</div><div class="sub">مسجلة في قاعدة البيانات</div></div></div>'+
+   '<div class="btns" style="margin-top:10px">'+
+   '<button class="ghost" data-act="tab" data-id="watch">الرصد والتتبع</button>'+
+   '<button class="ghost" data-act="tab" data-id="claims">مراجعة الادعاءات</button>'+
+   '<button class="ghost" data-act="tab" data-id="rights">مراجعة الحقوق</button>'+
+   '<button class="ghost" data-act="tab" data-id="tasks">المهام المفتوحة</button></div>'+
+   '<div class="sub" style="margin-top:7px">المؤشرات محسوبة من البيانات المسجلة وقت فتح الصفحة؛ لا تمثل تنبؤًا أو تقييمًا آليًا للمصداقية.</div></section>';
+
   s+='<details class="card" open><summary>رادار القصص ('+ar(d.stories.length)+')</summary>';
   if(!d.stories.length)s+='<div class="empty">لا قصص في الرصد.</div>';
   d.stories.forEach(function(x){
