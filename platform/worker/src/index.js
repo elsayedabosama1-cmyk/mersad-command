@@ -4213,6 +4213,17 @@ export default {
           }
           return json({ok:true,window_hours:hours,created,skipped,baseline:'approved_or_published_content'});
         }
+
+        let gm=path.match(/^\/api\/intel\/gaps\/(\d+)\/dismiss$/);
+        if(gm&&method==='POST'){
+          if(!canManageIntel)return json({error:'editor permission required'},403);
+          const id=Number(gm[1]),gap=await env.DB.prepare("SELECT id,status FROM intel_coverage_gaps WHERE id=?").bind(id).first();
+          if(!gap)return json({error:'gap not found'},404);
+          if(gap.status!=='open')return json({error:'gap already closed'},409);
+          await env.DB.prepare("UPDATE intel_coverage_gaps SET status='dismissed',converted_at=datetime('now') WHERE id=? AND status='open'").bind(id).run();
+          await audit(env,me.email,'intel.gap.dismiss','intel_coverage_gaps',id,String(body.note||'dismissed').slice(0,300));
+          return json({ok:true,id,status:'dismissed'});
+        }
         let gm=path.match(/^\/api\/intel\/gaps\/(\d+)\/convert$/);
         if(gm&&method==='POST'){
           if(!canManageIntel)return json({error:'editor permission required'},403);
@@ -4221,11 +4232,12 @@ export default {
           const gap=await env.DB.prepare("SELECT * FROM intel_coverage_gaps WHERE id=? AND status='open'").bind(gapId).first();
           if(!gap)return json({error:'gap not found or already closed'},409);
           const reason='coverage_gap:'+gapId;
-          const ins=await env.DB.prepare(`INSERT INTO intel_followup_tasks (gap_id,kind,body,reason,created_by)
-            VALUES (?,?,?,?,?) ON CONFLICT(item_id,kind,body) DO NOTHING`).bind(gapId,kind,taskBody,reason,me.id).run();
+          const prior=await env.DB.prepare('SELECT id FROM intel_followup_tasks WHERE gap_id=? AND kind=? AND body=?').bind(gapId,kind,taskBody).first();
+          let taskId=prior?prior.id:null;
+          if(!prior){const ins=await env.DB.prepare('INSERT INTO intel_followup_tasks (gap_id,kind,body,reason,created_by) VALUES (?,?,?,?,?)').bind(gapId,kind,taskBody,reason,me.id).run();taskId=ins.meta.last_row_id;}
           await env.DB.prepare("UPDATE intel_coverage_gaps SET status='converted',converted_at=datetime('now') WHERE id=? AND status='open'").bind(gapId).run();
-          await audit(env,me.email,'intel.gap.convert','intel_coverage_gaps',gapId,kind);
-          return json({ok:true,gap_id:gapId,task_id:ins.meta.last_row_id||null});
+          await audit(env,me.email,'intel.gap.convert','intel_coverage_gaps',gapId,kind+' task '+taskId);
+          return json({ok:true,gap_id:gapId,task_id:taskId,duplicate:!!prior});
         }
         if(path==='/api/intel/followups'&&method==='GET'){
           const status=url.searchParams.get('status')||'open';
@@ -4247,10 +4259,11 @@ export default {
           if(itemId&&!await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first())return json({error:'item not found'},404);
           if(gapId&&!await env.DB.prepare('SELECT id FROM intel_coverage_gaps WHERE id=?').bind(gapId).first())return json({error:'gap not found'},404);
           const reason=event+':'+String(body.event_ref||'').slice(0,180);
-          const ins=await env.DB.prepare(`INSERT INTO intel_followup_tasks (item_id,gap_id,kind,body,reason,created_by)
-            VALUES (?,?,?,?,?,?) ON CONFLICT(item_id,kind,body) DO NOTHING`).bind(itemId,gapId,kind,taskBody,reason,me.id).run();
-          await audit(env,me.email,'intel.followup.create','intel_followup_tasks',ins.meta.last_row_id,reason);
-          return json({ok:true,id:ins.meta.last_row_id||null,duplicate:ins.meta.changes===0},201);
+          const prior=await env.DB.prepare('SELECT id FROM intel_followup_tasks WHERE COALESCE(item_id,0)=COALESCE(?,0) AND COALESCE(gap_id,0)=COALESCE(?,0) AND kind=? AND body=?').bind(itemId,gapId,kind,taskBody).first();
+          let taskId=prior?prior.id:null;
+          if(!prior){const ins=await env.DB.prepare('INSERT INTO intel_followup_tasks (item_id,gap_id,kind,body,reason,created_by) VALUES (?,?,?,?,?,?)').bind(itemId,gapId,kind,taskBody,reason,me.id).run();taskId=ins.meta.last_row_id;}
+          await audit(env,me.email,'intel.followup.create','intel_followup_tasks',taskId,reason);
+          return json({ok:true,id:taskId,duplicate:!!prior},201);
         }
         gm=path.match(/^\/api\/intel\/followups\/(\d+)\/(assign|advance)$/);
         if(gm&&method==='POST'){
