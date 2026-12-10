@@ -47,3 +47,7 @@ database_id = "87f5dbf1-78ff-4744-a5b7-2094a965e073"
 
 [env.staging.observability]
 enabled = true
+
+# الكرون مقفول صراحةً على staging: من غير السطرين دول wrangler بينسخ كرون الإنتاج للبيئة التجريبية.
+[env.staging.triggers]
+crons = []
