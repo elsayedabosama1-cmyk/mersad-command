@@ -108,6 +108,11 @@ test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, pri
     const clientHash=new Uint8Array(await webcrypto.subtle.digest('SHA-256',clientRaw));
     const signed=joinBytes(authData,clientHash);
     const signature=new Uint8Array(await webcrypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keyPair.privateKey,signed));
+    const wrongClient=new TextEncoder().encode(JSON.stringify({type:'webauthn.get',challenge:options.body.challenge,origin:'https://attacker.example',crossOrigin:false}));
+    const wrongHash=new Uint8Array(await webcrypto.subtle.digest('SHA-256',wrongClient));
+    const wrongSig=new Uint8Array(await webcrypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keyPair.privateKey,joinBytes(authData,wrongHash)));
+    const wrongOrigin=await call(env,'','/api/auth/passkeys/login/verify',{method:'POST',body:{credential:{id:b64url(credentialId),rawId:b64url(credentialId),type:'public-key',response:{clientDataJSON:b64url(wrongClient),authenticatorData:b64url(authData),signature:b64url(wrongSig)}}}});
+    assert.equal(wrongOrigin.status,401,'origin binding must reject cross-origin assertions');
     const assertion={credential:{id:b64url(credentialId),rawId:b64url(credentialId),type:'public-key',response:{
       clientDataJSON:b64url(clientRaw),authenticatorData:b64url(authData),signature:b64url(signature),userHandle:b64url(new TextEncoder().encode(String(owner)))}}};
     r=await call(env,'','/api/auth/passkeys/login/verify',{method:'POST',body:assertion});
