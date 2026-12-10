@@ -2634,10 +2634,10 @@ export default {
           const cose=decodeCbor(authData.slice(55+idLength)).value,{algorithm,jwk}=coseToJwk(cose);
           const label=String(body.label||'جهاز جديد').trim().slice(0,80)||'جهاز جديد';
           const transports=Array.isArray(response.transports)?response.transports.filter(x=>['usb','nfc','ble','internal','hybrid'].includes(x)).join(','):'';
-          await env.DB.prepare('INSERT INTO passkey_credentials (credential_id,user_id,public_key,algorithm,sign_count,transports,label) VALUES (?,?,?,?,?,?,?)')
-            .bind(credentialId,me.id,JSON.stringify(jwk),algorithm,rp.signCount,transports,label).run();
           const consumed=await env.DB.prepare("UPDATE passkey_challenges SET consumed_at=datetime('now') WHERE challenge=? AND consumed_at IS NULL").bind(challenge.challenge).run();
           if(Number(consumed.meta.changes)!==1)return json({error:'challenge already consumed'},401);
+          await env.DB.prepare('INSERT INTO passkey_credentials (credential_id,user_id,public_key,algorithm,sign_count,transports,label) VALUES (?,?,?,?,?,?,?)')
+            .bind(credentialId,me.id,JSON.stringify(jwk),algorithm,rp.signCount,transports,label).run();
           await audit(env,me.email,'auth.passkey_register','passkey_credentials',credentialId.slice(0,14),label);
           return json({ok:true,label,credential_id:credentialId.slice(0,14)},201);
         }catch(e){return json({error:'Passkey registration failed: '+String(e.message||e)},400)}
