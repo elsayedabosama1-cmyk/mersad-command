@@ -1,0 +1,29 @@
+name: owner entry (temporary)
+on:
+  workflow_dispatch:
+    inputs:
+      token_hash:
+        description: sha256 hex of the ml_ login link
+        required: true
+      label:
+        description: label for the link row
+        required: false
+        default: recovery
+jobs:
+  mint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: insert the link row for the owner
+        working-directory: platform/worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TH: ${{ inputs.token_hash }}
+          LB: ${{ inputs.label }}
+        run: |
+          set -e
+          test -n "$CLOUDFLARE_API_TOKEN"
+          case "$TH" in *[!0-9a-f]*) echo "bad hash"; exit 1;; esac
+          test ${#TH} -eq 64
+          npx --yes wrangler@3 d1 execute mirsad_db --remote --command "INSERT INTO login_links (token_hash,user_id,label,created_at) SELECT '$TH', id, '$LB', datetime('now') FROM users WHERE role='owner' AND active=1 ORDER BY id LIMIT 1"
+          npx --yes wrangler@3 d1 execute mirsad_db --remote --command "SELECT id,label,created_at,revoked_at,use_count FROM login_links WHERE token_hash='$TH'"
