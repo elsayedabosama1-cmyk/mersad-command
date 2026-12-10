@@ -1,7 +1,7 @@
 name: deploy media-command-center
 on:
   push:
-    branches: [platform-dev]
+    branches: [main]
     paths:
       - 'platform/worker/**'
       - '.github/workflows/deploy-platform.yml'
