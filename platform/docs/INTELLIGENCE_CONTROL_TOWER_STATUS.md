@@ -4,6 +4,8 @@ Last verified against branch `work/intelligence-control-tower`. This is an imple
 
 ## Implemented on the feature branch
 
+- Updated the control-tower registry to 37 operational modules, with live/off states kept explicit rather than presenting dependency-blocked units as active.
+
 ### Early warning
 - D1-backed topic creation and content-item linking.
 - Spike scan compares a recent window with the preceding seven-window baseline.
@@ -77,4 +79,4 @@ Last verified against branch `work/intelligence-control-tower`. This is an imple
 
 - Added Worker integration tests with a D1-compatible SQLite test adapter, including a synthetic WebAuthn registration/assertion ceremony.
 - Coverage includes authorization, warning thresholds/deduplication/review, no auto-publication, graph provenance/review/merge/split, case membership and protected evidence, forensic fingerprint limitations, gap conversion, follow-up deduplication/assignment/state transitions, and search access boundaries.
-- Latest verified CI on commit `0291272`: 167 tests passed, 0 failed; both `Check` and `Platform checks` workflows completed successfully. A passing CI run proves branch tests, not that the production Worker has been deployed.
+- Latest verified CI on commit `4bc736c`: 167 tests passed, 0 failed; both `Check` and `Platform checks` workflows completed successfully. A passing CI run proves branch tests, not that the production Worker has been deployed.
