@@ -4033,8 +4033,7 @@ export default {
         const text = String(form.get('text') || '').trim().slice(0, 6000);
         const link = String(form.get('link') || '').trim().slice(0, 2000);
         if (link && !/^https?:\/\/\S+$/i.test(link)) return json({ error: 'الرابط لازم يبدأ بـ https://' }, 400);
-        const firstComment = String(form.get('first_comment') || '').trim().slice(0, 8000);
-        const images = form.getAll('images').filter((f) => f && typeof f === 'object' && f.size > 0);
+        const firstComment = String(form.get('first_comment') || '').trim().slice(0, 8000);        const images = form.getAll('images').filter((f) => f && typeof f === 'object' && f.size > 0);
         const dest = await env.DB.prepare('SELECT * FROM destinations WHERE key = ?').bind(destKey).first();
         if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
         if (dest.kind !== 'facebook_page') return json({ error: 'الإنشاء المباشر متاح لصفحات فيسبوك بس' }, 409);
@@ -4101,8 +4100,7 @@ export default {
             const fr = await fetch(FB_API + '/' + pid + '/feed', {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
-              body: JSON.stringify(Object.assign({ message: text, access_token: page.access_token }, link ? { link } : {})),
-            });
+              body: JSON.stringify(Object.assign({ message: text, access_token: page.access_token }, link ? { link } : {})),            });
             const fj = await fr.json().catch(() => ({}));
             if (!fr.ok || fj.error || !fj.id) {
               const why = String((fj.error && fj.error.message) || ('HTTP ' + fr.status));

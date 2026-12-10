@@ -553,8 +553,7 @@ function composeView(key){
    '<button class="ghost" data-act="ai" data-v="duplicates">كشف تشابه</button>'+
    '<button class="ghost" data-act="ai" data-v="previous_coverage">تغطيات سابقة</button>'+
    '<button class="ghost" data-act="ai" data-v="reel">تصور ريل</button>'+
-   '<button class="ghost" data-act="ai" data-v="infographic">تصور إنفوجراف</button></div>'+
-   '<div class="sub" id="cpAi" style="margin-top:6px"></div>'+
+   '<button class="ghost" data-act="ai" data-v="infographic">تصور إنفوجراف</button></div>'+   '<div class="sub" id="cpAi" style="margin-top:6px"></div>'+
    '<div class="sec">الصفحات</div>'+
    '<div class="sub">علّم على الصفحات اللي المنشور يروحلها. كل صفحة بتتسجل لوحدها، والنشر بيمشي صفحة صفحة.</div>'+
    '<div id="cpPages">'+pgs+'</div>'+
@@ -2805,6 +2804,8 @@ document.addEventListener('click',function(ev){
   if(!keys.length){if(msg)msg.textContent='مفيش صفحة مختارة: علّم على الصفحات اللي المنشور يروحلها الأول.';toast('اختار صفحة واحدة على الأقل',1);return}
   if(!tx2.trim()&&(!imgs||!imgs.length)&&!vid&&!((q('#cpLink')||{}).value||'').trim()){toast('اكتب نص أو ضيف صورة أو فيديو أو رابط الأول',1);return}
   if(vid&&imgs&&imgs.length){toast('فيسبوك مش بيقبل صور وفيديو في نفس المنشور: اختار واحد',1);return}
+  var lkEl=q('#cpLink'),lkVal=lkEl?String(lkEl.value||'').trim():'';
+  if(lkVal&&imgs&&imgs.length){toast('اللينك مينفعش مع صور: الصور بتحل محل كارت اللينك',1);return}
   var list=imgs?[].slice.call(imgs):[];
   var lk=((q('#cpLink')||{}).value||'').trim(),fc=((q('#cpFirst')||{}).value||'').trim(),fit=(q('#cpFit')||{}).value||'';
   if(lk&&!/^https?:\/\/[^\s]+$/i.test(lk)){toast('الرابط لازم يبدأ بـ https://',1);return}
@@ -2840,8 +2841,7 @@ document.addEventListener('click',function(ev){
    var ck=ck0+'-'+key,tried=false;
    function once(){
     var fd=new FormData();fd.append('key',key);fd.append('text',tx2);fd.append('ck',ck);
-    if(lk)fd.append('link',lk);if(fc)fd.append('first_comment',fc);
-    for(var i=0;i<files.length;i++)fd.append('images',files[i],files[i].name||('image'+i+'.jpg'));
+    if(lk)fd.append('link',lk);if(fc)fd.append('first_comment',fc);    for(var i=0;i<files.length;i++)fd.append('images',files[i],files[i].name||('image'+i+'.jpg'));
     return uploadWithTimeout('/api/compose/publish',{method:'POST',headers:hd,body:fd},120000).then(parse);
    }
    return once().catch(function(e){
