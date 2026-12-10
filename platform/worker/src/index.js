@@ -6251,7 +6251,7 @@ function stop(){var s=document.getElementById('spin');if(s)s.remove()}
 function strip(){try{history.replaceState({},'','/login')}catch(e){}}
 async function me(tok){try{var r=await fetch('/api/me',{headers:{authorization:'Bearer '+tok}});return r.ok}catch(e){return false}}
 
-function enc64u(buf){var a=new Uint8Array(buf),s='';for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replace(/=/g,'').replace(/\\+/g,'-').replace(/\\//g,'_')}
+function enc64u(buf){var a=new Uint8Array(buf),s='';for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replaceAll('=','').replaceAll('+','-').replaceAll('/','_')}
 function dec64u(s){s=String(s||'').replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';var b=atob(s),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
 async function passkeyLogin(){
  var btn=document.getElementById('passkey');if(!window.PublicKeyCredential||!navigator.credentials){say('هذا المتصفح لا يدعم مفاتيح المرور. استخدم رابط الدخول أو متصفحًا أحدث.');return}
