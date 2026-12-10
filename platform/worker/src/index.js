@@ -4231,7 +4231,7 @@ export default {
           await audit(env,me.email,'intel.gap.dismiss','intel_coverage_gaps',id,String(body.note||'dismissed').slice(0,300));
           return json({ok:true,id,status:'dismissed'});
         }
-        let gm=path.match(/^\/api\/intel\/gaps\/(\d+)\/convert$/);
+        gm=path.match(/^\/api\/intel\/gaps\/(\d+)\/convert$/);
         if(gm&&method==='POST'){
           if(!canManageIntel)return json({error:'editor permission required'},403);
           const gapId=Number(gm[1]),kind=String(body.kind||'question'),taskBody=String(body.body||'').trim();
