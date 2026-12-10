@@ -6810,12 +6810,12 @@ async function register(){
   var cred=await navigator.credentials.create({publicKey:{challenge:dec64u(o.challenge),rp:{id:o.rp.id,name:o.rp.name},user:{id:dec64u(o.user.id),name:o.user.name,displayName:o.user.displayName},pubKeyCredParams:o.pubKeyCredParams,timeout:o.timeout,attestation:o.attestation,authenticatorSelection:o.authenticatorSelection,excludeCredentials:(o.excludeCredentials||[]).map(function(c){return{type:'public-key',id:dec64u(c.id),transports:c.transports}})}});
   if(!cred)throw new Error('ما تمّش إنشاء مفتاح المرور');
   say('جارٍ تأكيد البصمة…');
-  var payload={credential:{id:cred.id,rawId:enc64u(cred.rawId),type:cred.type,response:{clientDataJSON:enc64u(cred.response.clientDataJSON),attestationObject:enc64u(cred.response.attestationObject),transports:cred.response.getTransports?cred.response.getTransports():[]}},label:(navigator.platform||'جهاز')+' '+(new Date()).toLocaleDateString('ar-EG')};
+  var payload={credential:{id:cred.id,rawId:enc64u(cred.rawId),type:cred.type,response:{clientDataJSON:enc64u(cred.response.clientDataJSON),attestationObject:enc64u(cred.response.attestationObject),transports:cred.response.getTransports?cred.response.getTransports():[]}},label:(/android|linux arm/i.test(navigator.userAgent+navigator.platform)?'موبايل أندرويد':(navigator.platform||'جهاز'))+' '+(new Date()).toLocaleDateString('ar-EG')};
   var v=await fetch('/api/auth/passkeys/register/verify',{method:'POST',headers:hdr(),body:JSON.stringify(payload)});
   var j=await v.json().catch(function(){return{}});
   if(!v.ok)throw new Error(j.error||('HTTP '+v.status));
-  await makeRecovery();
-  say('تم تسجيل البصمة.');
+  say('تم تسجيل البصمة على السيرفر.');
+  try{await makeRecovery()}catch(e){say('البصمة اتسجلت فعلًا، لكن كود الاسترجاع ما اتحفظش: '+String(e.message||e))}
  }catch(e){say('تعذر التسجيل: '+friendly(e));b.disabled=false}
 }
 function friendly(e){
@@ -6838,9 +6838,9 @@ async function resetKeys(){
 async function makeRecovery(){
  var st=await (await fetch('/api/admin/recovery-code',{headers:hdr()})).json().catch(function(){return{}});
  if(st&&st.set&&!st.used_at){document.getElementById('step2').style.display='none';return}
- var code=genCode(),norm=code.replace(/[^A-Z0-9]/g,''),hash=await sha256hex(norm);
- var r=await fetch('/api/admin/recovery-code',{method:'POST',headers:hdr(),body:JSON.stringify({hash:hash})});
- if(!r.ok)throw new Error('تعذر حفظ كود الاسترجاع');
+ var code=genCode();
+ var r=await fetch('/api/admin/recovery-code',{method:'POST',headers:hdr(),body:JSON.stringify({code:code})});
+ if(!r.ok){var e=await r.text().catch(function(){return''});throw new Error('HTTP '+r.status+' — '+String(e).slice(0,120))}
  document.getElementById('code').textContent=code;
  document.getElementById('step1').style.display='none';
  document.getElementById('step2').style.display='block';
@@ -6851,8 +6851,7 @@ async function saveCode(){
  var v=document.getElementById('inpcode').value.trim();if(!v){say('اكتب الكود الأول');return}
  try{
   var r=await fetch('/api/admin/recovery-code',{method:'POST',headers:hdr(),body:JSON.stringify({code:v})});
-  var j=await r.json().catch(function(){return{}});
-  if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
+  if(!r.ok){var t=await r.text().catch(function(){return''});throw new Error('HTTP '+r.status+' — '+String(t).slice(0,120))}
   document.getElementById('inpcode').value='';say('اتحفظ كود الاسترجاع. خليه في مكان آمن.');
  }catch(e){say('تعذر حفظ الكود: '+String(e.message||e))}
 }
