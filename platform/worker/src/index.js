@@ -54,6 +54,88 @@ async function verifyPassword(stored, password) {
   return diff === 0;
 }
 
+
+const b64url = (bytes) => b64(bytes).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');
+const fromB64url = (s) => unb64(String(s||'').replace(/-/g,'+').replace(/_/g,'/').padEnd(Math.ceil(String(s||'').length/4)*4,'='));
+function decodeCbor(input){
+  const bytes=input instanceof Uint8Array?input:new Uint8Array(input);let offset=0;
+  function readLength(ai){
+    if(ai<24)return ai;
+    if(ai===24)return bytes[offset++];
+    if(ai===25){const n=(bytes[offset]<<8)|bytes[offset+1];offset+=2;return n}
+    if(ai===26){const n=new DataView(bytes.buffer,bytes.byteOffset+offset,4).getUint32(0);offset+=4;return n}
+    if(ai===27){const n=Number(new DataView(bytes.buffer,bytes.byteOffset+offset,8).getBigUint64(0));offset+=8;return n}
+    throw new Error('unsupported CBOR length');
+  }
+  function read(){
+    if(offset>=bytes.length)throw new Error('truncated CBOR');
+    const first=bytes[offset++],major=first>>5,ai=first&31;
+    if(major===0)return readLength(ai);
+    if(major===1)return -1-readLength(ai);
+    if(major===2){const n=readLength(ai),v=bytes.slice(offset,offset+n);offset+=n;return v}
+    if(major===3){const n=readLength(ai),v=new TextDecoder().decode(bytes.slice(offset,offset+n));offset+=n;return v}
+    if(major===4){const n=readLength(ai),a=[];for(let i=0;i<n;i++)a.push(read());return a}
+    if(major===5){const n=readLength(ai),m=new Map();for(let i=0;i<n;i++)m.set(read(),read());return m}
+    if(major===7){if(ai===20)return false;if(ai===21)return true;if(ai===22)return null}
+    throw new Error('unsupported CBOR value');
+  }
+  const value=read();return {value,offset};
+}
+function derEcdsaToRaw(sig){
+  const b=sig instanceof Uint8Array?sig:new Uint8Array(sig);
+  if(b.length===64)return b;
+  if(b[0]!==0x30)throw new Error('invalid ECDSA signature');
+  let i=2;if(b[1]&0x80)i=2+(b[1]&0x7f);
+  if(b[i++]!==0x02)throw new Error('invalid ECDSA r');
+  const rl=b[i++],r=b.slice(i,i+rl);i+=rl;
+  if(b[i++]!==0x02)throw new Error('invalid ECDSA s');
+  const sl=b[i++],s=b.slice(i,i+sl);
+  const out=new Uint8Array(64);
+  const rr=r[0]===0?r.slice(1):r,ss=s[0]===0?s.slice(1):s;
+  out.set(rr.slice(-32),32-Math.min(32,rr.length));
+  out.set(ss.slice(-32),64-Math.min(32,ss.length));
+  return out;
+}
+async function ensurePasskeys(env){
+  await env.DB.batch([
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS passkey_challenges (
+      challenge TEXT PRIMARY KEY,user_id INTEGER,purpose TEXT NOT NULL CHECK(purpose IN ('register','login')),
+      expires_at TEXT NOT NULL,created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    )`),
+    env.DB.prepare(`CREATE TABLE IF NOT EXISTS passkey_credentials (
+      credential_id TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      public_key TEXT NOT NULL,algorithm INTEGER NOT NULL,sign_count INTEGER NOT NULL DEFAULT 0,
+      transports TEXT NOT NULL DEFAULT '',label TEXT NOT NULL DEFAULT 'جهاز جديد',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),last_used_at TEXT,revoked_at TEXT
+    )`),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS passkey_user_active ON passkey_credentials(user_id,revoked_at)')
+  ]);
+}
+async function verifyWebAuthnClient(raw,expectedType,challenge,origin){
+  const client=JSON.parse(new TextDecoder().decode(raw));
+  if(client.type!==expectedType||client.challenge!==challenge||client.origin!==origin||client.crossOrigin===true)
+    throw new Error('WebAuthn client data validation failed');
+  return client;
+}
+async function verifyRpHash(authData,rpId){
+  if(authData.length<37)throw new Error('authenticator data is too short');
+  const expected=new Uint8Array(await crypto.subtle.digest('SHA-256',enc.encode(rpId)));
+  let diff=0;for(let i=0;i<32;i++)diff|=authData[i]^expected[i];
+  if(diff!==0)throw new Error('WebAuthn RP ID hash mismatch');
+  const flags=authData[32];
+  if(!(flags&1)||!(flags&4))throw new Error('User presence and user verification are required');
+  return {flags,signCount:new DataView(authData.buffer,authData.byteOffset+33,4).getUint32(0)};
+}
+function coseToJwk(cose){
+  const kty=cose.get(1),alg=cose.get(3);
+  if(kty===2&&alg===-7&&cose.get(-1)===1){
+    return {algorithm:-7,jwk:{kty:'EC',crv:'P-256',x:b64url(cose.get(-2)),y:b64url(cose.get(-3)),ext:true}};
+  }
+  if(kty===3&&alg===-257){
+    return {algorithm:-257,jwk:{kty:'RSA',n:b64url(cose.get(-1)),e:b64url(cose.get(-2)),alg:'RS256',ext:true}};
+  }
+  throw new Error('Only ES256 and RS256 passkeys are supported');
+}
 const sha256hex = async (s) =>
   [...new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(s)))]
     .map((b) => b.toString(16).padStart(2, '0'))
