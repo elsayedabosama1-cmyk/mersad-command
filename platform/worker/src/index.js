@@ -2548,10 +2548,126 @@ export default {
         return json({ error: 'الدخول على مركز القيادة الإعلامي بلينك مباشر بس. اطلب رابط جديد من المالك.' }, 410);
       }
 
+
+      // ===== دخول Passkey: discoverable credential بلا كلمة مرور أو بريد عند الدخول =====
+      if(path==='/api/auth/passkeys/login/options'&&method==='POST'){
+        await ensurePasskeys(env);
+        const challenge=b64url(crypto.getRandomValues(new Uint8Array(32)));
+        const expires=new Date(Date.now()+5*60*1000).toISOString();
+        await env.DB.prepare("INSERT INTO passkey_challenges (challenge,user_id,purpose,expires_at) VALUES (?,NULL,'login',?)").bind(challenge,expires).run();
+        return json({challenge,rpId:url.hostname,timeout:60000,userVerification:'required'});
+      }
+      if(path==='/api/auth/passkeys/login/verify'&&method==='POST'){
+        await ensurePasskeys(env);
+        try{
+          const credential=body.credential||{},response=credential.response||{};
+          const clientRaw=fromB64url(response.clientDataJSON),client=JSON.parse(new TextDecoder().decode(clientRaw));
+          const challenge=await env.DB.prepare("SELECT * FROM passkey_challenges WHERE challenge=? AND purpose='login'").bind(client.challenge||'').first();
+          if(!challenge||new Date(challenge.expires_at).getTime()<Date.now())return json({error:'challenge expired or invalid'},401);
+          await verifyWebAuthnClient(clientRaw,'webauthn.get',challenge.challenge,url.origin);
+          const credentialId=String(credential.rawId||credential.id||'');
+          const stored=await env.DB.prepare('SELECT * FROM passkey_credentials WHERE credential_id=? AND revoked_at IS NULL').bind(credentialId).first();
+          if(!stored)return json({error:'passkey not found or revoked'},401);
+          const authData=fromB64url(response.authenticatorData),sig=fromB64url(response.signature);
+          const rp=await verifyRpHash(authData,url.hostname);
+          const clientHash=new Uint8Array(await crypto.subtle.digest('SHA-256',clientRaw));
+          const signed=new Uint8Array(authData.length+clientHash.length);signed.set(authData);signed.set(clientHash,authData.length);
+          const jwk=JSON.parse(stored.public_key);
+          let publicKey,signature=sig,valid=false;
+          if(stored.algorithm===-7){
+            publicKey=await crypto.subtle.importKey('jwk',jwk,{name:'ECDSA',namedCurve:'P-256'},false,['verify']);
+            signature=derEcdsaToRaw(sig);
+            valid=await crypto.subtle.verify({name:'ECDSA',hash:'SHA-256'},publicKey,signature,signed);
+          }else if(stored.algorithm===-257){
+            publicKey=await crypto.subtle.importKey('jwk',jwk,{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['verify']);
+            valid=await crypto.subtle.verify({name:'RSASSA-PKCS1-v1_5'},publicKey,signature,signed);
+          }
+          if(!valid)return json({error:'passkey signature invalid'},401);
+          if(stored.sign_count>0&&rp.signCount>0&&rp.signCount<=stored.sign_count)return json({error:'passkey counter did not advance'},401);
+          await env.DB.prepare('UPDATE passkey_credentials SET sign_count=?,last_used_at=? WHERE credential_id=?')
+            .bind(Math.max(rp.signCount,stored.sign_count),now(),credentialId).run();
+          await env.DB.prepare('DELETE FROM passkey_challenges WHERE challenge=?').bind(challenge.challenge).run();
+          const user=await env.DB.prepare('SELECT id,email,name,role,active FROM users WHERE id=?').bind(stored.user_id).first();
+          if(!user||!user.active)return json({error:'user disabled'},401);
+          const s=await openSession(env,user,'auth.passkey_login');
+          return json({token:s.token,expires_at:s.expires_at,session_days:SESSION_DAYS,user:{id:user.id,email:user.email,name:user.name,role:user.role}});
+        }catch(e){return json({error:'Passkey verification failed: '+String(e.message||e)},401)}
+      }
+
       // كل ما يلي يتطلب جلسة
       const auth = await userFromRequest(env, request);
       if (!auth) return json({ error: 'authentication required' }, 401);
       const me = auth.user;
+
+      if(path==='/api/auth/passkeys'&&method==='GET'){
+        await ensurePasskeys(env);
+        const rows=await env.DB.prepare('SELECT credential_id,label,transports,created_at,last_used_at FROM passkey_credentials WHERE user_id=? AND revoked_at IS NULL ORDER BY created_at DESC').bind(me.id).all();
+        return json({passkeys:rows.results.map(x=>({id:x.credential_id.slice(0,14),credential_id:x.credential_id,label:x.label,transports:x.transports,created_at:x.created_at,last_used_at:x.last_used_at}))});
+      }
+      if(path==='/api/auth/passkeys/register/options'&&method==='POST'){
+        await ensurePasskeys(env);
+        const challenge=b64url(crypto.getRandomValues(new Uint8Array(32))),expires=new Date(Date.now()+5*60*1000).toISOString();
+        await env.DB.prepare("INSERT INTO passkey_challenges (challenge,user_id,purpose,expires_at) VALUES (?,?,'register',?)").bind(challenge,me.id,expires).run();
+        const existing=await env.DB.prepare('SELECT credential_id,transports FROM passkey_credentials WHERE user_id=? AND revoked_at IS NULL').bind(me.id).all();
+        return json({challenge,rp:{id:url.hostname,name:'MIRṢAD — مرصد'},user:{id:b64url(enc.encode(String(me.id))),name:me.email,displayName:me.name},
+          pubKeyCredParams:[{type:'public-key',alg:-7},{type:'public-key',alg:-257}],timeout:60000,attestation:'none',
+          authenticatorSelection:{residentKey:'required',requireResidentKey:true,userVerification:'required'},
+          excludeCredentials:existing.results.map(x=>({type:'public-key',id:x.credential_id,transports:String(x.transports||'').split(',').filter(Boolean)}))});
+      }
+      if(path==='/api/auth/passkeys/register/verify'&&method==='POST'){
+        await ensurePasskeys(env);
+        try{
+          const credential=body.credential||{},response=credential.response||{},clientRaw=fromB64url(response.clientDataJSON);
+          const client=JSON.parse(new TextDecoder().decode(clientRaw));
+          const challenge=await env.DB.prepare("SELECT * FROM passkey_challenges WHERE challenge=? AND user_id=? AND purpose='register'").bind(client.challenge||'',me.id).first();
+          if(!challenge||new Date(challenge.expires_at).getTime()<Date.now())return json({error:'registration challenge expired'},401);
+          await verifyWebAuthnClient(clientRaw,'webauthn.create',challenge.challenge,url.origin);
+          const att=decodeCbor(fromB64url(response.attestationObject)).value;
+          if(!(att instanceof Map)||att.get('fmt')!=='none')return json({error:'only none attestation is accepted'},400);
+          const authData=att.get('authData'),rp=await verifyRpHash(authData,url.hostname);
+          if(!(rp.flags&0x40))return json({error:'attested credential data is missing'},400);
+          const idLength=(authData[53]<<8)|authData[54],credentialBytes=authData.slice(55,55+idLength);
+          if(!idLength||idLength>1024)return json({error:'invalid credential id'},400);
+          const credentialId=b64url(credentialBytes);
+          if(credential.rawId&&String(credential.rawId)!==credentialId)return json({error:'credential id mismatch'},400);
+          const cose=decodeCbor(authData.slice(55+idLength)).value,{algorithm,jwk}=coseToJwk(cose);
+          const label=String(body.label||'جهاز جديد').trim().slice(0,80)||'جهاز جديد';
+          const transports=Array.isArray(response.transports)?response.transports.filter(x=>['usb','nfc','ble','internal','hybrid'].includes(x)).join(','):'';
+          await env.DB.prepare('INSERT INTO passkey_credentials (credential_id,user_id,public_key,algorithm,sign_count,transports,label) VALUES (?,?,?,?,?,?,?)')
+            .bind(credentialId,me.id,JSON.stringify(jwk),algorithm,rp.signCount,transports,label).run();
+          await env.DB.prepare('DELETE FROM passkey_challenges WHERE challenge=?').bind(challenge.challenge).run();
+          await audit(env,me.email,'auth.passkey_register','passkey_credentials',credentialId.slice(0,14),label);
+          return json({ok:true,label,credential_id:credentialId.slice(0,14)},201);
+        }catch(e){return json({error:'Passkey registration failed: '+String(e.message||e)},400)}
+      }
+      let pk=path.match(/^\/api\/auth\/passkeys\/([A-Za-z0-9_-]+)\/(label|revoke)$/);
+      if(pk&&method==='POST'){
+        await ensurePasskeys(env);
+        const credentialId=pk[1],action=pk[2],row=await env.DB.prepare('SELECT credential_id FROM passkey_credentials WHERE credential_id=? AND user_id=? AND revoked_at IS NULL').bind(credentialId,me.id).first();
+        if(!row)return json({error:'passkey not found'},404);
+        if(action==='label'){
+          const label=String(body.label||'').trim().slice(0,80);if(!label)return json({error:'label required'},400);
+          await env.DB.prepare('UPDATE passkey_credentials SET label=? WHERE credential_id=? AND user_id=?').bind(label,credentialId,me.id).run();
+          await audit(env,me.email,'auth.passkey_rename','passkey_credentials',credentialId.slice(0,14),label);
+          return json({ok:true});
+        }
+        await env.DB.prepare("UPDATE passkey_credentials SET revoked_at=datetime('now') WHERE credential_id=? AND user_id=?").bind(credentialId,me.id).run();
+        await audit(env,me.email,'auth.passkey_revoke','passkey_credentials',credentialId.slice(0,14));
+        return json({ok:true});
+      }
+      if(path==='/api/auth/sessions'&&method==='GET'){
+        const rows=await env.DB.prepare('SELECT token_hash,created_at,expires_at FROM sessions WHERE user_id=? ORDER BY created_at DESC').bind(me.id).all();
+        return json({sessions:rows.results.map(x=>({id:x.token_hash,created_at:x.created_at,expires_at:x.expires_at,current:x.token_hash===auth.tokenHash}))});
+      }
+      if(path==='/api/auth/sessions/revoke'&&method==='POST'){
+        const target=String(body.id||'');
+        if(!target||target===auth.tokenHash)return json({error:'choose another session'},400);
+        const result=await env.DB.prepare('DELETE FROM sessions WHERE token_hash=? AND user_id=?').bind(target,me.id).run();
+        if(!result.meta.changes)return json({error:'session not found'},404);
+        await audit(env,me.email,'auth.session_revoke','sessions',target.slice(0,14));
+        return json({ok:true});
+      }
+
 
       if (path === '/api/me' && method === 'GET') return json({ user: me, session_expires_at: me.expires_at, session_days: SESSION_DAYS });
 
