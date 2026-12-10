@@ -321,10 +321,12 @@ function loginView(msg){
  q('#nav').innerHTML='';q('#who').innerHTML='';
  var m=msg?String(msg):'';
  q('#app').innerHTML='<div class="card"><h3>الدخول على مركز القيادة الإعلامي</h3>'+
-  '<p class="sub">الدخول على مركز القيادة الإعلامي بلينك مباشر بس، مفيش باسورد.</p>'+
+  '<p class="sub">ادخل بالبصمة أو مفتاح المرور المسجل على جهازك، من غير كلمة سر أو بريد إلكتروني.</p>'+
   (m?'<div class="err">'+esc(m)+'</div>':'')+
-  '<p class="sub">لو اللينك انتهى أو مش صالح، اطلب من المالك لينك جديد.</p></div>';
+  '<button id="passkeyLoginBtn" class="primary" type="button" onclick="passkeyLogin()" style="width:100%;margin:12px 0;padding:12px;border:1px solid var(--gold);border-radius:10px;background:var(--gold);color:#0b1426;font:inherit;font-weight:700;cursor:pointer">الدخول بالبصمة أو مفتاح المرور</button>'+
+  '<p class="sub">لو دي أول مرة على الجهاز، استخدم رابط الدخول الذي أنشأه المالك لتسجيل بصمتك من الإعدادات أولاً.</p></div>';
 }
+
 var NCOL={
  home:['#ff9a6b','#a8330f'], studio:['#a78bfa','#4c1d95'], week:['#2dd4bf','#0f766e'],
  assets:['#60a5fa','#1e40af'], agenda:['#38bdf8','#0369a1'], content:['#fbbf24','#92400e'],
@@ -981,6 +983,34 @@ function actionAr(a){
 
 function passkeyBytes(s){s=String(s||'').replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';var b=atob(s),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
 function passkeyB64u(buf){var a=new Uint8Array(buf),s='';for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replaceAll('=','').replaceAll('+','-').replaceAll('/','_')}
+async function passkeyLogin(){
+ var btn=q('#passkeyLoginBtn');
+ if(!navigator.credentials||!window.PublicKeyCredential){loginView('المتصفح لا يدعم الدخول بمفتاح المرور. افتح الرابط في Chrome أو متصفح يدعم Passkeys.');return}
+ if(btn){btn.disabled=true;btn.textContent='جارٍ التحقق من البصمة…'}
+ try{
+  var o=await api('/api/auth/passkeys/login/options',{method:'POST',body:{}});
+  var credential=await navigator.credentials.get({publicKey:{
+   challenge:passkeyBytes(o.challenge),rpId:o.rpId,timeout:o.timeout||60000,userVerification:o.userVerification||'required'
+  }});
+  if(!credential)throw new Error('لم يتم اختيار مفتاح مرور');
+  var response=credential.response;
+  var result=await api('/api/auth/passkeys/login/verify',{method:'POST',body:{credential:{
+   id:credential.id,rawId:passkeyB64u(credential.rawId),type:credential.type,response:{
+    clientDataJSON:passkeyB64u(response.clientDataJSON),
+    authenticatorData:passkeyB64u(response.authenticatorData),
+    signature:passkeyB64u(response.signature),
+    userHandle:response.userHandle?passkeyB64u(response.userHandle):null
+   }
+  }}});
+  if(!result.token)throw new Error('الخادم لم يُرجع جلسة دخول');
+  localStorage.setItem(K,result.token);
+  boot();
+ }catch(e){
+  var msg=e&&e.name==='NotAllowedError'?'لم تكتمل البصمة أو تم إلغاء الطلب. حاول مرة أخرى.':(e.message||'تعذر تسجيل الدخول بمفتاح المرور.');
+  loginView(msg);
+ }
+}
+
 async function passkeyEnroll(){
  if(!navigator.credentials||!window.PublicKeyCredential){toast('المتصفح لا يدعم مفاتيح المرور.',1);return}
  try{
