@@ -6242,7 +6242,7 @@ a{color:var(--gold);font-size:14px;text-decoration:none}
 <h1>مركز القيادة الإعلامي</h1>
 <p id="msg">جارٍ الدخول…</p>
 <div class="spin" id="spin"></div>
-<div id="act" style="margin-top:14px"></div>
+<div id="act" style="margin-top:14px"></div><button id="passkey" style="margin-top:14px;width:100%;padding:12px;border:1px solid #d9a93a;border-radius:10px;background:#1a2a49;color:#fff;font-size:15px" onclick="passkeyLogin()">الدخول بالبصمة أو مفتاح المرور</button>
 </div>
 <script>
 var K='mersad_token',q=new URLSearchParams(location.search),t=q.get('t');
@@ -6250,6 +6250,24 @@ function say(s){document.getElementById('msg').textContent=s}
 function stop(){var s=document.getElementById('spin');if(s)s.remove()}
 function strip(){try{history.replaceState({},'','/login')}catch(e){}}
 async function me(tok){try{var r=await fetch('/api/me',{headers:{authorization:'Bearer '+tok}});return r.ok}catch(e){return false}}
+
+function enc64u(buf){var a=new Uint8Array(buf),s='';for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replace(/=/g,'').replace(/\\+/g,'-').replace(/\\//g,'_')}
+function dec64u(s){s=String(s||'').replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';var b=atob(s),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
+async function passkeyLogin(){
+ var btn=document.getElementById('passkey');if(!window.PublicKeyCredential||!navigator.credentials){say('هذا المتصفح لا يدعم مفاتيح المرور. استخدم رابط الدخول أو متصفحًا أحدث.');return}
+ btn.disabled=true;say('جارٍ طلب التحقق بالبصمة أو قفل الجهاز…');
+ try{
+  var a=await fetch('/api/auth/passkeys/login/options',{method:'POST'}),o=await a.json();if(!a.ok)throw new Error(o.error||'تعذر بدء الدخول');
+  var credential=await navigator.credentials.get({publicKey:{challenge:dec64u(o.challenge),rpId:o.rpId,timeout:o.timeout,userVerification:o.userVerification}});
+  if(!credential)throw new Error('لم يتم اختيار مفتاح مرور');
+  var payload={credential:{id:credential.id,rawId:enc64u(credential.rawId),type:credential.type,response:{
+   clientDataJSON:enc64u(credential.response.clientDataJSON),authenticatorData:enc64u(credential.response.authenticatorData),
+   signature:enc64u(credential.response.signature),userHandle:credential.response.userHandle?enc64u(credential.response.userHandle):null}}};
+  var v=await fetch('/api/auth/passkeys/login/verify',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
+  var j=await v.json();if(!v.ok)throw new Error(j.error||'فشل التحقق من مفتاح المرور');
+  localStorage.setItem(K,j.token);say('تم الدخول بنجاح.');location.replace('/');
+ }catch(e){say('تعذر الدخول بالبصمة: '+String(e.message||e));btn.disabled=false}
+}
 (async function(){
   var cur=localStorage.getItem(K);
   if(cur&&await me(cur)){strip();say('أنت داخل بالفعل…');location.replace('/');return}
