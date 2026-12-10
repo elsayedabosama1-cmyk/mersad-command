@@ -3933,7 +3933,7 @@ export default {
             ${relFilter} ORDER BY rel.created_at DESC LIMIT 250`).bind(...args).all();
           const counts = await env.DB.prepare(`SELECT status,count(*) AS n FROM intel_graph_entity_review GROUP BY status`).all();
           const relCounts = await env.DB.prepare(`SELECT status,count(*) AS n FROM intel_graph_relationships GROUP BY status`).all();
-          return json({entities:entities.results,relationships:relationships.results,entity_counts:counts.results,relationship_counts:relCounts.results});
+          return json({entities:entities.results,relationships:relationships.results,entity_counts:counts.results,relationship_counts:relCounts.results,permissions:{merge_split:me.role==='owner',edit:me.role==='owner'||me.role==='editor'}});
         }
         if (path === '/api/intel/graph/entities' && method === 'POST') {
           if (!canEditGraph) return json({error:'editor permission required'},403);
