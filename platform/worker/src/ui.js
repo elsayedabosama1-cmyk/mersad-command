@@ -553,7 +553,8 @@ function composeView(key){
    '<button class="ghost" data-act="ai" data-v="duplicates">كشف تشابه</button>'+
    '<button class="ghost" data-act="ai" data-v="previous_coverage">تغطيات سابقة</button>'+
    '<button class="ghost" data-act="ai" data-v="reel">تصور ريل</button>'+
-   '<button class="ghost" data-act="ai" data-v="infographic">تصور إنفوجراف</button></div>'+   '<div class="sub" id="cpAi" style="margin-top:6px"></div>'+
+   '<button class="ghost" data-act="ai" data-v="infographic">تصور إنفوجراف</button></div>'+
+   '<div class="sub" id="cpAi" style="margin-top:6px"></div>'+
    '<div class="sec">الصفحات</div>'+
    '<div class="sub">علّم على الصفحات اللي المنشور يروحلها. كل صفحة بتتسجل لوحدها، والنشر بيمشي صفحة صفحة.</div>'+
    '<div id="cpPages">'+pgs+'</div>'+
@@ -2841,7 +2842,8 @@ document.addEventListener('click',function(ev){
    var ck=ck0+'-'+key,tried=false;
    function once(){
     var fd=new FormData();fd.append('key',key);fd.append('text',tx2);fd.append('ck',ck);
-    if(lk)fd.append('link',lk);if(fc)fd.append('first_comment',fc);    for(var i=0;i<files.length;i++)fd.append('images',files[i],files[i].name||('image'+i+'.jpg'));
+    if(lk)fd.append('link',lk);if(fc)fd.append('first_comment',fc);
+    for(var i=0;i<files.length;i++)fd.append('images',files[i],files[i].name||('image'+i+'.jpg'));
     return uploadWithTimeout('/api/compose/publish',{method:'POST',headers:hd,body:fd},120000).then(parse);
    }
    return once().catch(function(e){
