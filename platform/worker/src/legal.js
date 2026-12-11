@@ -32,6 +32,7 @@ const head = (title) => `<!doctype html><html lang="ar" dir="rtl"><head><meta ch
 const foot = `<div class="foot">
 <a href="/privacy">سياسة الخصوصية</a>
 <a href="/terms">شروط الاستخدام</a>
+<a href="mailto:elsayedabosama4@gmail.com">elsayedabosama4@gmail.com</a>
 <a href="https://www.facebook.com/mirsad.news">صفحة مرصد الاقتصادية</a>
 </div></div></div></body></html>`;
 
@@ -42,7 +43,7 @@ export const PRIVACY_PAGE = head('سياسة الخصوصية — مركز ال�
 <p>الصفحة دي بتوضح إيه البيانات اللي بنجمعها في «مركز القيادة الإعلامي» (منصة إدارة المحتوى الخاصة بمشروع مرصد الاقتصادية)، وإزاي بنستخدمها ونحفظها، وإزاي تقدر تحذفها.</p>
 
 <h2>١. مين المسؤول عن البيانات</h2>
-<p>مرصد الاقتصادية، مشروع إعلامي مصري مستقل يديره صاحب الحساب المسجل على المنصة. للتواصل بشأن أي بند في الصفحة دي: <a href="https://www.facebook.com/mirsad.news">صفحة مرصد الاقتصادية على فيسبوك</a>.</p>
+<p>مرصد الاقتصادية، مشروع إعلامي مصري مستقل يديره صاحب الحساب المسجل على المنصة. للتواصل بشأن أي بند في الصفحة دي: <a href="mailto:elsayedabosama4@gmail.com">elsayedabosama4@gmail.com</a> أو <a href="https://www.facebook.com/mirsad.news">صفحة مرصد الاقتصادية على فيسبوك</a>.</p>
 
 <h2>٢. بيانات Google اللي بنوصلها</h2>
 <p>الربط بحساب Google اختياري، ومقصور على حساب مالك قناة «مرصد الاقتصادية» على يوتيوب. وقت الربط بيطلب Google موافقتك على صلاحية واحدة بس:</p>
@@ -98,7 +99,7 @@ export const PRIVACY_PAGE = head('سياسة الخصوصية — مركز ال�
 <p>لو اتغيرت السياسة، بنحدّث تاريخ «آخر تحديث» فوق، والتغيير الجوهري بنعلنه على صفحة مرصد الاقتصادية.</p>
 
 <h2>١٠. التواصل</h2>
-<p>أي سؤال عن الخصوصية أو عن بيانات Google المرتبطة بالمنصة: <a href="https://www.facebook.com/mirsad.news">صفحة مرصد الاقتصادية على فيسبوك</a>.</p>
+<p>أي سؤال عن الخصوصية أو عن بيانات Google المرتبطة بالمنصة: <a href="mailto:elsayedabosama4@gmail.com">elsayedabosama4@gmail.com</a>، أو <a href="https://www.facebook.com/mirsad.news">صفحة مرصد الاقتصادية على فيسبوك</a>.</p>
 ` + foot;
 
 export const TERMS_PAGE = head('شروط الاستخدام — مركز القيادة الإعلامي') + `
@@ -142,5 +143,5 @@ export const TERMS_PAGE = head('شروط الاستخدام — مركز الق�
 <p>الشروط دي بتخضع لقوانين جمهورية مصر العربية.</p>
 
 <h2>١٠. التواصل</h2>
-<p>أي استفسار عن الشروط: <a href="https://www.facebook.com/mirsad.news">صفحة مرصد الاقتصادية على فيسبوك</a>.</p>
+<p>أي استفسار عن الشروط: <a href="mailto:elsayedabosama4@gmail.com">elsayedabosama4@gmail.com</a>، أو <a href="https://www.facebook.com/mirsad.news">صفحة مرصد الاقتصادية على فيسبوك</a>.</p>
 ` + foot;
