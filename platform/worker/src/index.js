@@ -3033,6 +3033,18 @@ export default {
         return json({ connected: !!rt, connected_at: at || null, refresh_age_days: ageDays, token_state: token });
       }
 
+      // فصل حساب جوجل: بيمسح التوكن وكل الحالة المرتبطة بيه من app_settings فورًا.
+      // ده المسار اللي سياسة الخصوصية بتوعد بيه، فبيتنفذ مش مجرد كلام.
+      if (path === '/api/youtube/disconnect' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const KEYS = ['youtube_refresh_token', 'youtube_access_token', 'youtube_access_exp', 'youtube_token_state', 'youtube_refresh_at'];
+        const marks = KEYS.map(() => '?').join(',');
+        const del = await env.DB.prepare('DELETE FROM app_settings WHERE key IN (' + marks + ')').bind(...KEYS).run();
+        const changes = (del && del.meta && del.meta.changes) || 0;
+        await audit(env, me.email, 'youtube.disconnected', 'app_settings', null, 'deleted_keys=' + changes);
+        return json({ ok: true, deleted_keys: KEYS, changes });
+      }
+
       // رابط الموافقة الواحد على يوتيوب (للمالك). POST عشان الكاش على الحافة ما يخزّنش الحالة.
       if (path === '/api/youtube/oauth/url' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
