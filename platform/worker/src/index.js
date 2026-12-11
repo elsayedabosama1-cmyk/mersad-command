@@ -4,6 +4,7 @@
 
 import { PAGE } from './ui.js';
 import { CONSOLE_HTML } from './console.js';
+import { PRIVACY_PAGE, TERMS_PAGE } from './legal.js';
 import { locate } from './geo.js';
 
 import { SQL_FILES } from './sql-bundle.js';
@@ -2525,6 +2526,12 @@ export default {
       }
 
       if (path === '/' || path === '/index.html') return new Response(PAGE, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+
+      // صفحات قانونية عامة (شرط تحقق Google OAuth): من غير جلسة، ومن غير أي بيانات.
+      if (path === '/privacy' || path === '/privacy/')
+        return new Response(PRIVACY_PAGE, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' } });
+      if (path === '/terms' || path === '/terms/')
+        return new Response(TERMS_PAGE, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=300' } });
 
       // لوحة القيادة: التخطيط المعتمد من المالك. صفحة عامة، وبياناتها من /api/console بجلسة.
       if (path === '/console') return new Response(CONSOLE_HTML, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
