@@ -6,6 +6,7 @@ import { PAGE } from './ui.js';
 import { CONSOLE_HTML } from './console.js';
 import { PRIVACY_PAGE, TERMS_PAGE } from './legal.js';
 import { locate } from './geo.js';
+import { triggerMemoryIngest } from './memory-trigger.js';
 
 import { SQL_FILES } from './sql-bundle.js';
 const enc = new TextEncoder();
@@ -6863,6 +6864,7 @@ export default {
       ctx.waitUntil(drainJobRequests(env).catch(() => {}));
       return;
     }
+    ctx.waitUntil(triggerMemoryIngest(env).catch((e) => console.error('memory ingest dispatch:', e.message)));
     // الكرون الدوري: الفحص من العامل نفسه، من غير أي caller خارجي.
     ctx.waitUntil((async () => { await ensureTrack(env).catch(() => {}); await ensureCheckLatest(env).catch(() => {}); await ensureDailySnapshots(env).catch(() => {}); })().then(() => runAllJobs(env, 'cron:' + cron)).then(() => snapshotDaily(env).catch(() => {})).then(() => refreshYouTubeAsset(env).catch(() => {})).then(() => ytAccessToken(env, { force: true }).catch(() => {})).catch(() => {}));
   },
