@@ -412,7 +412,15 @@ if (process.argv[1] && process.argv[1].endsWith('server.js')) {
   const file = process.env.MIRSAD_DB || new URL('../data/mersad.db', import.meta.url).pathname;
   const db = openDb(file);
   const port = Number(process.env.PORT || 8787);
-  createServer({ db }).listen(port, () => {
-    console.log(JSON.stringify({ listening: port, db: file }));
+  // المحلي افتراضيًا: القاعدة دي على جهاز المالك، ومفيش سبب تبقى مفتوحة على الشبكة.
+  // لو محتاج تفتحها لجهاز تاني على نفس الشبكة، حدّد MIRSAD_API_HOST صراحةً.
+  const host = process.env.MIRSAD_API_HOST || '127.0.0.1';
+  const server = createServer({ db }).listen(port, host, () => {
+    const addr = server.address();
+    console.log(JSON.stringify({ listening: addr.port, host: addr.address, db: file }));
+  });
+  server.on('error', (err) => {
+    console.error(JSON.stringify({ listen_failed: err.message, host, port }));
+    process.exit(1);
   });
 }
