@@ -753,10 +753,18 @@ async function composeItem(env, me, dest, kind, title, text, ck) {
   }
 }
 
+// النشر المباشر: ضغطة المالك على منشوره هي الموافقة نفسها. أي دور تاني (محرر) ممنوع من
+// النشر المباشر على وجهة بتتطلب موافقة، ويمر بمسار المحتوى والموافقة العادي.
+function composeBlocked(me, dest) {
+  if (me.role === 'owner') return null;
+  if (Number(dest.approval_required) === 0) return null;
+  return 'الوجهة دي بتتطلب موافقة المالك. النشر المباشر للمالك بس، والمحرر يرسل المحتوى للموافقة.';
+}
+
 // ضغطة النشر من المالك على منشوره هي الموافقة نفسها: بنسجّلها مع النشر.
 async function composeDone(env, me, dest, itemId, extId, fbUrl, via) {
   await env.DB.prepare('INSERT INTO approvals (item_id, version, decision, reason, decided_by) VALUES (?,?,?,?,?)')
-    .bind(itemId, 1, 'approved', 'نشر مباشر من المالك (' + via + ')', me.id).run();
+    .bind(itemId, 1, 'approved', 'نشر مباشر من ' + (me.role === 'owner' ? 'المالك' : 'دور ' + me.role) + ' (' + via + ')', me.id).run();
   await env.DB.prepare('UPDATE content_items SET status = ?, updated_at = ? WHERE id = ?').bind('published', now(), itemId).run();
   const r = await env.DB.prepare('INSERT INTO posts (item_id, destination_id, version, external_id, url, published_by) VALUES (?,?,?,?,?,?)')
     .bind(itemId, dest.id, 1, String(extId), fbUrl, me.id).run();
@@ -2482,18 +2490,23 @@ export default {
     const u0 = new URL(request.url);
     // كاش على الحافة لطلبات القراءة المتكررة: نفس المستخدم ونفس الرابط خلال ٤٥ ثانية = صفر قراءة من D1.
     const HAS_CACHE = (typeof caches !== 'undefined' && caches && caches.default) ? true : false;
-    const cacheable = HAS_CACHE && request.method === 'GET' && u0.pathname.indexOf('/api/') === 0 && u0.pathname !== '/api/me';
+    // مسارات الأدمن والدخول وكود الاسترجاع مش بتتكاشّى أبدًا، لأنها حساسة ومرتبطة بالجلسة.
+    const p0 = u0.pathname;
+    const cacheable = HAS_CACHE && request.method === 'GET' && p0.indexOf('/api/') === 0 && p0 !== '/api/me'
+      && p0.indexOf('/api/admin/') !== 0 && p0.indexOf('/api/auth/') !== 0;
     let ck = null;
     if (cacheable) {
+      // مفتاح الكاش من SHA-256 كامل لهيدر Authorization: هاش ضعيف 32-bit كان يسمح بتصنيع هيدر
+      // مزيّف بنفس الهاش وقراءة رد محفوظ لمستخدم تاني، لأن البحث في الكاش بيحصل قبل فحص الجلسة.
       const auth = request.headers.get('authorization') || '';
-      let h = 5381;
-      for (let i = 0; i < auth.length; i++) h = ((h * 33) ^ auth.charCodeAt(i)) >>> 0;
-      ck = new Request('https://d1cache.internal' + u0.pathname + u0.search + '&k=' + h, { method: 'GET' });
+      const h = await sha256hex(auth);
+      ck = new Request('https://d1cache.internal' + u0.pathname + u0.search + (u0.search ? '&' : '?') + 'k=' + h, { method: 'GET' });
       const hit = await caches.default.match(ck);
       if (hit) {
         const out = new Response(hit.body, hit);
         out.headers.set('x-cache', 'HIT');
         out.headers.set('x-d1-rows', '0');
+        out.headers.set('cache-control', 'private, no-store');
         return out;
       }
     }
@@ -4315,6 +4328,7 @@ export default {
         const dest = await env.DB.prepare('SELECT * FROM destinations WHERE key = ?').bind(destKey).first();
         if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
         if (dest.kind !== 'facebook_page') return json({ error: 'الإنشاء المباشر متاح لصفحات فيسبوك بس' }, 409);
+        { const blocked = composeBlocked(me, dest); if (blocked) return json({ error: blocked }, 403); }
         if (!text && !images.length && !link) return json({ error: 'اكتب نص أو ضيف صورة الأول' }, 400);
         if (images.length > 10) return json({ error: 'فيسبوك بيقبل ١٠ صور كحد أقصى في المنشور الواحد' }, 400);
         const totalBytes = images.reduce((n, f) => n + (f.size || 0), 0);
@@ -4429,6 +4443,7 @@ export default {
         const dest = await env.DB.prepare('SELECT * FROM destinations WHERE key = ?').bind(destKey).first();
         if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
         if (dest.kind !== 'facebook_page') return json({ error: 'الريلز متاحة لصفحات فيسبوك بس' }, 409);
+        { const blocked = composeBlocked(me, dest); if (blocked) return json({ error: blocked }, 403); }
         const target = await fbTarget(env, dest);
         if (target.error) return json({ error: target.error }, target.status || 409);
         const page = target.page;
@@ -4488,7 +4503,7 @@ export default {
 
       // ===== حذف منشور اتنشر من المنصة (تراجع) =====
       if (path === '/api/compose/delete' && method === 'POST') {
-        if (!['owner', 'editor'].includes(me.role)) return json({ error: 'الدور ده مش مسموح له بالحذف' }, 403);
+        if (me.role !== 'owner') return json({ error: 'حذف المنشورات للمالك بس' }, 403);
         const destKey = String(body.key || '');
         const postId = String(body.postId || '');
         if (!postId) return json({ error: 'مفيش معرّف منشور' }, 400);
@@ -4522,6 +4537,7 @@ export default {
         const dest = await env.DB.prepare('SELECT * FROM destinations WHERE key = ?').bind(destKey).first();
         if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
         if (dest.kind !== 'facebook_page') return json({ error: 'الإنشاء المباشر متاح لصفحات فيسبوك بس' }, 409);
+        { const blocked = composeBlocked(me, dest); if (blocked) return json({ error: blocked }, 403); }
         const target = await fbTarget(env, dest);
         if (target.error) return json({ error: target.error }, target.status || 409);
         const page = target.page;
