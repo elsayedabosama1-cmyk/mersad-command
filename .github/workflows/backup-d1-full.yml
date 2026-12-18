@@ -1,0 +1,125 @@
+name: backup d1 (full, encrypted)
+
+# نسخة احتياطية كاملة لقاعدة mirsad_db: كل الجداول — المحتوى والسجل وقاعدة المعرفة —
+# مش أعداد صفوف بس. النسخة بتتحفظ مشفّرة (AES-256-GCM) لأن المستودع عام.
+#
+# الأسرار المطلوبة:
+#   CLOUDFLARE_API_TOKEN   — موجود (نفس اللي النشر بيستخدمه)
+#   D1_BACKUP_PASSPHRASE   — سر جديد، 16 حرفًا على الأقل. من غيره الشغل بيفشل (مقصود).
+#
+# التشغيل: يدوي، أو تلقائي يوميًا 03:15 UTC.
+on:
+  workflow_dispatch:
+    inputs:
+      note:
+        description: 'سبب النسخة الاحتياطية'
+        required: false
+        default: 'نسخة يومية'
+  schedule:
+    - cron: '15 3 * * *'
+
+concurrency:
+  group: backup-d1-full
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      D1_BACKUP_PASSPHRASE: ${{ secrets.D1_BACKUP_PASSPHRASE }}
+      # اختياري لكن مهم: عنوان رفع خارج GitHub (S3/R2/WebDAV/PUT موقّع). لو موجود،
+      # النسخة المشفّرة بتترفع بره GitHub كمان، فمش معتمدة على artifact لوحده.
+      BACKUP_UPLOAD_URL: ${{ secrets.BACKUP_UPLOAD_URL }}
+      MIRSAD_WRANGLER_CONFIG: d1-backup.wrangler.toml
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: the two secrets must exist
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::CLOUDFLARE_API_TOKEN مش موجود في أسرار المستودع."
+            exit 1
+          fi
+          if [ -z "$D1_BACKUP_PASSPHRASE" ] || [ ${#D1_BACKUP_PASSPHRASE} -lt 16 ]; then
+            echo "::error::D1_BACKUP_PASSPHRASE مش موجود أو أقصر من 16 حرفًا. النسخة الكاملة ما تتحفظش صريحة أبدًا."
+            exit 1
+          fi
+          echo "الأسرار موجودة."
+
+      - name: full export + manifest + encrypt
+        run: node platform/scripts/d1-backup-full.mjs --out backups
+
+      - name: the artifact must be encrypted and non-empty
+        run: |
+          ls -l backups
+          test -s "$(ls backups/*.sql.enc | head -1)"
+          test -s "$(ls backups/*.manifest.json | head -1)"
+          if ls backups/*.sql >/dev/null 2>&1; then
+            echo "::error::فيه ملف SQL صريح في المخرجات — لازم يتشال قبل الرفع."
+            exit 1
+          fi
+
+      - name: print the manifest summary (counts only)
+        # لازم block scalar (|) مش سطر واحد: النص فيه نقطتين (':') فبيبوّظ الـYAML
+        # لو اتحط على سطر واحد، وGitHub بيرفض الملف كله وقتها.
+        run: |
+          node -e "const m=require('./'+process.argv[1]);const t=Object.entries(m.tables).sort((a,b)=>b[1].count-a[1].count);console.log('جداول:',m.table_count,'| صفوف:',m.total_rows);for(const [k,v] of t.slice(0,15))console.log('  '+k+': '+v.count);" "$(ls backups/*.manifest.json | head -1)"
+
+      - name: بصمة الملف المشفّر (عشان أي نسخة تتأكد بعدين)
+        id: fingerprint
+        run: |
+          ENC=$(ls backups/*.sql.enc | head -1)
+          MAN=$(ls backups/*.manifest.json | head -1)
+          SHA=$(sha256sum "$ENC" | cut -d' ' -f1)
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          echo "enc=$ENC" >> "$GITHUB_OUTPUT"
+          echo "### نسخة ${{ github.run_id }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- sha256 للنسخة المشفّرة: \`$SHA\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "- بصمة الصفوف: \`$(sha256sum "$MAN" | cut -d' ' -f1)\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: نسخة خارج GitHub (لو فيه عنوان رفع مضبوط)
+        if: ${{ env.BACKUP_UPLOAD_URL != '' }}
+        run: |
+          ENC="${{ steps.fingerprint.outputs.enc }}"
+          URL="$BACKUP_UPLOAD_URL"
+          echo "→ رفع $ENC إلى تخزين خارجي"
+          curl --fail-with-body --silent --show-error --max-time 600 \
+            -X PUT -T "$ENC" \
+            -H "content-type: application/octet-stream" \
+            -H "x-backup-sha256: ${{ steps.fingerprint.outputs.sha256 }}" \
+            "$URL"
+          echo "✓ اترفعت بره GitHub (sha256: ${{ steps.fingerprint.outputs.sha256 }})"
+
+      - name: تنبيه صريح لما مفيش نسخة خارج GitHub
+        if: ${{ env.BACKUP_UPLOAD_URL == '' }}
+        run: |
+          echo "::warning::مفيش BACKUP_UPLOAD_URL مضبوط، فالنسخة المشفّرة موجودة في GitHub artifacts بس وبتتشال بعد ٩٠ يوم. النسخة الدائمة محتاجة تخزين خارجي (S3/R2/قرص المالك)."
+          echo "- ⚠️ مفيش نسخة خارج GitHub لهذا التشغيل (النسخة في artifact لمدة ٩٠ يوم بس)." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: سجل النسخ في قاعدة البيانات (مرجع مستقل عن الـartifacts)
+        run: |
+          MAN=$(ls backups/*.manifest.json | head -1)
+          ROWS=$(node -e "console.log(require('./'+process.argv[1]).total_rows)" "$MAN")
+          TABLES=$(node -e "console.log(require('./'+process.argv[1]).table_count)" "$MAN")
+          SHA="${{ steps.fingerprint.outputs.sha256 }}"
+          node -e "
+            const { execFileSync } = require('node:child_process');
+            const sql = \"CREATE TABLE IF NOT EXISTS backup_log (run_id TEXT PRIMARY KEY, sha256 TEXT, total_rows INTEGER, table_count INTEGER, at TEXT, external TEXT);\" +
+              \"INSERT OR REPLACE INTO backup_log (run_id, sha256, total_rows, table_count, at, external) VALUES ('${{ github.run_id }}','\" + process.argv[1] + \"', \" + process.argv[2] + \", \" + process.argv[3] + \", '\" + new Date().toISOString() + \"', '\" + (process.env.BACKUP_UPLOAD_URL ? 'yes' : 'no') + \"');\";
+            execFileSync('npx', ['--yes','wrangler@3','d1','execute','mirsad_db','--remote','--config','d1-backup.wrangler.toml','--yes','--command', sql], { stdio: 'inherit' });
+          " "$SHA" "$ROWS" "$TABLES"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: d1-full-backup-${{ github.run_id }}
+          path: |
+            backups/*.sql.enc
+            backups/*.manifest.json
+          retention-days: 90
+          if-no-files-found: error
