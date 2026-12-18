@@ -8,3 +8,14 @@ compatibility_date = "2026-12-01"
 binding = "DB"
 database_name = "mirsad_db"
 database_id = "ffb2ca2a-a4cb-4de9-a9ef-2758fcfc34d7"
+
+# بيئة staging: لازم تكون مربوطة هنا صريحًا، وإلا `--env staging` في سكربت الاستعادة
+# ممكن يسقط على ربط الإنتاج. الـid ده مختلف عن id الإنتاج، والسكربت بيرفض التشغيل
+# لو لقى الاثنين واحد.
+[env.staging]
+name = "mersadplatform-staging"
+
+[[env.staging.d1_databases]]
+binding = "DB"
+database_name = "mirsad_db_staging"
+database_id = "87f5dbf1-78ff-4744-a5b7-2094a965e073"

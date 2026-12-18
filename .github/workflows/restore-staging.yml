@@ -1,0 +1,71 @@
+name: restore staging from a full backup (verification)
+
+# اختبار استعادة حقيقي: بياخد نسخة كاملة (مشفّرة) ويسترجعها على قاعدة staging،
+# وبعدين بيعيد تصدير staging ويقارن البصمة بالأصل جدولًا بجدول.
+# لو أي جدول اختلف عدده أو محتواه، الشغل بيفشل.
+#
+# ممنوع تلمس الإنتاج: الهدف ثابت على mirsad_db_staging.
+on:
+  workflow_dispatch:
+    inputs:
+      artifact_run_id:
+        description: 'رقم تشغيل نسخة احتياطية سابقة (فاضي = نسخة جديدة دلوقتي)'
+        required: false
+        default: ''
+
+concurrency:
+  group: restore-staging
+  cancel-in-progress: false
+
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      D1_BACKUP_PASSPHRASE: ${{ secrets.D1_BACKUP_PASSPHRASE }}
+      MIRSAD_WRANGLER_CONFIG: d1-backup.wrangler.toml
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: the two secrets must exist
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then echo "::error::CLOUDFLARE_API_TOKEN مش موجود"; exit 1; fi
+          if [ -z "$D1_BACKUP_PASSPHRASE" ]; then echo "::error::D1_BACKUP_PASSPHRASE مش موجود"; exit 1; fi
+
+      - name: take a fresh full backup (unless an artifact run id was given)
+        if: ${{ inputs.artifact_run_id == '' }}
+        run: node platform/scripts/d1-backup-full.mjs --out backups
+
+      - name: download a previous backup artifact
+        if: ${{ inputs.artifact_run_id != '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: d1-full-backup-${{ inputs.artifact_run_id }}
+          path: backups
+          run-id: ${{ inputs.artifact_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: restore into staging and verify against the manifest
+        run: |
+          ENC=$(ls backups/*.sql.enc | head -1)
+          MAN=$(ls backups/*.manifest.json | head -1)
+          echo "نسخة: $ENC"
+          echo "بصمة: $MAN"
+          node platform/scripts/d1-restore.mjs \
+            --file "$ENC" --manifest "$MAN" \
+            --target mirsad_db_staging --env staging --drop --confirm-restore \
+            --work "$GITHUB_WORKSPACE/restore-work"
+
+      - name: keep the restore report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: restore-report-${{ github.run_id }}
+          path: restore-work/restore-report.json
+          retention-days: 30
+          if-no-files-found: warn
