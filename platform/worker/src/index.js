@@ -101,6 +101,73 @@ function derEcdsaToRaw(sig){
   out.set(ss.slice(-32),64-Math.min(32,ss.length));
   return out;
 }
+// ---------- حد محاولات الدخول ----------
+// عدّاد في D1: كل محاولة صف، والحد بيتحسب على نافذة زمنية. الهدف منع التخمين على
+// روابط الدخول وأكواد الاسترجاع والبصمة. ما بيغيّرش أي منطق تحقق — بيوقف المحاولة قبلها فقط.
+const AUTH_LIMITS = {
+  'login-link': { max: 10, windowSec: 900 },
+  recovery: { max: 10, windowSec: 3600 },
+  passkey: { max: 20, windowSec: 900 },
+};
+let AUTH_THROTTLE_READY = false;
+// التنظيف بالوقت مش بعدد الطلبات: مرة كل ٥ دقايق على الأكثر، فمش بيدفع تكلفة كتابة كل طلب.
+const AUTH_CLEANUP_EVERY_MS = 5 * 60 * 1000;
+let AUTH_CLEANUP_AT = Date.now();
+async function ensureAuthThrottle(env) {
+  if (AUTH_THROTTLE_READY) return;
+  AUTH_THROTTLE_READY = true;
+  try {
+    await env.DB.batch([
+      env.DB.prepare(`CREATE TABLE IF NOT EXISTS auth_attempts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, bucket TEXT NOT NULL, client TEXT NOT NULL,
+        at TEXT NOT NULL DEFAULT (datetime('now')))`),
+      env.DB.prepare('CREATE INDEX IF NOT EXISTS auth_attempts_lookup ON auth_attempts(bucket, client, at)'),
+    ]);
+  } catch (_) { AUTH_THROTTLE_READY = false; }
+}
+// عنوان الشبكة كما تراه Cloudflare بس. ما بنعتمدش على x-forwarded-for لأنه هيدر بيبعته العميل
+// وممكن يتزوّر لتجاوز الحد أو لتوريط عنوان حد تاني.
+function clientOf(request) {
+  const h = request.headers || {};
+  const ip = h.get('cf-connecting-ip');
+  return ip ? String(ip).trim().slice(0, 60) : null;
+}
+// بيرجع {blocked, retry_after, used, max, degraded}. لو مفيش عنوان شبكة موثوق، الحد بيتخطى
+// وبيتسجل في الرد إنه متخطى — أحسن من إننا نحط كل الزوار في سلة واحدة.
+// لو القاعدة واقفة، الفشل مفتوح (الدخول يفضل شغال) ومعلوم في الرد بـdegraded.
+async function authThrottle(env, request, bucket) {
+  const rule = AUTH_LIMITS[bucket] || { max: 20, windowSec: 900 };
+  const client = clientOf(request);
+  if (!client) return { blocked: false, used: 0, max: rule.max, client: null, degraded: true, reason: 'no_client_ip' };
+  try {
+    await ensureAuthThrottle(env);
+    const sinceMs = Date.now() - rule.windowSec * 1000;
+    const since = new Date(sinceMs).toISOString().replace('T', ' ').slice(0, 19);
+    // أقدم محاولة في النافذة بتحدد إمتى الحد هيتفك، فـretry_after بيبقى الوقت الفعلي المتبقي.
+    const row = await env.DB.prepare(
+      'SELECT count(*) AS n, min(at) AS oldest FROM auth_attempts WHERE bucket = ? AND client = ? AND at >= ?'
+    ).bind(bucket, client, since).first();
+    const used = Number(row && row.n) || 0;
+    if (used >= rule.max) {
+      const oldestMs = row && row.oldest ? Date.parse(String(row.oldest).replace(' ', 'T') + 'Z') : 0;
+      const leftMs = oldestMs ? Math.max(1, Math.round(oldestMs + rule.windowSec * 1000 - Date.now()) / 1000) : rule.windowSec;
+      return { blocked: true, retry_after: Math.max(1, Math.ceil(leftMs)), used, max: rule.max, client };
+    }
+    await env.DB.prepare('INSERT INTO auth_attempts (bucket, client, at) VALUES (?,?,?)').bind(bucket, client, now()).run();
+    if (Date.now() - AUTH_CLEANUP_AT > AUTH_CLEANUP_EVERY_MS) {
+      AUTH_CLEANUP_AT = Date.now();
+      await env.DB.prepare("DELETE FROM auth_attempts WHERE at < datetime('now','-2 days')").run().catch(() => {});
+    }
+    return { blocked: false, used: used + 1, max: rule.max, client };
+  } catch (_) {
+    // القاعدة مش متاحة: بنسمح بالمحاولة (ما نقفلش المنصة على المالك) وبنعلّم إن الحد متعطّل.
+    return { blocked: false, used: 0, max: rule.max, client, degraded: true, reason: 'db_unavailable' };
+  }
+}
+function tooManyAttempts(r) {
+  return json({ error: 'too many attempts, try later', retry_after: r.retry_after, code: 'rate_limited' }, 429);
+}
+
 async function ensurePasskeys(env){
   await env.DB.batch([
     env.DB.prepare(`CREATE TABLE IF NOT EXISTS passkey_challenges (
@@ -2521,8 +2588,13 @@ export default {
         try { await ensureInit(env); await ensureModules(env); }
         catch (e) {
           const m = String((e && e.message) || e);
-          if (e && e.db_unavailable) return json({ error: 'قاعدة البيانات مش متاحة دلوقتي، جرّب بعد شوية', detail: m }, 503);
-          if (!/duplicate column name/i.test(m)) return json({ error: 'init failed', detail: m }, 500);
+          // تفاصيل الخطأ الداخلية بتتسجل في سجلات العامل بس، وما بترجعش لغير المسجلين:
+          // نص خطأ D1 كان بيوضح حد الحصة واسم الحساب ورابط دعم Cloudflare لأي زائر.
+          const quota = /exceeded D1|daily row read limit/i.test(m);
+          const code = quota ? 'd1_read_limit' : (e && e.db_unavailable ? 'd1_unavailable' : 'init_failed');
+          console.error('route init failed [' + code + ']: ' + m);
+          if (e && e.db_unavailable) return json({ error: 'قاعدة البيانات مش متاحة دلوقتي، جرّب بعد شوية', code }, 503);
+          if (!/duplicate column name/i.test(m)) return json({ error: 'init failed', code }, 500);
         }
       }
 
@@ -2655,6 +2727,8 @@ export default {
       // تبديل رمز الرابط بجلسة. آمن للتكرار: كل فتح يفتح جلسة سليمة، ولا يُستهلك الرمز.
       if (path === '/api/auth/login-link' && method === 'POST') {
         await ensureLinksTable(env);
+        const gate = await authThrottle(env, request, 'login-link');
+        if (gate.blocked) return tooManyAttempts(gate);
         const raw = String(body.t || '').trim();
         if (!LINK_RE.test(raw)) return json({ error: 'invalid or revoked link' }, 401);
         const link = await env.DB.prepare('SELECT * FROM login_links WHERE token_hash = ?')
@@ -2689,6 +2763,8 @@ export default {
       }
       if(path==='/api/auth/passkeys/login/verify'&&method==='POST'){
         await ensurePasskeys(env);
+        const gate = await authThrottle(env, request, 'passkey');
+        if (gate.blocked) return tooManyAttempts(gate);
         try{
           const credential=body.credential||{},response=credential.response||{};
           if(credential.type!=='public-key')return json({error:'invalid credential type'},401);
@@ -2747,6 +2823,12 @@ export default {
           });
           const j = await r.json().catch(() => ({}));
           if (!r.ok || !j.refresh_token) return ytDonePage('ما تمّش الربط', 'جوجل ما رجّعتش تصريح دائم: ' + String(j.error || r.status), false);
+          // لو فيه سر YOUTUBE_REFRESH_TOKEN على العامل، التوكن ما بيتكتبش في القاعدة خالص.
+          // الهدف: قاعدة البيانات ما تبقاش نسخة من مفتاح القناة (أي وصول للقاعدة = وصول للقناة).
+          if (env.YOUTUBE_REFRESH_TOKEN) {
+            await audit(env, 'youtube-oauth', 'youtube.connected', 'app_settings', null, 'refresh token kept in worker secret (not stored in D1)');
+            return ytDonePage('تم ربط القناة', 'مرصد بقى قادر ينشر على قناة يوتيوب. التوكن محفوظ كسرّ على العامل، مش في القاعدة.', true);
+          }
           await setSetting(env, 'youtube_refresh_token', String(j.refresh_token));
           await setSetting(env, 'youtube_refresh_at', now());
           await audit(env, 'youtube-oauth', 'youtube.connected', 'app_settings', null, 'refresh token stored');
@@ -2758,6 +2840,8 @@ export default {
 
       // دخول بكود الاسترجاع (لما الموبايل يضيع أو البصمة تتقفل). الكود نفسه مش متخزّن، المتخزن hash بس.
       if (path === '/api/auth/recovery' && method === 'POST') {
+        const gate = await authThrottle(env, request, 'recovery');
+        if (gate.blocked) return tooManyAttempts(gate);
         const raw = String(body.code || '').replace(/[\s-]/g, '').toUpperCase();
         const fail = (why) => json({ error: why }, 401);
         if (!/^[A-Z0-9]{12,64}$/.test(raw)) return fail('invalid recovery code');
@@ -3031,7 +3115,18 @@ export default {
         let token = null;
         try { token = JSON.parse((await getSetting(env, 'youtube_token_state')) || 'null'); } catch (e) {}
         const ageDays = at ? Math.floor((Date.now() - new Date(at).getTime()) / 86400000) : null;
-        return json({ connected: !!rt, connected_at: at || null, refresh_age_days: ageDays, token_state: token });
+        // مصدر التوكن: سرّ العامل (الأفضل) أو صف في D1 (لسه محتاج ترحيل).
+        const source = env.YOUTUBE_REFRESH_TOKEN ? 'worker_secret' : (rt ? 'd1_app_settings' : null);
+        let inDb = false;
+        try {
+          const row = await env.DB.prepare("SELECT 1 AS x FROM app_settings WHERE key = 'youtube_refresh_token'").first();
+          inDb = !!(row && row.x);
+        } catch (_) { inDb = null; }
+        return json({
+          connected: !!rt, connected_at: at || null, refresh_age_days: ageDays, token_state: token,
+          refresh_source: source, refresh_also_in_db: inDb,
+          note: inDb ? 'فيه نسخة من التوكن جوه القاعدة. بعد ضبط سر YOUTUBE_REFRESH_TOKEN استخدم /api/admin/youtube/purge-db-token لمسحها.' : undefined,
+        });
       }
 
       // فصل حساب جوجل: بيمسح التوكن وكل الحالة المرتبطة بيه من app_settings فورًا.
@@ -3044,6 +3139,66 @@ export default {
         const changes = (del && del.meta && del.meta.changes) || 0;
         await audit(env, me.email, 'youtube.disconnected', 'app_settings', null, 'deleted_keys=' + changes);
         return json({ ok: true, deleted_keys: KEYS, changes });
+      }
+
+      // مسح نسخة توكن يوتيوب من القاعدة بعد ما يتحول لسرّ على العامل (للمالك).
+      // ما بيمسحش أي حاجة تانية، ولو السر مش مضبوط بيرفض عشان ما نكسرش الربط.
+      if (path === '/api/admin/youtube/purge-db-token' && method === 'POST') {
+        if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        if (!env.YOUTUBE_REFRESH_TOKEN) {
+          return json({ error: 'لازم تضبط سر YOUTUBE_REFRESH_TOKEN على العامل الأول، وإلا الربط هيتكسر.', code: 'secret_missing' }, 409);
+        }
+        // قبل أي مسح: لازم السر يثبت إنه شغال فعلاً (تحديث توكن حقيقي من جوجل).
+        const pre = await ytAccessToken(env, { force: true });
+        if (!pre || !pre.ok) {
+          return json({
+            error: 'السر مش شغال دلوقتي، فمش همسح نسخة القاعدة.',
+            code: 'secret_not_working',
+            detail: String((pre && (pre.error || pre.status)) || '').slice(0, 120),
+          }, 409);
+        }
+        // بنقرا الصف قبل المسح عشان نقدر نرجّعه لو الفحص اللي بعد المسح فشل.
+        // لو القراءة نفسها فشلت، ما بنكملش: مسح من غير نسخة احتياطية معناه إننا ممكن
+        // نخسر التوكن للأبد لو الفحص اللي بعد كده فشل.
+        let backup = null;
+        try {
+          const row = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'youtube_refresh_token'").first();
+          backup = row && row.value ? String(row.value) : null;
+        } catch (e) {
+          console.error('youtube_purge_backup_read_failed', String((e && e.message) || e));
+          return json({
+            error: 'مش قادر أقرا نسخة التوكن من القاعدة، فمش هبدأ مسح. جرّب تاني لما القاعدة ترجع.',
+            code: 'backup_unreadable',
+          }, 500);
+        }
+        // مفيش صف أصلًا: مفيش حاجة تتمسح. بنقول كده بدل ما نسجّل عملية مسح ما حصلتش.
+        if (!backup) {
+          return json({ ok: true, changes: 0, refresh_source: 'worker_secret', nothing_to_purge: true });
+        }
+        const del = await env.DB.prepare("DELETE FROM app_settings WHERE key = 'youtube_refresh_token'").run();
+        const changes = (del && del.meta && del.meta.changes) || 0;
+        // بعد المسح: لازم القراءة تفضل شغالة من السر. لو لا، بنرجّع الصف فورًا.
+        const post = await ytAccessToken(env, { force: true });
+        if (!post || !post.ok) {
+          let restored = false;
+          if (backup) {
+            try {
+              await env.DB.prepare('INSERT OR REPLACE INTO app_settings (key, value, updated_at) VALUES (?,?,?)')
+                .bind('youtube_refresh_token', backup, now()).run();
+              restored = true;
+            } catch (_) { restored = false; }
+          }
+          await audit(env, me.email, 'youtube.db_token_purge_failed', 'app_settings', null, 'restored=' + restored).catch(() => {});
+          return json({
+            error: restored
+              ? 'القراءة وقفت بعد المسح، فرجّعت التوكن للقاعدة. الربط سليم زي ما كان.'
+              : 'القراءة وقفت بعد المسح، وتعذّرت إعادة التوكن للقاعدة. محتاج ضبط السر يدويًا فورًا.',
+            code: 'post_check_failed',
+            restored,
+          }, 500);
+        }
+        await audit(env, me.email, 'youtube.db_token_purged', 'app_settings', null, 'changes=' + changes + ' verified=secret');
+        return json({ ok: true, changes, refresh_source: 'worker_secret', verified_after_purge: true, pre_check: 'google_refresh_ok', forced: true });
       }
 
       // رابط الموافقة الواحد على يوتيوب (للمالك). POST عشان الكاش على الحافة ما يخزّنش الحالة.
