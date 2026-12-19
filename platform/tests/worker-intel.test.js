@@ -82,65 +82,27 @@ test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, pri
   let topicId,warningId,caseId,gapId,followId,entityA,entityB;
 
 
-  await t.test('WebAuthn passkey registration, signature login, single-use challenge and revocation',async()=>{
-    const keyPair=await webcrypto.subtle.generateKey({name:'ECDSA',namedCurve:'P-256'},true,['sign','verify']);
-    const jwk=await webcrypto.subtle.exportKey('jwk',keyPair.publicKey);
-    const fromUrl=(s)=>new Uint8Array(Buffer.from(s,'base64url'));
-    const credentialId=webcrypto.getRandomValues(new Uint8Array(24));
-    const cose=new Map([[1,2],[3,-7],[-1,1],[-2,fromUrl(jwk.x)],[-3,fromUrl(jwk.y)]]);
-    const rpHash=new Uint8Array(await webcrypto.subtle.digest('SHA-256',new TextEncoder().encode('mersad.test')));
-    const regAuth=new Uint8Array([...rpHash,0x45,0,0,0,0,...new Uint8Array(16),0,credentialId.length,...credentialId,...cbor(cose)]);
-    const regAtt=cbor(new Map([['fmt','none'],['authData',regAuth],['attStmt',new Map()]]));
-    let r=await call(env,ownerToken,'/api/auth/passkeys/register/options',{method:'POST',body:{}});
-    assert.equal(r.status,200);
-    const regHandle=r.body.user.id;
-    const second=await call(env,ownerToken,'/api/auth/passkeys/register/options',{method:'POST',body:{}});
-    assert.notEqual(second.body.user.id,regHandle,'المقبض لازم يتغير كل محاولة، عشان مفتاح يتيمه على الجهاز ما يمنعش التسجيل');
-    const regClient=new TextEncoder().encode(JSON.stringify({type:'webauthn.create',challenge:r.body.challenge,origin:'https://mersad.test',crossOrigin:false}));
-    r=await call(env,ownerToken,'/api/auth/passkeys/register/verify',{method:'POST',body:{label:'هاتف الاختبار',credential:{
-      id:b64url(credentialId),rawId:b64url(credentialId),type:'public-key',response:{clientDataJSON:b64url(regClient),attestationObject:b64url(regAtt),transports:['internal']}}}});
-    assert.equal(r.status,201);
-    const list=await call(env,ownerToken,'/api/auth/passkeys');assert.equal(list.body.passkeys.length,1);
-    const credentialPath=encodeURIComponent(b64url(credentialId));
-    r=await call(env,ownerToken,'/api/auth/passkeys/'+credentialPath+'/label',{method:'POST',body:{label:'هاتف العمل'}});
-    assert.equal(r.status,200);
-    let options=await call(env,'','/api/auth/passkeys/login/options',{method:'POST',body:{}});
-    assert.equal(options.status,200);
-    const authData=new Uint8Array([...rpHash,0x05,0,0,0,1]);
-    const clientRaw=new TextEncoder().encode(JSON.stringify({type:'webauthn.get',challenge:options.body.challenge,origin:'https://mersad.test',crossOrigin:false}));
-    const clientHash=new Uint8Array(await webcrypto.subtle.digest('SHA-256',clientRaw));
-    const signed=joinBytes(authData,clientHash);
-    const signature=new Uint8Array(await webcrypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keyPair.privateKey,signed));
-    const wrongClient=new TextEncoder().encode(JSON.stringify({type:'webauthn.get',challenge:options.body.challenge,origin:'https://attacker.example',crossOrigin:false}));
-    const wrongHash=new Uint8Array(await webcrypto.subtle.digest('SHA-256',wrongClient));
-    const wrongSig=new Uint8Array(await webcrypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keyPair.privateKey,joinBytes(authData,wrongHash)));
-    const wrongOrigin=await call(env,'','/api/auth/passkeys/login/verify',{method:'POST',body:{credential:{id:b64url(credentialId),rawId:b64url(credentialId),type:'public-key',response:{clientDataJSON:b64url(wrongClient),authenticatorData:b64url(authData),signature:b64url(wrongSig)}}}});
-    assert.equal(wrongOrigin.status,401,'origin binding must reject cross-origin assertions');
-    const assertion={credential:{id:b64url(credentialId),rawId:b64url(credentialId),type:'public-key',response:{
-      clientDataJSON:b64url(clientRaw),authenticatorData:b64url(authData),signature:b64url(signature),userHandle:regHandle}}};
-    r=await call(env,'','/api/auth/passkeys/login/verify',{method:'POST',body:assertion});
-    assert.equal(r.status,200);
-    const logged=await call(env,r.body.token,'/api/me');assert.equal(logged.status,200);
-    const replay=await call(env,'','/api/auth/passkeys/login/verify',{method:'POST',body:assertion});
-    assert.equal(replay.status,401,'challenge must be single use');
-    const sessions=await call(env,r.body.token,'/api/auth/sessions');
-    assert.ok(sessions.body.sessions.some(x=>x.current));
-    const ownerSessions=await call(env,ownerToken,'/api/auth/sessions');
-    const otherSession=ownerSessions.body.sessions.find(x=>!x.current);
-    assert.ok(otherSession);
-    const revokeSession=await call(env,ownerToken,'/api/auth/sessions/revoke',{method:'POST',body:{id:otherSession.id}});
-    assert.equal(revokeSession.status,200);
-    const revokedSession=await call(env,r.body.token,'/api/me');
-    assert.equal(revokedSession.status,401);
-    const revoked=await call(env,ownerToken,'/api/auth/passkeys/'+credentialPath+'/revoke',{method:'POST',body:{}});
-    assert.equal(revoked.status,200);
-    options=await call(env,'','/api/auth/passkeys/login/options',{method:'POST',body:{}});
-    const raw=new TextEncoder().encode(JSON.stringify({type:'webauthn.get',challenge:options.body.challenge,origin:'https://mersad.test',crossOrigin:false}));
-    const rawHash=new Uint8Array(await webcrypto.subtle.digest('SHA-256',raw));
-    const sig=new Uint8Array(await webcrypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},keyPair.privateKey,joinBytes(authData,rawHash)));
-    const revokedLogin=await call(env,'','/api/auth/passkeys/login/verify',{method:'POST',body:{credential:{id:b64url(credentialId),rawId:b64url(credentialId),response:{
-      clientDataJSON:b64url(raw),authenticatorData:b64url(authData),signature:b64url(sig)}}}});
-    assert.equal(revokedLogin.status,401);
+  await t.test('Passkey اتلغت نهائيًا: كل مساراتها 410 وصفحتها 404، والجلسات زي ما هي',async()=>{
+    const page=await worker.fetch(new Request('https://mersad.test/passkey'),env,{waitUntil(){}});
+    assert.equal(page.status,404,'صفحة تسجيل البصمة اتشالت');
+    const routes=[['/api/auth/passkeys',null],['/api/auth/passkeys/register/options',{}],
+      ['/api/auth/passkeys/register/verify',{}],['/api/auth/passkeys/login/options',{}],
+      ['/api/auth/passkeys/login/verify',{}],['/api/admin/passkeys/reset',{}]];
+    for(const [p,body] of routes){
+      const r=body?await call(env,ownerToken,p,{method:'POST',body}):await call(env,ownerToken,p);
+      assert.equal(r.status,410,p+' لازم يكون مقفول');
+      assert.equal(r.body.token,undefined,'مفيش جلسة من مسار بصمة');
+      assert.equal(r.body.passkeys,undefined,'مفيش قائمة مفاتيح');
+    }
+    // الجلسات والصلاحيات ما اتلمستش: إبطال جلسة تانية لسه شغال.
+    const other='b'.repeat(64);
+    db.prepare('INSERT INTO sessions (token_hash,user_id,expires_at) VALUES (?,?,?)')
+      .run(createHash('sha256').update(other).digest('hex'),owner,new Date(Date.now()+86400000).toISOString());
+    const list=await call(env,ownerToken,'/api/auth/sessions');
+    const target=list.body.sessions.find(x=>!x.current);
+    assert.ok(target,'فيه جلسة تانية في القائمة');
+    assert.equal((await call(env,ownerToken,'/api/auth/sessions/revoke',{method:'POST',body:{id:target.id}})).status,200);
+    assert.equal((await call(env,other,'/api/me')).status,401,'الجلسة المبطلة بترجع 401');
   });
 
   await t.test('topic validation, role enforcement and early-warning review',async()=>{
@@ -287,8 +249,7 @@ test('تسجيل البصمة وكود الاسترجاع: المتخزن hash �
   const ownerToken=session(db,owner);
 
   const page=await worker.fetch(new Request('https://mersad.test/passkey'),env,{waitUntil(){}});
-  assert.equal(page.status,200);
-  assert.match(await page.text(),/كود الاسترجاع/);
+  assert.equal(page.status,404,'صفحة البصمة اتشالت');
   const login=await worker.fetch(new Request('https://mersad.test/login'),env,{waitUntil(){}});
   assert.match(await login.text(),/recwrap/);
 

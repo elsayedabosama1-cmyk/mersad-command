@@ -2560,7 +2560,7 @@ export default {
     // مسارات الأدمن والدخول وكود الاسترجاع مش بتتكاشّى أبدًا، لأنها حساسة ومرتبطة بالجلسة.
     const p0 = u0.pathname;
     const cacheable = HAS_CACHE && request.method === 'GET' && p0.indexOf('/api/') === 0 && p0 !== '/api/me'
-      && p0.indexOf('/api/admin/') !== 0 && p0.indexOf('/api/auth/') !== 0;
+      && p0.indexOf('/api/admin/') !== 0 && p0.indexOf('/api/auth/') !== 0 && p0 !== '/api/health';
     let ck = null;
     if (cacheable) {
       // مفتاح الكاش من SHA-256 كامل لهيدر Authorization: هاش ضعيف 32-bit كان يسمح بتصنيع هيدر
@@ -2632,23 +2632,17 @@ export default {
           },
         });
 
-      // صفحة تسجيل البصمة للمالك (مرة واحدة، بجلسة): بصمة/مفتاح مرور + كود استرجاع.
+      // البصمة/Passkey اتلغت بقرار المالك (19 ديسمبر 2026). الصفحة مش موجودة خلاص،
+      // وكل مساراتها مقفولة تحت في أول التوجيه. البيانات القديمة باقية في الجداول بلا استخدام.
       if (path === '/passkey')
-        return new Response(PASSKEY_PAGE, { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+        return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
 
+      // فحص صحة بلا أي أعداد: عدّادات الجداول كانت بتتكشف لأي زائر.
       if (path === '/api/health') {
-        if (!env.DB) return json({ ok: false, error: 'd1_binding_missing', fix: 'add a D1 binding named DB pointing to mirsad_db, then reload' }, 500);
-        const c = async (sql) => (await env.DB.prepare(sql).first()).n;
-        return json({
-          ok: true,
-          db: 'd1',
-          counts: {
-            users: await c('SELECT count(*) AS n FROM users'),
-            destinations: await c('SELECT count(*) AS n FROM destinations'),
-            sources: await c('SELECT count(*) AS n FROM sources'),
-            items: await c('SELECT count(*) AS n FROM content_items'),
-            audit: await c('SELECT count(*) AS n FROM audit_log'),
-          },
+        if (!env.DB) return json({ ok: false, error: 'd1_binding_missing' }, 500);
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
         });
       }
 
@@ -2748,6 +2742,23 @@ export default {
           .bind(await sha256hex(raw))
           .first();
         if (!link || link.revoked_at) return json({ error: 'invalid or revoked link' }, 401);
+        // الاستخدام الواحد وصلاحية ٧ أيام مفروضان هنا كمان، مش في entry.js بس.
+        // entry.js بيحجز الرابط قبل ما يوصل هنا (use_count=1 وlast_used_at دلوقتي)،
+        // فأي طلب تاني بالرابط ده بيترفض، وأي رابط أقدم من ٧ أيام بيترفض برضه.
+        const linkAge = (() => {
+          const raw = String(link.created_at || '').replace(' ', 'T');
+          const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(raw) ? raw : raw + 'Z');
+          return Number.isFinite(t) ? Date.now() - t : Infinity;
+        })();
+        if (linkAge > 7 * 24 * 60 * 60 * 1000) return json({ error: 'invalid or revoked link' }, 401);
+        const usedAt = (() => {
+          const raw = String(link.last_used_at || '').replace(' ', 'T');
+          const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(raw) ? raw : raw + 'Z');
+          return Number.isFinite(t) ? t : 0;
+        })();
+        if (Number(link.use_count || 0) !== 1 || !usedAt || Date.now() - usedAt > 120000) {
+          return json({ error: 'invalid or revoked link' }, 401);
+        }
         const user = await env.DB.prepare('SELECT id, email, name, role, active FROM users WHERE id = ?')
           .bind(link.user_id)
           .first();
@@ -2765,7 +2776,15 @@ export default {
       }
 
 
-      // ===== دخول Passkey: discoverable credential بلا كلمة مرور أو بريد عند الدخول =====
+      // ===== Passkey اتلغت نهائيًا بقرار المالك (19 ديسمبر 2026) =====
+      // كل مسارات التسجيل والدخول والإدارة بترجع 410 من هنا، فمفيش route يقدر يعيد
+      // تفعيلها حتى لو الكود القديم لسه موجود تحت. صفوف passkey_credentials
+      // وpasskey_challenges ما بتتحذفش، وبتفضل غير قابلة للاستخدام.
+      if (path.indexOf('/api/auth/passkeys') === 0 || path === '/api/admin/passkeys/reset') {
+        return json({ error: 'الدخول بالبصمة اتلغى. استخدم رابط الدخول المباشر أو كود الاسترجاع.' }, 410);
+      }
+
+      // ===== دخول Passkey (معطّل): discoverable credential بلا كلمة مرور أو بريد =====
       if(path==='/api/auth/passkeys/login/options'&&method==='POST'){
         await ensurePasskeys(env);
         await env.DB.prepare('DELETE FROM passkey_challenges WHERE expires_at < ?').bind(now()).run();
@@ -7170,9 +7189,9 @@ a{color:var(--gold);font-size:14px;text-decoration:none}
 <h1>مركز القيادة الإعلامي</h1>
 <p id="msg">جارٍ الدخول…</p>
 <div class="spin" id="spin"></div>
-<div id="act" style="margin-top:14px"></div><button id="passkey" style="margin-top:14px;width:100%;padding:12px;border:1px solid #d9a93a;border-radius:10px;background:#1a2a49;color:#fff;font-size:15px" onclick="passkeyLogin()">الدخول بالبصمة أو مفتاح المرور</button>
+<div id="act" style="margin-top:14px"></div>
 <div id="recwrap" style="display:none;margin-top:16px;border-top:1px solid #243a66;padding-top:14px;text-align:right">
-<div style="font-size:13px;color:#9aa8c6;margin-bottom:6px">لو الموبايل ضاع أو البصمة اتقفلت: اكتب كود الاسترجاع</div>
+<div style="font-size:13px;color:#9aa8c6;margin-bottom:6px">لو الرابط مش معاك: اكتب كود الاسترجاع</div>
 <input id="reccode" inputmode="latin" autocapitalize="characters" placeholder="كود الاسترجاع" style="width:100%;padding:11px;border-radius:10px;border:1px solid #243a66;background:#0e1a33;color:#eef1fa;font-size:15px;text-align:center;letter-spacing:1px">
 <button onclick="recoveryLogin()" style="margin-top:10px;width:100%;padding:11px;border:1px solid #243a66;border-radius:10px;background:#0e1a33;color:#eef1fa;font-size:14px">دخول بالكود</button>
 </div>
@@ -7186,21 +7205,7 @@ async function me(tok){try{var r=await fetch('/api/me',{headers:{authorization:'
 
 function enc64u(buf){var a=new Uint8Array(buf),s='';for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replaceAll('=','').replaceAll('+','-').replaceAll('/','_')}
 function dec64u(s){s=String(s||'').replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';var b=atob(s),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
-async function passkeyLogin(){
- var btn=document.getElementById('passkey');if(!window.PublicKeyCredential||!navigator.credentials){say('هذا المتصفح لا يدعم مفاتيح المرور. استخدم رابط الدخول أو متصفحًا أحدث.');return}
- btn.disabled=true;say('جارٍ طلب التحقق بالبصمة أو قفل الجهاز…');
- try{
-  var a=await fetch('/api/auth/passkeys/login/options',{method:'POST'}),o=await a.json();if(!a.ok)throw new Error(o.error||'تعذر بدء الدخول');
-  var credential=await navigator.credentials.get({publicKey:{challenge:dec64u(o.challenge),rpId:o.rpId,timeout:o.timeout,userVerification:o.userVerification}});
-  if(!credential)throw new Error('لم يتم اختيار مفتاح مرور');
-  var payload={credential:{id:credential.id,rawId:enc64u(credential.rawId),type:credential.type,response:{
-   clientDataJSON:enc64u(credential.response.clientDataJSON),authenticatorData:enc64u(credential.response.authenticatorData),
-   signature:enc64u(credential.response.signature),userHandle:credential.response.userHandle?enc64u(credential.response.userHandle):null}}};
-  var v=await fetch('/api/auth/passkeys/login/verify',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(payload)});
-  var j=await v.json();if(!v.ok)throw new Error(j.error||'فشل التحقق من مفتاح المرور');
-  localStorage.setItem(K,j.token);say('تم الدخول بنجاح.');location.replace('/');
- }catch(e){say('تعذر الدخول بالبصمة: '+String(e.message||e));btn.disabled=false}
-}
+// الدخول بالبصمة اتلغى (19 ديسمبر 2026): مفيش استدعاء لأي مسار passkey من الصفحة.
 async function recoveryLogin(){
  var c=document.getElementById('reccode').value.trim();if(!c){say('اكتب كود الاسترجاع الأول');return}
  say('جارٍ التحقق من الكود…');
@@ -7208,13 +7213,13 @@ async function recoveryLogin(){
   var r=await fetch('/api/auth/recovery',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({code:c})});
   var j=await r.json().catch(function(){return{}});
   if(!r.ok)throw new Error(j.error||('HTTP '+r.status));
-  localStorage.setItem(K,j.token);say('تم الدخول بالكود. سجّل بصمة جديدة حالاً.');location.replace('/passkey');
+  localStorage.setItem(K,j.token);say('تم الدخول بالكود.');location.replace('/console');
  }catch(e){say('الكود مش صحيح أو مستخدم قبل كده. جرّب تاني.');document.getElementById('reccode').value=''}
 }
 (async function(){
   var cur=localStorage.getItem(K);
   if(cur&&await me(cur)){strip();say('أنت داخل بالفعل…');location.replace('/console');return}
-  if(!t){stop();say('ادخل ببصمتك أو بكود الاسترجاع.');document.getElementById('recwrap').style.display='block';return}
+  if(!t){stop();say('الدخول برابط المالك أو بكود الاسترجاع.');document.getElementById('recwrap').style.display='block';return}
   try{
     var r=await fetch('/api/auth/login-link',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({t:t})});
     var j=await r.json().catch(function(){return{}});

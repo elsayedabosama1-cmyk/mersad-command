@@ -321,10 +321,9 @@ function loginView(msg){
  q('#nav').innerHTML='';q('#who').innerHTML='';
  var m=msg?String(msg):'';
  q('#app').innerHTML='<div class="card"><h3>الدخول على مركز القيادة الإعلامي</h3>'+
-  '<p class="sub">ادخل بالبصمة أو مفتاح المرور المسجل على جهازك، من غير كلمة سر أو بريد إلكتروني.</p>'+
+  '<p class="sub">الدخول برابط المالك المباشر. لو الرابط مش معاك، استخدم كود الاسترجاع من صفحة الدخول.</p>'+
   (m?'<div class="err">'+esc(m)+'</div>':'')+
-  '<button id="passkeyLoginBtn" class="primary" type="button" onclick="passkeyLogin()" style="width:100%;margin:12px 0;padding:12px;border:1px solid var(--gold);border-radius:10px;background:var(--gold);color:#0b1426;font:inherit;font-weight:700;cursor:pointer">الدخول بالبصمة أو مفتاح المرور</button>'+
-  '<p class="sub">لو دي أول مرة على الجهاز، استخدم رابط الدخول الذي أنشأه المالك لتسجيل بصمتك من الإعدادات أولاً.</p></div>';
+  '<p class="sub">افتح /login في المتصفح، والصق الرابط الذي أنشأه المالك.</p></div>';
 }
 
 var NCOL={
@@ -984,6 +983,7 @@ function actionAr(a){
 function passkeyBytes(s){s=String(s||'').replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';var b=atob(s),a=new Uint8Array(b.length);for(var i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a}
 function passkeyB64u(buf){var a=new Uint8Array(buf),s='';for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);return btoa(s).replaceAll('=','').replaceAll('+','-').replaceAll('/','_')}
 async function passkeyLogin(){
+ toast('الدخول بالبصمة اتلغى. استخدم رابط الدخول أو كود الاسترجاع من صفحة /login.',1);return;
  var btn=q('#passkeyLoginBtn');
  if(!navigator.credentials||!window.PublicKeyCredential){loginView('المتصفح لا يدعم الدخول بمفتاح المرور. افتح الرابط في Chrome أو متصفح يدعم Passkeys.');return}
  if(btn){btn.disabled=true;btn.textContent='جارٍ التحقق من البصمة…'}
@@ -1012,6 +1012,7 @@ async function passkeyLogin(){
 }
 
 async function passkeyEnroll(){
+ toast('تسجيل البصمة اتلغى.',1);return;
  if(!navigator.credentials||!window.PublicKeyCredential){toast('المتصفح لا يدعم مفاتيح المرور.',1);return}
  try{
   var o=await api('/api/auth/passkeys/register/options',{method:'POST',body:{}});
@@ -1029,17 +1030,13 @@ async function passkeyEnroll(){
 /* ---------- ١٢. الإعدادات ---------- */
 function settings(){
  setTab('settings');loading();
- Promise.all([api('/api/settings'),api('/api/platform'),api('/api/auth/passkeys'),api('/api/auth/sessions')]).then(function(r){
-  var d=r[0],p=r[1],passkeys=(r[2].passkeys||[]),sessions=(r[3].sessions||[]);
+ Promise.all([api('/api/settings'),api('/api/platform'),api('/api/auth/sessions')]).then(function(r){
+  var d=r[0],p=r[1],sessions=(r[2].sessions||[]);
   var s='<div class="card"><h3>الحساب</h3><div class="kv"><b>الاسم</b><span>'+esc(d.user.name||'غير متاح')+'</span>'+
    '<b>البريد</b><span dir="ltr">'+esc(d.user.email)+'</span><b>الدور</b><span>'+esc(d.user.role)+'</span>'+
    '<b>انتهاء الجلسة</b><span>'+fmt(d.session_expires_at)+' ('+ar(d.session_days)+' يوماً)</span>'+
    '<b>جلسات مفتوحة</b><span>'+ar(d.sessions)+'</span></div></div>';
-  s+='<div class="card"><h3>الدخول بمفتاح المرور والبصمة</h3><div class="sub">يمكن للجهاز استخدام بصمة الإصبع أو الوجه أو قفل الشاشة وفق ما يدعمه. المنصة لا تصل إلى بيانات البصمة ولا تخزنها.</div>'+
-    '<input id="passkeyLabel" placeholder="اسم الجهاز، مثل هاتفي الأساسي">'+
-    '<div class="btns"><button class="act" data-act="passkey-add">إضافة بصمة/مفتاح مرور لهذا الجهاز</button></div>'+
-    '<div class="sub">المفاتيح المسجلة: '+ar(passkeys.length)+'</div>'+
-    (passkeys.length?passkeys.map(function(k){return '<div class="it"><b>'+esc(k.label)+'</b><div class="sub">أُضيف: '+fmt(k.created_at)+' · آخر استخدام: '+(k.last_used_at?fmt(k.last_used_at):'لم يستخدم بعد')+'</div><div class="btns"><button class="ghost" data-act="passkey-rename" data-id="'+esc(k.credential_id)+'">إعادة تسمية</button><button class="ghost" data-act="passkey-revoke" data-id="'+esc(k.credential_id)+'">إبطال</button></div></div>'}).join(''):'<div class="empty">لا توجد مفاتيح مرور مسجلة حتى الآن.</div>')+'</div>';
+  s+='<div class="card"><h3>الدخول</h3><div class="sub">الدخول بالبصمة أو مفتاح المرور اتلغى (19 ديسمبر 2026). الدخول برابط المالك المباشر أو بكود الاسترجاع من صفحة /login.</div></div>';
    s+='<div class="card"><h3>الجلسات المفتوحة</h3>'+sessions.map(function(x){return '<div class="it"><div class="m"><span class="chip '+(x.current?'ok':'')+'">'+(x.current?'الجلسة الحالية':'جلسة أخرى')+'</span><span>'+fmt(x.created_at)+'</span></div><div class="sub">تنتهي: '+fmt(x.expires_at)+'</div>'+(x.current?'':'<button class="ghost" data-act="session-revoke" data-id="'+esc(x.id)+'">إبطال الجلسة</button>')+'</div>'}).join('')+'</div>';
    s+='<div class="sec">روابط الدخول</div>';
   d.links.forEach(function(l){
@@ -3001,9 +2998,7 @@ document.addEventListener('click',function(ev){
  if(act==='fc-score'){b.disabled=true;toast('بيراجع المستحق…');
   api('/api/forecast/score',{method:'POST',body:{}}).then(function(r){b.disabled=false;toast('اتصصح '+ar(r.scored||0)+' توقع من '+ar(r.due||0)+' مستحق');forecastView()}).catch(function(e){b.disabled=false;toast(e.message,1)});return}
 
- if(act==='passkey-add'){passkeyEnroll();return}
- if(act==='passkey-rename'){var label=prompt('اسم الجهاز الجديد:','');if(!label||!label.trim())return;api('/api/auth/passkeys/'+encodeURIComponent(id)+'/label',{method:'POST',body:{label:label}}).then(function(){toast('تم تغيير اسم المفتاح');settings()}).catch(function(e){toast(e.message,1)});return}
- if(act==='passkey-revoke'){if(!confirm('إبطال مفتاح المرور المحدد؟ سيظل رابط الدخول الاحتياطي متاحًا.'))return;api('/api/auth/passkeys/'+encodeURIComponent(id)+'/revoke',{method:'POST',body:{}}).then(function(){toast('تم إبطال مفتاح المرور');settings()}).catch(function(e){toast(e.message,1)});return}
+ // Passkey اتلغت (19 ديسمبر 2026): مفيش إجراء واجهة بيستدعي مساراتها.
  if(act==='session-revoke'){if(!confirm('إبطال هذه الجلسة على الجهاز الآخر؟'))return;api('/api/auth/sessions/revoke',{method:'POST',body:{id:id}}).then(function(){toast('تم إبطال الجلسة');settings()}).catch(function(e){toast(e.message,1)});return}
  if(act==='logout'){
   api('/api/sessions',{method:'DELETE',body:{}}).then(function(){localStorage.removeItem(K);boot()})
