@@ -1158,6 +1158,13 @@ async function ensureModules(env) {
   try { await env.DB.prepare('ALTER TABLE posts ADD COLUMN deleted_at TEXT').run(); } catch (e) {}
   try { await env.DB.prepare('ALTER TABLE content_items ADD COLUMN client_key TEXT').run(); } catch (e) {}
   try { await env.DB.prepare('ALTER TABLE track_runs ADD COLUMN error TEXT').run(); } catch (e) {}
+  // طابور المراجعة: إنشاؤه متسامح زي الأعمدة الجديدة، فلو حصة الكتابة مقفولة
+  // ما بيوقفش تهيئة باقي المسارات، وبيتعاد في أول طلب بعد ما الحصة ترجع.
+  try {
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS review_queue (
+      id TEXT PRIMARY KEY, payload TEXT NOT NULL, state TEXT, source TEXT,
+      created_at TEXT, updated_at TEXT)`).run();
+  } catch (e) { console.error('review_queue init skipped: ' + String((e && e.message) || e)); }
   // تعبئة رجعية للتشغيلات القديمة اللي فشلت: النص موجود أصلاً في detail، فمنخترعش حاجة
   try { await env.DB.prepare("UPDATE track_runs SET error = detail WHERE error IS NULL AND ok = 0 AND detail IS NOT NULL AND detail <> ''").run(); } catch (e) {}
   MODULES_READY = true;
@@ -2644,6 +2651,51 @@ export default {
           status: 200,
           headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
         });
+      }
+
+      // ===== طابور مراجعة مِرصد =====
+      // المسودات ما بقتش تتحفظ في المستودع العام (كانت بتتكشف لأي زائر على GitHub Pages).
+      // المخزن الدائم هنا: جدول review_queue في D1. الكتابة لسيرفر الاستيراد بتوكن،
+      // والقراءة للمالك بجلسة. لو IMPORT_TOKEN مش متظبط، الكتابة بترجع 503 وسيرفر
+      // الاستيراد بيكمل على الكاش زي ما هو، من غير ما يفشل.
+      if (path === '/api/review-queue') {
+        if (method === 'POST') {
+          const expected = String(env.IMPORT_TOKEN || '');
+          if (!expected) return json({ error: 'import token not configured', code: 'import_token_missing' }, 503);
+          const got = String(request.headers.get('x-import-token') || '');
+          let by = '';
+          if (got && (await sha256hex(got)) === (await sha256hex(expected))) by = 'import';
+          else {
+            const auth = await userFromRequest(env, request);
+            if (auth && auth.user.role === 'owner') by = 'owner';
+          }
+          if (!by) return json({ error: 'authentication required' }, 401);
+          const payload = await request.json().catch(() => null);
+          const items = payload && Array.isArray(payload.items) ? payload.items : null;
+          if (!items || !items.length) return json({ error: 'items required' }, 400);
+          let stored = 0;
+          for (const item of items.slice(0, 500)) {
+            const id = String((item && item.id) || '').slice(0, 80);
+            if (!id) continue;
+            await env.DB.prepare(
+              'INSERT INTO review_queue (id,payload,state,source,created_at,updated_at) VALUES (?,?,?,?,?,?) ' +
+              'ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, state=excluded.state, source=excluded.source, updated_at=excluded.updated_at'
+            ).bind(id, JSON.stringify(item), String(item.st || ''), String(item.src || ''), now(), now()).run();
+            stored += 1;
+          }
+          return json({ ok: true, stored, by });
+        }
+        if (method === 'GET') {
+          const auth = await userFromRequest(env, request);
+          if (!auth || auth.user.role !== 'owner') return json({ error: 'authentication required' }, 401);
+          const lim = Math.min(Math.max(Number(url.searchParams.get('limit') || 300) || 300, 1), 500);
+          const rows = await env.DB.prepare('SELECT id,payload,state,source,created_at,updated_at FROM review_queue ORDER BY created_at DESC LIMIT ' + lim).all();
+          const items = rows.results.map((r) => {
+            try { return JSON.parse(r.payload); } catch (e) { return { id: r.id, st: r.state }; }
+          });
+          return json({ ok: true, count: items.length, items });
+        }
+        return json({ error: 'method not allowed' }, 405);
       }
 
       // عام: قائمة فيديوهات قناة مرصد بصيغة JSON ثابتة — بيانات عامة، بدون أي بيانات مستخدم.
