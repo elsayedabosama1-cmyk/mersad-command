@@ -7,7 +7,6 @@ import { CONSOLE_HTML } from './console.js';
 import { PRIVACY_PAGE, TERMS_PAGE } from './legal.js';
 import { locate } from './geo.js';
 import { triggerMemoryIngest } from './memory-trigger.js';
-import { dispatchScheduledWorkflows } from './workflow-dispatch.js';
 import {
   readBudget, addReadRows,
   writeHealthSnapshot, readHealthSnapshot,
@@ -7322,9 +7321,6 @@ function composeMeta(request, url) {
     // كرون الخمس دقايق بيفرغ طلبات التشغيل اليدوي بس، ومش بيعمل دورة من نفسه.
     if (cron === '*/5 * * * *') {
       ctx.waitUntil(drainJobRequests(env).catch(() => {}));
-      // جدولة GitHub في مستودع mirsad بتتأخر وبتسقّط تشغيلات، فبندفع وركفلوهات
-      // الاستيراد والذهب من هنا في الدقايق :00 و:30 UTC (المشغّل واحد للاتنين).
-      ctx.waitUntil(dispatchScheduledWorkflows(env).catch((e) => console.error('workflow dispatch:', e.message)));
       return;
     }
     ctx.waitUntil(triggerMemoryIngest(env).catch((e) => console.error('memory ingest dispatch:', e.message)));
