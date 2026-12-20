@@ -2846,10 +2846,12 @@ document.addEventListener('click',function(ev){
     tried=true;return new Promise(function(r){setTimeout(r,2500)}).then(once);
    });
   }
+  function b64utf8(t){var u=new TextEncoder().encode(String(t==null?'':t)),o='';for(var i=0;i<u.length;i++)o+=String.fromCharCode(u[i]);return btoa(o)}
   function sendVideo(key){
    var rb=q('#cpReel'),asReel=!!(rb&&rb.checked);
    var route=asReel?'/api/compose/reel':'/api/compose/video';
-   return uploadWithTimeout(route+'?key='+encodeURIComponent(key)+'&text='+encodeURIComponent(tx2)+'&name='+encodeURIComponent(vid.name),{method:'POST',headers:Object.assign({'content-type':vid.type||'video/mp4'},hd),body:vid},180000).then(parse);
+   // بيانات الوجهة والنص بتروح في هيدرز مش في الرابط: الرابط بيتسجل في اللوجز وفي سجل المتصفح.
+   return uploadWithTimeout(route,{method:'POST',headers:Object.assign({'content-type':vid.type||'video/mp4','x-dest-key':key,'x-post-text-b64':b64utf8(tx2),'x-file-name':encodeURIComponent(vid.name||'video.mp4')},hd),body:vid},180000).then(parse);
   }
   b.disabled=true;draw();
   Promise.all(list.map(function(f){return fit?cropImg(f,fit):shrinkImg(f)})).then(function(files){

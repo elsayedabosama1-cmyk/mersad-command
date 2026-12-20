@@ -4639,6 +4639,21 @@ export default {
         }catch(e){return json({ok:false,configured:true,reason:'تعذّر توليد الاقتراح: '+String(e.message||e)})}
       }
 
+function composeMeta(request, url) {
+  const h = request.headers;
+  let text = '';
+  const b64 = h.get('x-post-text-b64');
+  if (b64) {
+    try { text = new TextDecoder().decode(unb64(b64)); } catch (_) { text = ''; }
+  }
+  let name = '';
+  const rawName = h.get('x-file-name') || '';
+  if (rawName) { try { name = decodeURIComponent(rawName); } catch (_) { name = ''; } }
+  if (!text) text = String(url.searchParams.get('text') || '');
+  if (!name) name = String(url.searchParams.get('name') || '');
+  return { key: h.get('x-dest-key') || url.searchParams.get('key') || '', text: String(text || ''), name };
+}
+
 // ===== إنشاء منشور من الصفحة: نص أو صور =====
       if (path === '/api/compose/publish' && method === 'POST') {
         if (!['owner', 'editor'].includes(me.role)) return json({ error: 'الدور ده مش مسموح له بالنشر' }, 403);
@@ -4766,9 +4781,10 @@ export default {
       // ===== ريلز: نفس رفع الفيديو لكن على واجهة video_reels (٣ مراحل: start ثم رفع ثم finish) =====
       if (path === '/api/compose/reel' && method === 'POST') {
         if (!['owner', 'editor'].includes(me.role)) return json({ error: 'الدور ده مش مسموح له بالنشر' }, 403);
-        const destKey = url.searchParams.get('key') || '';
-        const text = String(url.searchParams.get('text') || '').slice(0, 2200);
-        const fname = String(url.searchParams.get('name') || 'reel.mp4').replace(/[\r\n"]/g, '');
+        const meta = composeMeta(request, url);
+        const destKey = meta.key;
+        const text = meta.text.slice(0, 2200);
+        const fname = String(meta.name || 'reel.mp4').replace(/[\r\n"]/g, '');
         const ftype = request.headers.get('content-type') || 'video/mp4';
         const clen = Number(request.headers.get('content-length') || 0);
         if (!clen) return json({ error: 'الطلب جاله بدون حجم معروف، جرّب ترفع الريل تاني.' }, 400);
@@ -4861,9 +4877,10 @@ export default {
       // ===== إنشاء منشور فيديو: الجسم نفسه هو ملف الفيديو، وبيتبعت لفيسبوك كتيار =====
       if (path === '/api/compose/video' && method === 'POST') {
         if (!['owner', 'editor'].includes(me.role)) return json({ error: 'الدور ده مش مسموح له بالنشر' }, 403);
-        const destKey = url.searchParams.get('key') || '';
-        const text = String(url.searchParams.get('text') || '').slice(0, 4000);
-        const fname = String(url.searchParams.get('name') || 'video.mp4').replace(/[\r\n"]/g, '');
+        const meta = composeMeta(request, url);
+        const destKey = meta.key;
+        const text = meta.text.slice(0, 4000);
+        const fname = String(meta.name || 'video.mp4').replace(/[\r\n"]/g, '');
         const ftype = request.headers.get('content-type') || 'video/mp4';
         const clen = Number(request.headers.get('content-length') || 0);
         if (!clen) return json({ error: 'الطلب جاله بدون حجم معروف، جرّب ترفع الفيديو تاني.' }, 400);
