@@ -7,6 +7,10 @@ import { CONSOLE_HTML } from './console.js';
 import { PRIVACY_PAGE, TERMS_PAGE } from './legal.js';
 import { locate } from './geo.js';
 import { triggerMemoryIngest } from './memory-trigger.js';
+import {
+  readBudget, addReadRows,
+  writeHealthSnapshot, readHealthSnapshot,
+} from './d1-budget.js';
 
 import { SQL_FILES } from './sql-bundle.js';
 import { safeFetch, blockedUrlReason, BlockedUrlError } from './guard.js';
@@ -1209,6 +1213,8 @@ async function ensureModules(env) {
        PRIMARY KEY (kind, day))`,
     `CREATE TABLE IF NOT EXISTS source_overrides (
        id INTEGER PRIMARY KEY AUTOINCREMENT, op TEXT NOT NULL, source_id INTEGER, payload TEXT, at TEXT, applied_at TEXT)`,
+    // عدّاد قراءات D1 اليومي: صف واحد في اليوم، بيتكتب مرة كل دورة وما بيتقرأش كتير.
+    `CREATE TABLE IF NOT EXISTS ops_meter (day TEXT PRIMARY KEY, rows_read INTEGER NOT NULL DEFAULT 0, updated_at TEXT)`,
   ];
   await env.DB.batch(t.map((x) => env.DB.prepare(x)));
   try { await env.DB.prepare('ALTER TABLE posts ADD COLUMN deleted_at TEXT').run(); } catch (e) {}
@@ -1697,7 +1703,7 @@ async function runTrack(env, reason) {
       failed++;
       notes.push('فيسبوك: ' + acct.reason);
     } else {
-      const lastPage = await safeAll(env, "SELECT ref, max(checked_at) AS at FROM item_checks WHERE scope = 'page' GROUP BY ref");
+      const lastPage = await safeAll(env, "SELECT ref, max(checked_at) AS at FROM item_checks WHERE scope = 'page' AND checked_at >= datetime('now','-2 days') GROUP BY ref");
       const seen = {};
       for (const r of lastPage) seen[r.ref] = r.at;
       for (const p of acct.pages) {
@@ -1725,7 +1731,7 @@ async function runTrack(env, reason) {
         "SELECT p.id, p.external_id, p.item_id, p.published_at, d.name AS page_name FROM posts p LEFT JOIN destinations d ON d.id = p.destination_id WHERE p.external_id IS NOT NULL AND p.deleted_at IS NULL AND p.published_at >= datetime('now','-14 days') ORDER BY p.published_at DESC LIMIT ?", POSTS_PER_RUN);
       // توفير في الكتابة: المنشور اللي اتفحص في آخر ٥٠ دقيقة ما بيتفحصش تاني في نفس الدورة،
       // لأن أرقامه مش بتتغير في نص ساعة، وكل صف فحص بيتحسب على حصة الكتابة اليومية.
-      const lastPost = await safeAll(env, "SELECT ref, max(checked_at) AS at FROM item_checks WHERE scope = 'post' GROUP BY ref");
+      const lastPost = await safeAll(env, "SELECT ref, max(checked_at) AS at FROM item_checks WHERE scope = 'post' AND checked_at >= datetime('now','-2 days') GROUP BY ref");
       const seenPost = {};
       for (const r of lastPost) seenPost[r.ref] = r.at;
       for (const po of posts) {
@@ -1923,7 +1929,8 @@ async function runNews(env, maxSources) {
             seenLink[id] = 1;
             cand.push({ id: id, link: 'https://www.almalnews.com/' + id + '/' });
           }
-          const known = await safeAll(env, 'SELECT link FROM news_items WHERE source_id = ?', s.id);
+          // آخر ٣٠ يوم بس: الأقدم مش بيرجع في الصفحة الرئيسية، والإدراج نفسه محمي بـUNIQUE(ref).
+          const known = await safeAll(env, "SELECT link FROM news_items WHERE source_id = ? AND fetched_at >= datetime('now','-30 days')", s.id);
           const have = {};
           known.forEach((k) => { have[String(k.link || '')] = 1; });
           const fresh = cand.filter((c) => !have[c.link]).slice(0, ALMAL_MAX_NEW);
@@ -2469,12 +2476,14 @@ async function runForecastScore(env, limit, opts) {
 // عدّاد كتابة حقيقي: D1 بيرجّع meta.rows_written مع كل استعلام، وكل صف مكتوب
 // بيتحسب على الحصة اليومية (والفهارس بتزود العدد). بنلف env.DB عشان نقيس الدورة كلها.
 function meteredDb(db) {
-  const acc = { writes: 0, queries: 0 };
+  const acc = { writes: 0, queries: 0, rows: 0 };
+  // rows_read من D1 هو اللي بيتحاسب على الحصة المجانية، فبنقيسه هو مش عدد الاستعلامات بس.
+  const note = (r) => { acc.rows += Number((r && r.meta && r.meta.rows_read) || 0); return r; };
   const wrap = (st) => ({
     bind: function () { return wrap(st.bind.apply(st, arguments)); },
-    run: async function () { const r = await st.run(); acc.writes += Number((r && r.meta && r.meta.rows_written) || 0); acc.queries++; return r; },
-    first: function () { return st.first.apply(st, arguments); },
-    all: function () { return st.all.apply(st, arguments); },
+    run: async function () { const r = await st.run(); acc.writes += Number((r && r.meta && r.meta.rows_written) || 0); acc.queries++; return note(r); },
+    first: async function () { return note(await st.first.apply(st, arguments)); },
+    all: async function () { return note(await st.all.apply(st, arguments)); },
     _st: st,
   });
   return {
@@ -2483,7 +2492,10 @@ function meteredDb(db) {
       const raw = (stmts || []).map((x) => (x && x._st) || x);
       const res = await db.batch(raw);
       acc.queries++;
-      for (const r of res || []) acc.writes += Number((r && r.meta && r.meta.rows_written) || 0);
+      for (const r of res || []) {
+        acc.writes += Number((r && r.meta && r.meta.rows_written) || 0);
+        acc.rows += Number((r && r.meta && r.meta.rows_read) || 0);
+      }
       return res;
     },
     exec: (q) => db.exec(q),
@@ -2492,12 +2504,15 @@ function meteredDb(db) {
 }
 
 // طلبات تشغيل الدورة: الزرار بيسجل طلب، وكرون الخمس دقايق هو اللي بينفذه.
+let JOB_REQUESTS_READY = false;
 async function ensureJobRequests(env) {
+  if (JOB_REQUESTS_READY) return;
+  JOB_REQUESTS_READY = true;
   try {
     await env.DB.prepare(`CREATE TABLE IF NOT EXISTS job_requests (
       id INTEGER PRIMARY KEY AUTOINCREMENT, requested_by TEXT, requested_at TEXT, status TEXT,
       started_at TEXT, finished_at TEXT, wait_s INTEGER, run_s INTEGER, note TEXT)`).run();
-  } catch (_) { /* موجودة */ }
+  } catch (_) { JOB_REQUESTS_READY = false; /* موجودة أو القاعدة مش متاحة */ }
 }
 
 // بيفرغ الطابور: دورة واحدة بس في المرة، ومش بيبدأ لو فيه دورة شغالة.
@@ -2596,7 +2611,7 @@ async function runAllJobs(env, reason) {
     if (lastRun) {
       const sk = env2.skip || { posts: 0, prices: 0, threads: 0 };
       const saved = Number(sk.posts) + Number(sk.prices) * 2 + Number(sk.threads);
-      const note = 'writes=' + meter._acc.writes + ' queries=' + meter._acc.queries +
+      const note = 'writes=' + meter._acc.writes + ' queries=' + meter._acc.queries + ' reads=' + meter._acc.rows +
         ' skipped_posts=' + sk.posts + ' skipped_prices=' + sk.prices + ' skipped_threads=' + sk.threads +
         ' saved_rows=' + saved + ' before_rows=' + (meter._acc.writes + saved) +
         ' w_track=' + parts.track + ' w_news=' + parts.news + ' w_clusters=' + parts.clusters +
@@ -2611,19 +2626,35 @@ async function runAllJobs(env, reason) {
       await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-900), lastRun.id).run();
     }
   } catch (_) { /* لو القياس فشل مش هنوقف الدورة */ }
-  return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries, skip: env2.skip, parts, ms, run_id: (track && track.run_id) || null };
+  // عدّاد قراءات اليوم: بنسجل اللي الدورة قرأته فعلاً (مرة واحدة في نهاية الدورة).
+  try { await addReadRows(env, meter._acc.rows, { force: true }); } catch (_) { /* العدّاد مش هيوقف الدورة */ }
+  return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries, reads: meter._acc.rows, skip: env2.skip, parts, ms, run_id: (track && track.run_id) || null };
 }
 
 export default {
   async fetch(request, env, ctx) {
     __d1rows = 0;
     const u0 = new URL(request.url);
-    // كاش على الحافة لطلبات القراءة المتكررة: نفس المستخدم ونفس الرابط خلال ٤٥ ثانية = صفر قراءة من D1.
+    // كاش على الحافة لطلبات القراءة المتكررة: نفس المستخدم ونفس الرابط خلال المدة = صفر قراءة من D1.
     const HAS_CACHE = (typeof caches !== 'undefined' && caches && caches.default) ? true : false;
     // مسارات الأدمن والدخول وكود الاسترجاع مش بتتكاشّى أبدًا، لأنها حساسة ومرتبطة بالجلسة.
     const p0 = u0.pathname;
     const cacheable = HAS_CACHE && request.method === 'GET' && p0.indexOf('/api/') === 0 && p0 !== '/api/me'
       && p0.indexOf('/api/admin/') !== 0 && p0.indexOf('/api/auth/') !== 0 && p0 !== '/api/health';
+    // مسارات قراءة ثقيلة: لو عدّاد اليوم وصل ٩٠٪ من حد D1 المجاني، بنوقفها عن لمس القاعدة
+    // بدل ما المنصة كلها ترجع 503 لباقي اليوم. بترجع لحلها أوتوماتيك بعد منتصف الليل UTC.
+    const HEAVY_READ = ['/api/dashboard', '/api/console', '/api/news', '/api/forecast', '/api/items', '/api/intel', '/api/search'];
+    if (request.method === 'GET' && HEAVY_READ.indexOf(p0) >= 0) {
+      const b = await readBudget(env);
+      if (b.level === 'critical') {
+        return json({
+          ok: false,
+          code: 'd1_read_budget',
+          error: 'حصة قراءة قاعدة البيانات قربت تخلص النهاردة، فالقراءة الثقيلة متوقفة مؤقتًا. الأرقام ترجع بعد منتصف الليل UTC.',
+          read_budget: b,
+        }, 503);
+      }
+    }
     let ck = null;
     if (cacheable) {
       // مفتاح الكاش من SHA-256 كامل لهيدر Authorization: هاش ضعيف 32-bit كان يسمح بتصنيع هيدر
@@ -2641,11 +2672,21 @@ export default {
       }
     }
     const res = await this.__route(request, env, ctx);
+    // ميزانية القراءات: بنسجّل اللي الطلب ده قرأه فعلاً، والكتابة نفسها مقيّدة مرة كل ٦٠ ثانية.
+    if (__d1rows > 0) {
+      const flush = addReadRows(env, __d1rows).catch(() => null);
+      if (ctx && typeof ctx.waitUntil === 'function') ctx.waitUntil(flush);
+      else await flush;
+    }
     if (ck && res && res.status === 200) {
       const copy = res.clone();
       const hd = new Headers(copy.headers);
-      const HEAVY = ['/api/dashboard', '/api/news', '/api/forecast', '/api/items', '/api/intel'];
-      const ttl = HEAVY.indexOf(u0.pathname) >= 0 ? 180 : 45;
+      // المدد اتطوّلت: ٤٥ ثانية كانت بتخلي الداشبورد يقرا من القاعدة كل دقيقة تقريبًا.
+      const HEAVY = ['/api/dashboard', '/api/news', '/api/forecast', '/api/items', '/api/intel', '/api/console'];
+      let ttl = 90;
+      if (HEAVY.indexOf(u0.pathname) >= 0) ttl = 300;
+      else if (u0.pathname === '/api/ops') ttl = 120;
+      else if (u0.pathname === '/api/health') ttl = 60;
       hd.set('cache-control', 'public, max-age=' + ttl);
       hd.delete('x-d1-rows');
       hd.set('x-cache', 'MISS');
@@ -2660,6 +2701,20 @@ export default {
     const method = request.method;
 
     try {
+      // فحص الصحة قبل أي تهيئة أو استعلام: ما بيعملش CREATE TABLE ولا بيقرا من D1 خالص.
+      // الحالة بتيجي من لقطة كتبها آخر دورة كرون؛ الفحص الحقيقي للقاعدة في /api/ops.
+      if (path === '/api/health') {
+        // ربط القاعدة نفسه بيتشاف من غير أي استعلام.
+        if (!env.DB) return json({ ok: false, error: 'd1_binding_missing', fix: 'add a D1 binding named DB pointing to mirsad_db, then reload' }, 500);
+        const snap = await readHealthSnapshot(env);
+        const dbOk = snap && typeof snap.db_ok === 'boolean' ? snap.db_ok : null;
+        // الرد العام مابيكشفش أي تفصيل داخلي (وقت آخر فحص، رقم آخر دورة، نص الخطأ).
+        // التفاصيل الكاملة بتتقرا بجلسة المالك من /api/ops.
+        const out = json({ ok: dbOk === false ? false : true }, dbOk === false ? 503 : 200);
+        out.headers.set('cache-control', 'public, max-age=60');
+        return out;
+      }
+
       if (path.startsWith('/api/') && env.DB) {
         try { await ensureInit(env); await ensureModules(env); }
         catch (e) {
@@ -2699,15 +2754,6 @@ export default {
       // وكل مساراتها مقفولة تحت في أول التوجيه. البيانات القديمة باقية في الجداول بلا استخدام.
       if (path === '/passkey')
         return new Response('Not Found', { status: 404, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
-
-      // فحص صحة بلا أي أعداد: عدّادات الجداول كانت بتتكشف لأي زائر.
-      if (path === '/api/health') {
-        if (!env.DB) return json({ ok: false, error: 'd1_binding_missing' }, 500);
-        return new Response(JSON.stringify({ ok: true }), {
-          status: 200,
-          headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' },
-        });
-      }
 
       // ===== طابور مراجعة مِرصد =====
       // المسودات ما بقتش تتحفظ في المستودع العام (كانت بتتكشف لأي زائر على GitHub Pages).
@@ -6529,6 +6575,8 @@ function composeMeta(request, url) {
             track_seconds: trackSecs,
             writes: kv.writes == null ? null : Number(kv.writes),
             queries: kv.queries == null ? null : Number(kv.queries),
+            // الصفوف اللي الدورة قرأتها فعلاً من D1 — ده الرقم اللي بياكل الحصة المجانية
+            reads: kv.reads == null ? null : Number(kv.reads),
             parts: { track: Number(kv.w_track || 0), news: Number(kv.w_news || 0), clusters: Number(kv.w_clusters || 0), forecasts: Number(kv.w_forecasts || 0) },
             skipped: { threads: Number(kv.skipped_threads || 0), posts: Number(kv.skipped_posts || 0), prices: Number(kv.skipped_prices || 0) },
             // طلبات الشبكة اللي الدورة صرفتها فعلاً، عشان نعرف لو التخفيف رجّعنا لتحت
@@ -6547,26 +6595,47 @@ function composeMeta(request, url) {
             error: r.error || null,
           };
         });
-        // الإحصاءات بتتحسب من الجدول كله، مش من الصفحة المعروضة، عشان «آخر ٢٤ ساعة» تبقى صح مهما كان الـ limit
+        // الإحصاءات بتتحسب من الجدول كله، مش من الصفحة المعروضة، عشان «آخر ٢٤ ساعة» تبقى صح مهما كان الـ limit.
+        // كلها في batch واحد: نداء واحد للقاعدة بدل ٨ نداءات، ونفس الأرقام بالحرف.
         const dayAgo = new Date(Date.now() - 86400000).toISOString();
-        const agg = await safeFirst(env,
-          'SELECT count(*) AS n, sum(CASE WHEN ok = 0 THEN 1 ELSE 0 END) AS f FROM track_runs WHERE started_at >= ?', dayAgo);
-        const avg = await safeFirst(env,
-          'SELECT avg((julianday(finished_at) - julianday(started_at)) * 86400) AS s FROM track_runs WHERE ok = 1 AND started_at >= ?', dayAgo);
-        const lastOk = await safeFirst(env, 'SELECT max(finished_at) AS t FROM track_runs WHERE ok = 1');
-        const lastAny = await safeFirst(env, 'SELECT max(COALESCE(finished_at, started_at)) AS t FROM track_runs');
-        const totalAll = await safeFirst(env, 'SELECT count(*) AS n FROM track_runs');
+        const budget = await readBudget(env);
+        await ensureJobRequests(env);
+        let bres = [];
+        try {
+          bres = await env.DB.batch([
+            env.DB.prepare(
+              'SELECT (SELECT count(*) FROM track_runs WHERE started_at >= ?) AS n24, ' +
+              '(SELECT sum(CASE WHEN ok = 0 THEN 1 ELSE 0 END) FROM track_runs WHERE started_at >= ?) AS f24, ' +
+              '(SELECT max(finished_at) FROM track_runs WHERE ok = 1) AS last_ok, ' +
+              '(SELECT max(COALESCE(finished_at, started_at)) FROM track_runs) AS last_any, ' +
+              '(SELECT count(*) FROM track_runs) AS total_all, ' +
+              '(SELECT avg((julianday(finished_at) - julianday(started_at)) * 86400) FROM track_runs WHERE ok = 1 AND started_at >= ?) AS avg_s, ' +
+              "(SELECT count(*) FROM tasks WHERE status = 'open') AS open_tasks"
+            ).bind(dayAgo, dayAgo, dayAgo),
+            env.DB.prepare("SELECT started_at, detail FROM track_runs WHERE started_at >= datetime('now','-7 days') ORDER BY id DESC LIMIT 300"),
+            // نافذة الحدود اتقصّرت من ٧ أيام لـ٤٨ ساعة: المسح ده هو أغلى استعلام في الصفحة
+            env.DB.prepare(
+              "SELECT page, count(*) AS n, min(checked_at) AS first_at, max(checked_at) AS last_at FROM item_checks " +
+              "WHERE scope = 'page' AND ok = 0 AND reason LIKE '%rate limit%' AND checked_at >= datetime('now','-2 days') " +
+              'GROUP BY page ORDER BY n DESC LIMIT 20'
+            ),
+            env.DB.prepare('SELECT id, status, requested_at, started_at, finished_at, wait_s, run_s, note FROM job_requests ORDER BY id DESC LIMIT 1'),
+          ]);
+        } catch (_) { bres = []; }
+        const rowOf = (i) => ((bres[i] && bres[i].results && bres[i].results[0]) || null);
+        const rowsOf = (i) => ((bres[i] && bres[i].results) || []);
+        const agg = rowOf(0);
         const stats = {
-          runs_24h: agg ? Number(agg.n) || 0 : 0,
-          failed_24h: agg ? Number(agg.f) || 0 : 0,
-          last_ok_at: lastOk ? lastOk.t : null,
-          last_run_at: lastAny ? lastAny.t : null,
-          avg_seconds: (avg && avg.s != null) ? Math.round(Number(avg.s)) : null,
-          total_runs: totalAll ? Number(totalAll.n) || 0 : 0,
+          runs_24h: agg ? Number(agg.n24) || 0 : 0,
+          failed_24h: agg ? Number(agg.f24) || 0 : 0,
+          last_ok_at: agg ? (agg.last_ok || null) : null,
+          last_run_at: agg ? (agg.last_any || null) : null,
+          avg_seconds: (agg && agg.avg_s != null) ? Math.round(Number(agg.avg_s)) : null,
+          total_runs: agg ? Number(agg.total_all) || 0 : 0,
         };
-        const open = await safeFirst(env, "SELECT count(*) AS n FROM tasks WHERE status = 'open'");
+        const open = { n: agg ? Number(agg.open_tasks) || 0 : 0 };
         // متوسط ومدة أطول مرحلة في اليوم، عشان لو الأخبار عدّت ميزانيتها نلاحظها من الرقم مش من الإحساس
-        const week = await safeAll(env, "SELECT started_at, detail FROM track_runs WHERE started_at >= datetime('now','-7 days') ORDER BY id DESC LIMIT 300");
+        const week = rowsOf(1);
         const byDay = {};
         // متوسط مدة الدورة في آخر ٢٤ ساعة من ms_total، مش من صف الرصد (اللي بيقيس مرحلة واحدة بس)
         const last24 = [];
@@ -6590,22 +6659,11 @@ function composeMeta(request, url) {
             avg_news_s: avgOf(d.news), max_news_s: d.news.length ? Math.round(Math.max.apply(null, d.news)) : null,
           };
         });
-        // حدود فيسبوك على قراءة الأرقام: بنعدّها لكل صفحة من سجل الفحوص نفسها، مش من الذاكرة
-        let insightLimits = [];
-        try {
-          insightLimits = await safeAll(env,
-            "SELECT page, count(*) AS n, min(checked_at) AS first_at, max(checked_at) AS last_at FROM item_checks " +
-            "WHERE scope = 'page' AND ok = 0 AND reason LIKE '%rate limit%' AND checked_at >= datetime('now','-7 days') " +
-            "GROUP BY page ORDER BY n DESC LIMIT 20");
-        } catch (_) { insightLimits = []; }
+        // حدود فيسبوك على قراءة الأرقام: جاية من نفس الـ batch فوق (نافذة ٤٨ ساعة)
+        const insightLimits = rowsOf(2);
         stats.avg_seconds = last24.length ? Math.round(last24.reduce((x, y) => x + y, 0) / last24.length) : null;
-        let queue = null;
-        try {
-          await ensureJobRequests(env);
-          const q = await env.DB.prepare('SELECT id, status, requested_at, started_at, finished_at, wait_s, run_s, note FROM job_requests ORDER BY id DESC LIMIT 1').first();
-          queue = q || null;
-        } catch (_) { queue = null; }
-        return json({ ok: true, stats, runs: parsed, tasks_open: open ? Number(open.n) || 0 : 0, daily, queue, insight_limits: insightLimits });
+        const queue = rowOf(3);
+        return json({ ok: true, stats, runs: parsed, tasks_open: open ? Number(open.n) || 0 : 0, daily, queue, insight_limits: insightLimits, read_budget: budget });
       }
 
 
@@ -7267,7 +7325,16 @@ function composeMeta(request, url) {
     }
     ctx.waitUntil(triggerMemoryIngest(env).catch((e) => console.error('memory ingest dispatch:', e.message)));
     // الكرون الدوري: الفحص من العامل نفسه، من غير أي caller خارجي.
-    ctx.waitUntil((async () => { await ensureTrack(env).catch(() => {}); await ensureCheckLatest(env).catch(() => {}); await ensureDailySnapshots(env).catch(() => {}); })().then(() => runAllJobs(env, 'cron:' + cron)).then(() => snapshotDaily(env).catch(() => {})).then(() => refreshYouTubeAsset(env).catch(() => {})).then(() => ytAccessToken(env, { force: true }).catch(() => {})).catch(() => {}));
+    ctx.waitUntil(
+      (async () => { await ensureTrack(env).catch(() => {}); await ensureCheckLatest(env).catch(() => {}); await ensureDailySnapshots(env).catch(() => {}); })()
+        .then(() => runAllJobs(env, 'cron:' + cron))
+        .then((out) => { ctx.waitUntil(writeHealthSnapshot(env, { at: now(), db_ok: true, run_id: (out && out.run_id) || null }).catch(() => {})); })
+        .catch((e) => { ctx.waitUntil(writeHealthSnapshot(env, { at: now(), db_ok: false, error: String((e && e.message) || e).slice(0, 200) }).catch(() => {})); })
+        .then(() => snapshotDaily(env).catch(() => {}))
+        .then(() => refreshYouTubeAsset(env).catch(() => {}))
+        .then(() => ytAccessToken(env, { force: true }).catch(() => {}))
+        .catch(() => {})
+    );
   },
 };
 

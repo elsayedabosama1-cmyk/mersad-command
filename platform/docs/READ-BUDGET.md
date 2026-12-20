@@ -18,7 +18,7 @@
   بقت `GROUP BY` واحد مع `LEFT JOIN`.
 - الحالتين فيهم `try/catch` بيرجع للاستعلام القديم لو الصيغة الجديدة فشلت، فأسوأ حالة إننا نرجع لسلوك النهاردة مش إن الصفحة تقع.
 - **ما اتجربوش على قاعدة حقيقية** لأن القاعدة كانت رافضة القراءة وقت الشحن. أول واحد يفتح المنصة بعد ٢ بالليل لازم يتأكد إن
-  أرقام `/api/news` (`counts.items`, `counts.with_body`, `counts.body_pct`) منطقية ومطابقة لـ`/api/health`.
+  أرقام `/api/news` (`counts.items`, `counts.with_body`, `counts.body_pct`) منطقية ومطابقة لأرقام `/api/console`.
 
 ## اللي لسه بياكل قراءة (تقديرات من الكود، مش من قياس)
 - `/api/news`: ٦٠ خبر + ٢٥ خيط + ٨ مواد لكل خيط (٢٥ استعلام صغير) + تمريرة على جدول الأخبار كله للأرقام.
@@ -35,7 +35,9 @@
 ٣. تقليل عدد نداءات الواجهة عند الفتح (دمج المسارات اللي بتتفتح مع بعض في نداء واحد).
 
 ## خطوات التحقق بعد ٢ بالليل
-1. `GET /api/health` — لازم يرجّع `ok: true` وأرقام.
+1. `GET /api/health` — بيرجّع `{"ok":true}` وبس: مفيش أعداد ولا تفاصيل داخلية، وما بيلمسش D1 خالص.
+   الحالة بتتقرا من لقطة كتبها آخر دورة كرون. الفحص الحقيقي للقاعدة هو `GET /api/ops` بجلسة المالك.
 2. `GET /api/me` بالتوكن — لازم يرجّع المستخدم مش خطأ init.
-3. `GET /api/news` — قارن `counts` بـ`/api/health`، وتأكد إن `body_pct` رقم منطقي.
-4. لينك دخول مالك: `POST /api/admin/login-links` ويرجّع `https://media-command-center.elsayedabosama1.workers.dev/login?t=...`.
+3. `GET /api/news` — قارن `counts` بـ`/api/console`، وتأكد إن `body_pct` رقم منطقي.
+4. لينك دخول مالك: `POST /api/admin/login-links` ويرجّع `https://media-command-center.elsayedabosama1.workers.dev/login#t=...`
+   (الرمز في الـfragment مش في الـquery، والصفحة بتنضّف العنوان بعد قراءته).
