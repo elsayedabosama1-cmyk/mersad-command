@@ -299,7 +299,7 @@ test('يوتيوب: توكن الوصول بينجح وبيتكاش، الفشل
   globalThis.fetch=async (url,init)=>{
     const u=String(url);
     if(u.indexOf('https://oauth2.googleapis.com/token')===0)return new Response(JSON.stringify({access_token:'at_1',expires_in:3600}),{status:200,headers:{'content-type':'application/json'}});
-    if(u.indexOf('https://example.test/clip.mp4')===0)return new Response(new Uint8Array([1,2,3]),{status:200,headers:{'content-type':'video/mp4'}});
+    if(u.indexOf('https://example.test/clip.mp4')===0)return new Response(new Uint8Array([0,0,0,24,0x66,0x74,0x79,0x70,0x69,0x73,0x6f,0x6d]),{status:200,headers:{'content-type':'video/mp4'}}); // MP4 حقيقي (ftyp) — الرفع بقى بيفحص المحتوى مش الهيدر
     if(u.indexOf('upload/youtube/v3/videos')>-1){uploadBodies.push(JSON.parse(init.body));return new Response('',{status:200,headers:{location:'https://up.test/1'}})}
     if(u==='https://up.test/1')return new Response(JSON.stringify({id:'vid123'}),{status:200,headers:{'content-type':'application/json'}});
     throw new Error('unexpected fetch '+u);

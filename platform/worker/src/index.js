@@ -7,6 +7,7 @@ import { CONSOLE_HTML } from './console.js';
 import { PRIVACY_PAGE, TERMS_PAGE } from './legal.js';
 import { locate } from './geo.js';
 import { triggerMemoryIngest } from './memory-trigger.js';
+import { assertPublicUrl, guardedFetch, sniffKind, mimeForKind } from './net-guard.js';
 
 import { SQL_FILES } from './sql-bundle.js';
 const enc = new TextEncoder();
@@ -108,6 +109,9 @@ const AUTH_LIMITS = {
   'login-link': { max: 10, windowSec: 900 },
   recovery: { max: 10, windowSec: 3600 },
   passkey: { max: 20, windowSec: 900 },
+  // عمليات غالية أو حساسة: سحب ملف من رابط خارجي ورفعه، وفحص توكن يوتيوب.
+  'yt-upload': { max: 5, windowSec: 3600 },
+  'yt-token-check': { max: 10, windowSec: 3600 },
 };
 let AUTH_THROTTLE_READY = false;
 // التنظيف بالوقت مش بعدد الطلبات: مرة كل ٥ دقايق على الأكثر، فمش بيدفع تكلفة كتابة كل طلب.
@@ -1731,6 +1735,12 @@ const SUB = { n: 0, limit: SUBREQ_CAP, skipped: 0 };
 // كل طلب شبكة في الدورة بيعدي من هنا، فلما نوصل للسقف بنرجع رد فاشل بدل ما نكسر التشغيلة
 async function cfetch(u, o) {
   if (SUB.n >= SUB.limit) { SUB.skipped++; return new Response('{"error":"subreq_limit"}', { status: 599, headers: { 'content-type': 'application/json' } }); }
+  // عنوان المصدر جاي من إعدادات، وبرضه بيمر على نفس الفحص: مفيش طلب لعنوان داخلي.
+  try {
+    assertPublicUrl(u);
+  } catch (e) {
+    return new Response(JSON.stringify({ error: 'url_blocked', reason: String((e && e.message) || e) }), { status: 400, headers: { 'content-type': 'application/json' } });
+  }
   SUB.n++;
   return fetch(u, o);
 }
@@ -3376,6 +3386,8 @@ export default {
       // فحص توكن يوتيوب الآن (للمالك): بيحاول يجيب توكن جديد ويقول النتيجة من غير ما يطبع أي سر.
       if (path === '/api/admin/youtube/token-check' && method === 'POST') {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
+        const gateTok = await authThrottle(env, request, 'yt-token-check');
+        if (gateTok.blocked) return tooManyAttempts(gateTok);
         const r = await ytAccessToken(env, { force: true });
         return json({ ok: !!r.ok, error: r.error || null, status: r.status || null, checked_at: now() }, r.ok ? 200 : 409);
       }
@@ -3385,15 +3397,32 @@ export default {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
         const src = String(body.url || '').trim();
         if (!/^https:\/\//.test(src)) return json({ error: 'url required (https)' }, 400);
+        // الرابط جاي من المستخدم، فبيفتح من العامل: لازم يعدي فحص العنوان الداخلي،
+        // وكل تحويل بيتفحص لوحده. من غير كده الرابط يقدر يقرا خدمات داخلية.
+        try {
+          assertPublicUrl(src);
+        } catch (e) {
+          return json({ error: 'url rejected', reason: String((e && e.message) || e) }, 400);
+        }
+        const gateUp = await authThrottle(env, request, 'yt-upload');
+        if (gateUp.blocked) return tooManyAttempts(gateUp);
         const title = String(body.title || 'اختبار مرصد').slice(0, 90);
         const tok = await ytAccessToken(env);
         if (!tok.ok) return json({ error: 'youtube token: ' + tok.error, token_state: 'fail' }, 409);
-        const media = await fetch(src);
+        let media;
+        try {
+          media = await guardedFetch(src, { headers: { 'user-agent': 'MersadBot/1.0' } });
+        } catch (e) {
+          return json({ error: 'source fetch blocked', reason: String((e && e.message) || e) }, 400);
+        }
         if (!media.ok) return json({ error: 'source fetch failed HTTP ' + media.status }, 400);
         const buf = new Uint8Array(await media.arrayBuffer());
         if (!buf.length) return json({ error: 'empty source file' }, 400);
         if (buf.length > 50 * 1024 * 1024) return json({ error: 'file too big for this route (max 50MB)' }, 413);
-        const mime = media.headers.get('content-type') || 'video/mp4';
+        // نوع الملف من محتواه مش من هيدر السيرفر: هيدر content-type سهل يتقال عليه أي حاجة.
+        const kind = sniffKind(buf);
+        if (kind !== 'video') return json({ error: 'not a video file', detected: kind || 'unknown' }, 415);
+        const mime = mimeForKind(kind);
         const PRIVACY = 'private';
         const start = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', {
           method: 'POST',
