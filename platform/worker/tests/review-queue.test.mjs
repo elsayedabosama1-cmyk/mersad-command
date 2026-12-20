@@ -8,6 +8,8 @@ import worker from '../src/index.js';
 const TOKEN = 'a'.repeat(64);
 let role = 'owner';
 let inserts = [];
+let deletes = [];
+let updates = [];
 let rows = [];
 
 const db = {
@@ -22,6 +24,8 @@ const db = {
       },
       async run() {
         if (sql.indexOf('INSERT INTO review_queue') >= 0) inserts.push(st.args);
+        if (sql.indexOf('DELETE FROM review_queue') >= 0) deletes.push(st.args);
+        if (sql.indexOf('UPDATE review_queue SET state') >= 0) updates.push(st.args);
         return { meta: { last_row_id: 1, changes: 1 } };
       },
       async all() {
@@ -100,6 +104,35 @@ role = 'owner';
 // 10) توكن الاستيراد مش بيفتح القراءة
 r = await get({ 'x-import-token': 'import-secret-123' });
 check('GET بتوكن الاستيراد بس → 401', r.status === 401, r.status);
+
+// 11) CORS: الأصل المسموح بياخد هيدر، وغير المسموح لأ
+const pre = (origin) => worker.fetch(new Request('https://staging.example.com/api/review-queue', { method: 'OPTIONS', headers: { origin } }), env, ctx);
+r = await pre('https://elsayedabosama1-cmyk.github.io');
+check('OPTIONS من أصل مسموح → 204 + allow-origin', r.status === 204 && r.headers.get('access-control-allow-origin') === 'https://elsayedabosama1-cmyk.github.io', r.status);
+r = await pre('https://evil.example');
+check('OPTIONS من أصل غريب → مفيش allow-origin', r.status === 204 && !r.headers.get('access-control-allow-origin'), r.status);
+r = await get({ origin: 'https://elsayedabosama1-cmyk.github.io', authorization: 'Bearer ' + TOKEN });
+check('GET بجلسة المالك من اللوحة بياخد allow-origin', r.headers.get('access-control-allow-origin') === 'https://elsayedabosama1-cmyk.github.io');
+
+// 12) اعتماد عنصر من الطابور
+const resolve = (headers, body, e = env) => worker.fetch(new Request('https://staging.example.com/api/review-queue/resolve', {
+  method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+}), e, ctx);
+deletes = []; updates = [];
+r = await resolve({}, { id: 'r1', state: 'published' });
+check('resolve من غير جلسة → 401', r.status === 401, r.status);
+r = await resolve({ authorization: 'Bearer ' + TOKEN }, { id: 'r1', state: 'published' });
+j = await r.json();
+check('اعتماد عنصر → 200 واتشال من الطابور', r.status === 200 && j.removed === 1 && deletes.length === 1 && deletes[0][0] === 'r1', { s: r.status, j });
+r = await resolve({ authorization: 'Bearer ' + TOKEN }, { id: 'r2', state: 'returned' });
+j = await r.json();
+check('إرجاع عنصر → بيتحدّث حالته', r.status === 200 && j.state === 'returned' && updates.length === 1, { s: r.status, j });
+r = await resolve({ authorization: 'Bearer ' + TOKEN }, { state: 'published' });
+check('resolve من غير id → 400', r.status === 400, r.status);
+role = 'editor';
+r = await resolve({ authorization: 'Bearer ' + TOKEN }, { id: 'r3', state: 'published' });
+check('resolve بدور محرر → 401', r.status === 401, r.status);
+role = 'owner';
 
 console.log(`\n${pass} نجح، ${fail} فشل`);
 process.exit(fail ? 1 : 0);
