@@ -53,9 +53,13 @@ let env = { DB: makeDb() };
 let r = await call(env, '/api/health');
 let j = await r.json().catch(() => ({}));
 check('health بيرد 200', r.status === 200, r.status);
-check('health ما نادىش أي استعلام على D1', state.prepares.length === 0 && state.batches.length === 0, { prepares: state.prepares.length, batches: state.batches.length });
-// الرد العام اتقلّم لـ{ok} بس: مفيش db ولا وقت فحص ولا رقم دورة ولا نص خطأ — التفاصيل في /api/ops.
-check('health بيرجّع ok بس من غير أي تفصيل داخلي', j.ok === true && Object.keys(j).length === 1, j);
+// العقد اتغيّر بقرار المالك (٢١ ديسمبر): الفحص لازم يقيس عمر آخر دورة فعلية من القاعدة،
+// مش من لقطة — لأن وقت انقطاع الكتابة الدورة بتموت قبل ما تكتب اللقطة، فكان بيقول ok
+// في عز العطل. فبقى مسموح باستعلام قراءة واحد (آخر صف track_runs) وممنوع أي كتابة.
+check('health بيقرا آخر دورة باستعلام واحد بس', state.prepares.length === 1 && state.batches.length === 0, { prepares: state.prepares.length, batches: state.batches.length });
+check('health قرا track_runs', String(state.prepares[0] || '').indexOf('track_runs') >= 0, state.prepares[0]);
+// الرد العام لسه مقفول: ok + عمر الدورة بس، مفيش db ولا نص خطأ ولا تفاصيل داخلية تانية.
+check('health بيرجّع ok + عمر الدورة بس', j.ok === true && Object.keys(j).every((k) => k === 'ok' || k === 'last_run_age_minutes'), j);
 check('health متخزّن على الحافة ٦٠ ثانية', /max-age=60/.test(r.headers.get('cache-control') || ''), r.headers.get('cache-control'));
 
 // ---------- ٢) /api/ops: batch واحد لكل الأرقام ----------

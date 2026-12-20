@@ -1689,10 +1689,24 @@ async function runTrack(env, reason) {
   await ensureInsightSkip(env);
   const started = now();
   let runId = null;
+  // بداية الدورة لازم تتسجل. لو الكتابة فشلت (حد D1 أو القاعدة مش متاحة) بنفشل الدورة
+  // بصوت عالي بدل ما تموت من غير أثر: دورة بتموت بصمت أخطر من العطل نفسه.
   try {
     const ins = await env.DB.prepare('INSERT INTO track_runs (reason, started_at) VALUES (?,?)').bind(String(reason || 'manual'), started).run();
     runId = (ins.meta && ins.meta.last_row_id) || null;
-  } catch (_) { /* لو الجدول لسه بيتبني */ }
+  } catch (e) {
+    try {
+      await ensureTrack(env);
+      const ins2 = await env.DB.prepare('INSERT INTO track_runs (reason, started_at) VALUES (?,?)').bind(String(reason || 'manual'), started).run();
+      runId = (ins2.meta && ins2.meta.last_row_id) || null;
+    } catch (e2) {
+      const why = String((e2 && e2.message) || e || e2).slice(0, 200);
+      console.error('track_start_failed: ' + why);
+      const err = new Error('track_start_failed: ' + why);
+      err.track_start_failed = true;
+      throw err;
+    }
+  }
   let checked = 0;
   let failed = 0;
   let altSkipped = 0;
@@ -2732,11 +2746,37 @@ export default {
       if (path === '/api/health') {
         // ربط القاعدة نفسه بيتشاف من غير أي استعلام.
         if (!env.DB) return json({ ok: false, error: 'd1_binding_missing', fix: 'add a D1 binding named DB pointing to mirsad_db, then reload' }, 500);
-        const snap = await readHealthSnapshot(env);
-        const dbOk = snap && typeof snap.db_ok === 'boolean' ? snap.db_ok : null;
-        // الرد العام مابيكشفش أي تفصيل داخلي (وقت آخر فحص، رقم آخر دورة، نص الخطأ).
-        // التفاصيل الكاملة بتتقرا بجلسة المالك من /api/ops.
-        const out = json({ ok: dbOk === false ? false : true }, dbOk === false ? 503 : 200);
+        // الفحص بيقيس عمر آخر دورة فعلية من القاعدة نفسها، مش من لقطة.
+        // السبب: وقت انقطاع الكتابة الدورة بتموت قبل ما تكتب اللقطة، فاللقطة بتفضل قديمة
+        // وبتقول ok — والفحص بيسكت بالظبط في العطل اللي المفروض ينبه له.
+        // القراءة شغالة وقت انقطاع الكتابة، فالعمر بيبان صح.
+        let lastAge = null;
+        let lastId = null;
+        let readFailed = false;
+        try {
+          const row = await env.DB.prepare('SELECT id, started_at FROM track_runs ORDER BY id DESC LIMIT 1').first();
+          if (row && row.started_at) {
+            lastId = row.id;
+            const at = Date.parse(row.started_at);
+            if (Number.isFinite(at)) lastAge = Math.max(0, Math.round((Date.now() - at) / 60000));
+          }
+        } catch (e) {
+          readFailed = true;
+        }
+        const snap = readFailed ? await readHealthSnapshot(env) : null;
+        const snapOk = snap && typeof snap.db_ok === 'boolean' ? snap.db_ok : null;
+        const STALE_MIN = 45; // ١.٥× تردد الدورة (نص ساعة)
+        const stale = lastAge != null && lastAge > STALE_MIN;
+        const ok = !readFailed && snapOk !== false && !stale;
+        const body = { ok };
+        if (!ok) {
+          body.reason = readFailed ? 'db_read_failed' : (snapOk === false ? 'last_cycle_failed' : 'stale_cycle');
+          if (lastAge != null) body.last_run_age_minutes = lastAge;
+          if (lastId != null) body.last_run_id = lastId;
+        } else if (lastAge != null) {
+          body.last_run_age_minutes = lastAge;
+        }
+        const out = json(body, ok ? 200 : 503);
         out.headers.set('cache-control', 'public, max-age=60');
         return out;
       }
@@ -7355,7 +7395,11 @@ function composeMeta(request, url) {
       (async () => { await ensureTrack(env).catch(() => {}); await ensureCheckLatest(env).catch(() => {}); await ensureDailySnapshots(env).catch(() => {}); })()
         .then(() => runAllJobs(env, 'cron:' + cron))
         .then((out) => { ctx.waitUntil(writeHealthSnapshot(env, { at: now(), db_ok: true, run_id: (out && out.run_id) || null }).catch(() => {})); })
-        .catch((e) => { ctx.waitUntil(writeHealthSnapshot(env, { at: now(), db_ok: false, error: String((e && e.message) || e).slice(0, 200) }).catch(() => {})); })
+        .catch((e) => {
+          // أثر للفشل في اللوج دايمًا، حتى لو الكتابة نفسها فاشلة.
+          console.error('cron_cycle_failed: ' + String((e && e.message) || e).slice(0, 300));
+          ctx.waitUntil(writeHealthSnapshot(env, { at: now(), db_ok: false, error: String((e && e.message) || e).slice(0, 200) }).catch(() => {}));
+        })
         .then(() => snapshotDaily(env).catch(() => {}))
         .then(() => refreshYouTubeAsset(env).catch(() => {}))
         .then(() => ytAccessToken(env, { force: true }).catch(() => {}))
