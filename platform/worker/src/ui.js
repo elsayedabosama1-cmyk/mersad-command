@@ -2730,6 +2730,10 @@ window.addEventListener('hashchange',route);
 /* ---------- الأفعال ---------- */
 document.addEventListener('click',function(ev){
  var b=ev.target.closest('[data-act]');if(!b)return;
+ // حارس النقر المزدوج: الزر نفسه بيتقفل ٨٠٠ مللي بعد أول نقرة، فدبل كليك مايفتحش طلبين.
+ var _now=Date.now(),_last=Number(b.getAttribute('data-last')||0);
+ if(_last&&_now-_last<800)return;
+ b.setAttribute('data-last',String(_now));
  var act=b.getAttribute('data-act'),id=b.getAttribute('data-id'),v=b.getAttribute('data-v');
 
  if(act==='intel-topic-add'){var title=(q('#intelTopicTitle')||{}).value||'',slug=(q('#intelTopicSlug')||{}).value||'',keywords=(q('#intelTopicKeys')||{}).value||'';if(!title.trim()||!slug.trim()){toast('اكتب اسم الموضوع والمعرّف الإنجليزي.',1);return}b.disabled=true;api('/api/intel/topics',{method:'POST',body:{title:title,slug:slug,keywords:keywords}}).then(function(){toast('تم إنشاء موضوع الرصد');intelEarlyLoad()}).catch(function(e){toast(e.message,1);b.disabled=false});return}
