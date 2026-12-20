@@ -2822,7 +2822,7 @@ export default {
         const ins = await env.DB.prepare('INSERT INTO login_links (token_hash, user_id, label, created_at) VALUES (?,?,?,?)')
           .bind(await sha256hex(raw), owner.id, 'setup link', now()).run();
         await audit(env, owner.email, 'auth.link_create', 'login_links', ins.meta.last_row_id, 'setup');
-        return json({ ok: true, id: ins.meta.last_row_id, url: `${url.origin}/login?t=${raw}` }, 201);
+        return json({ ok: true, id: ins.meta.last_row_id, url: `${url.origin}/login#t=${raw}` }, 201);
       }
 
       // تبديل رمز الرابط بجلسة. آمن للتكرار: كل فتح يفتح جلسة سليمة، ولا يُستهلك الرمز.
@@ -3476,7 +3476,7 @@ export default {
           .run();
         const id = r.meta.last_row_id;
         await audit(env, me.email, 'auth.link_create', 'login_links', id, label);
-        return json({ ok: true, id, url: `${url.origin}/login?t=${raw}`, label, expires: '7 days', revoke_with: `POST /api/admin/login-links/${id}/revoke` }, 201);
+        return json({ ok: true, id, url: `${url.origin}/login#t=${raw}`, label, expires: '7 days', revoke_with: `POST /api/admin/login-links/${id}/revoke` }, 201);
       }
 
       if (path === '/api/admin/login-links' && method === 'GET') {
@@ -7310,7 +7310,11 @@ a{color:var(--gold);font-size:14px;text-decoration:none}
 </div>
 </div>
 <script>
-var K='mersad_token',q=new URLSearchParams(location.search),t=q.get('t');
+var K='mersad_token';
+// الرمز بقى في الـfragment (بعد #): الـfragment مابيتعرضش للسيرفر ولا بيتسجل في الـreferrer.
+// بنقرا ?t= كمان للروابط القديمة اللي لسه في إيد الناس، وبننضّف العنوان بعد القراءة على طول.
+var _h=new URLSearchParams(String(location.hash||'').replace(/^#/,'')),_q=new URLSearchParams(location.search),t=_h.get('t')||_q.get('t');
+if(t){try{history.replaceState({},'','/login')}catch(e){}}
 function say(s){document.getElementById('msg').textContent=s}
 function stop(){var s=document.getElementById('spin');if(s)s.remove()}
 function strip(){try{history.replaceState({},'','/login')}catch(e){}}
