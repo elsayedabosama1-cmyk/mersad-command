@@ -7318,18 +7318,13 @@ function composeMeta(request, url) {
   },
   async scheduled(event, env, ctx) {
     const cron = String((event && event.cron) || '');
-    // كرون العشر دقايق بيفرغ طلبات التشغيل اليدوي بس، ومش بيعمل دورة من نفسه.
-    if (cron === '*/10 * * * *' || cron === '*/5 * * * *') {
+    // كرون الخمس دقايق بيفرغ طلبات التشغيل اليدوي بس، ومش بيعمل دورة من نفسه.
+    if (cron === '*/5 * * * *') {
       ctx.waitUntil(drainJobRequests(env).catch(() => {}));
       return;
     }
-    // كرون نص الساعة: تحديث ذاكرة الأخبار بس. الدورة التقيلة بقت كل ساعة لأن كل دورة
-    // بتقرا آلاف الصفوف من D1، والسقف المجاني يومي.
-    if (cron === '15,45 * * * *') {
-      ctx.waitUntil(triggerMemoryIngest(env).catch((e) => console.error('memory ingest dispatch:', e.message)));
-      return;
-    }
-    // كرون الساعة: الدورة الكاملة.
+    ctx.waitUntil(triggerMemoryIngest(env).catch((e) => console.error('memory ingest dispatch:', e.message)));
+    // الكرون الدوري: الفحص من العامل نفسه، من غير أي caller خارجي.
     ctx.waitUntil(
       (async () => { await ensureTrack(env).catch(() => {}); await ensureCheckLatest(env).catch(() => {}); await ensureDailySnapshots(env).catch(() => {}); })()
         .then(() => runAllJobs(env, 'cron:' + cron))
