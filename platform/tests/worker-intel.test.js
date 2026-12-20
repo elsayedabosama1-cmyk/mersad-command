@@ -181,7 +181,8 @@ test('Cloudflare Worker D1 intelligence workflows: auth, review, provenance, pri
   });
 
   await t.test('forensic upload hashes bytes without storing or judging the file',async()=>{
-    const form=new FormData();form.append('file',new Blob([new Uint8Array([1,2,3,4])],{type:'image/png'}),'test.png');
+    const pngBytes=new Uint8Array([0x89,0x50,0x4e,0x47,0x0d,0x0a,0x1a,0x0a,0,0,0,0x0d,0x49,0x48,0x44,0x52,1,2,3,4]);
+    const form=new FormData();form.append('file',new Blob([pngBytes],{type:'image/png'}),'test.png');
     const r=await call(env,ownerToken,'/api/intel/forensics/jobs',{method:'POST',form});
     assert.equal(r.status,201);assert.equal(r.body.kind,'image');assert.equal(r.body.stored_file,false);
     const d=await call(env,ownerToken,'/api/intel/forensics/jobs/'+r.body.id);
@@ -299,7 +300,7 @@ test('يوتيوب: توكن الوصول بينجح وبيتكاش، الفشل
   globalThis.fetch=async (url,init)=>{
     const u=String(url);
     if(u.indexOf('https://oauth2.googleapis.com/token')===0)return new Response(JSON.stringify({access_token:'at_1',expires_in:3600}),{status:200,headers:{'content-type':'application/json'}});
-    if(u.indexOf('https://example.test/clip.mp4')===0)return new Response(new Uint8Array([1,2,3]),{status:200,headers:{'content-type':'video/mp4'}});
+    if(u.indexOf('https://example.test/clip.mp4')===0)return new Response(new Uint8Array([0,0,0,0x18,0x66,0x74,0x79,0x70,0x69,0x73,0x6f,0x6d,1,2,3]),{status:200,headers:{'content-type':'video/mp4'}});
     if(u.indexOf('upload/youtube/v3/videos')>-1){uploadBodies.push(JSON.parse(init.body));return new Response('',{status:200,headers:{location:'https://up.test/1'}})}
     if(u==='https://up.test/1')return new Response(JSON.stringify({id:'vid123'}),{status:200,headers:{'content-type':'application/json'}});
     throw new Error('unexpected fetch '+u);

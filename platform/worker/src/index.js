@@ -9,6 +9,8 @@ import { locate } from './geo.js';
 import { triggerMemoryIngest } from './memory-trigger.js';
 
 import { SQL_FILES } from './sql-bundle.js';
+import { safeFetch, blockedUrlReason, BlockedUrlError } from './guard.js';
+import { sniffMedia, sniffImage } from './media-type.js';
 const enc = new TextEncoder();
 // حد Cloudflare Workers لتكرارات PBKDF2 هو 100000، وأي قيمة أعلى ترفض الطلب كله.
 const ITER = 100000;
@@ -166,6 +168,57 @@ async function authThrottle(env, request, bucket) {
 }
 function tooManyAttempts(r) {
   return json({ error: 'too many attempts, try later', retry_after: r.retry_after, code: 'rate_limited' }, 429);
+}
+
+// ---------- حد العمليات المكلّفة والحساسة ----------
+// مش كل المسارات محتاجة حد، لكن اللي بيستهلك حصة (D1 أو Workers AI أو نداءات خارجية)
+// أو بيلمس حساب خارجي لازم يبقى ليه سقف لكل مستخدم في الساعة، وإلا ضغطة زر مكررة
+// أو حلقة في الواجهة تقدر تحرق الحصة اليومية كلها.
+const OP_LIMITS = [
+  [/^\/api\/ai\//, { name: 'ai', max: 40, windowSec: 3600 }],
+  [/^\/api\/news\/run$/, { name: 'news_run', max: 6, windowSec: 3600 }],
+  [/^\/api\/forecast\/run$/, { name: 'forecast_run', max: 6, windowSec: 3600 }],
+  [/^\/api\/jobs\/run$/, { name: 'jobs_run', max: 6, windowSec: 3600 }],
+  [/^\/api\/news\/(cluster|geo|backfill-wp|flag-padding)$/, { name: 'news_heavy', max: 20, windowSec: 3600 }],
+  [/^\/api\/sync(\/|$)/, { name: 'sync', max: 20, windowSec: 3600 }],
+  [/^\/api\/track\/run$/, { name: 'track_run', max: 20, windowSec: 3600 }],
+  [/^\/api\/intel\/[a-z\/]*scan$/, { name: 'intel_scan', max: 20, windowSec: 3600 }],
+  [/^\/api\/intel\/forensics\/jobs$/, { name: 'forensics', max: 40, windowSec: 3600 }],
+  [/^\/api\/intel\/graph\/mentions\/extract$/, { name: 'graph_extract', max: 20, windowSec: 3600 }],
+  [/^\/api\/diag\//, { name: 'diag', max: 40, windowSec: 3600 }],
+  [/^\/api\/admin\/youtube\/upload-test$/, { name: 'yt_upload', max: 5, windowSec: 3600 }],
+  [/^\/api\/compose\/(video|reel)$/, { name: 'compose_media', max: 20, windowSec: 3600 }],
+  [/^\/api\/reels\//, { name: 'reels', max: 20, windowSec: 3600 }],
+];
+
+function opLimitFor(path) {
+  for (const [re, rule] of OP_LIMITS) if (re.test(path)) return rule;
+  return null;
+}
+
+// نفس جدول محاولات الدخول، بس العميل هنا هو المستخدم مش عنوان الشبكة:
+// المستخدم مسجّل دخول أصلًا، فالسقف بيتحسب على حسابه.
+async function opThrottle(env, userId, rule) {
+  const client = 'u:' + String(userId);
+  const bucket = 'op:' + rule.name;
+  try {
+    await ensureAuthThrottle(env);
+    const since = new Date(Date.now() - rule.windowSec * 1000).toISOString().replace('T', ' ').slice(0, 19);
+    const row = await env.DB.prepare(
+      'SELECT count(*) AS n, min(at) AS oldest FROM auth_attempts WHERE bucket = ? AND client = ? AND at >= ?'
+    ).bind(bucket, client, since).first();
+    const used = Number(row && row.n) || 0;
+    if (used >= rule.max) {
+      const oldestMs = row && row.oldest ? Date.parse(String(row.oldest).replace(' ', 'T') + 'Z') : 0;
+      const leftMs = oldestMs ? Math.max(1, Math.round(oldestMs + rule.windowSec * 1000 - Date.now()) / 1000) : rule.windowSec;
+      return { blocked: true, retry_after: Math.max(1, Math.ceil(leftMs)), used, max: rule.max };
+    }
+    await env.DB.prepare('INSERT INTO auth_attempts (bucket, client, at) VALUES (?,?,?)').bind(bucket, client, now()).run();
+    return { blocked: false, used: used + 1, max: rule.max };
+  } catch (_) {
+    // القاعدة واقعة: بنسمح (ما نقفلش العملية على المالك) وبنعلّم إن الحد متعطّل.
+    return { blocked: false, used: 0, max: rule.max, degraded: true };
+  }
 }
 
 async function ensurePasskeys(env){
@@ -2812,7 +2865,7 @@ export default {
         const ins = await env.DB.prepare('INSERT INTO login_links (token_hash, user_id, label, created_at) VALUES (?,?,?,?)')
           .bind(await sha256hex(raw), owner.id, 'setup link', now()).run();
         await audit(env, owner.email, 'auth.link_create', 'login_links', ins.meta.last_row_id, 'setup');
-        return json({ ok: true, id: ins.meta.last_row_id, url: `${url.origin}/login?t=${raw}` }, 201);
+        return json({ ok: true, id: ins.meta.last_row_id, url: `${url.origin}/login#t=${raw}` }, 201);
       }
 
       // تبديل رمز الرابط بجلسة. آمن للتكرار: كل فتح يفتح جلسة سليمة، ولا يُستهلك الرمز.
@@ -2989,6 +3042,17 @@ export default {
       const auth = await userFromRequest(env, request);
       if (!auth) return json({ error: 'authentication required' }, 401);
       const me = auth.user;
+
+      // حد موحّد للعمليات المكلّفة: مسار واحد بيرجع 429 بدل ما كل مسار ينسى يحمي نفسه.
+      if (method === 'POST') {
+        const opRule = opLimitFor(path);
+        if (opRule) {
+          const gate = await opThrottle(env, me.id, opRule);
+          if (gate.blocked) {
+            return json({ error: 'العمليات من النوع ده كتير في وقت قصير. جرّب بعد شوية.', code: 'rate_limited', retry_after: gate.retry_after }, 429);
+          }
+        }
+      }
 
       if(path==='/api/auth/passkeys'&&method==='GET'){
         await ensurePasskeys(env);
@@ -3385,15 +3449,20 @@ export default {
         if (me.role !== 'owner') return json({ error: 'owner only' }, 403);
         const src = String(body.url || '').trim();
         if (!/^https:\/\//.test(src)) return json({ error: 'url required (https)' }, 400);
+        const srcWhy = blockedUrlReason(src);
+        if (srcWhy) return json({ error: 'الرابط مرفوض: ' + srcWhy, code: 'blocked_url' }, 400);
         const title = String(body.title || 'اختبار مرصد').slice(0, 90);
         const tok = await ytAccessToken(env);
         if (!tok.ok) return json({ error: 'youtube token: ' + tok.error, token_state: 'fail' }, 409);
-        const media = await fetch(src);
+        let media;
+        try { media = await safeFetch(src); } catch (e) { return json({ error: 'الرابط مرفوض: ' + (e.code || 'fetch_failed'), code: 'blocked_url' }, 400); }
         if (!media.ok) return json({ error: 'source fetch failed HTTP ' + media.status }, 400);
         const buf = new Uint8Array(await media.arrayBuffer());
         if (!buf.length) return json({ error: 'empty source file' }, 400);
         if (buf.length > 50 * 1024 * 1024) return json({ error: 'file too big for this route (max 50MB)' }, 413);
-        const mime = media.headers.get('content-type') || 'video/mp4';
+        const sniffed = sniffMedia(buf);
+        if (sniffed.kind !== 'video') return json({ error: 'المحتوى مش فيديو حقيقي (اتفحص من البايتات)', code: 'bad_media_type' }, 415);
+        const mime = sniffed.mime;
         const PRIVACY = 'private';
         const start = await fetch('https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status', {
           method: 'POST',
@@ -3447,7 +3516,7 @@ export default {
           .run();
         const id = r.meta.last_row_id;
         await audit(env, me.email, 'auth.link_create', 'login_links', id, label);
-        return json({ ok: true, id, url: `${url.origin}/login?t=${raw}`, label, expires: '7 days', revoke_with: `POST /api/admin/login-links/${id}/revoke` }, 201);
+        return json({ ok: true, id, url: `${url.origin}/login#t=${raw}`, label, expires: '7 days', revoke_with: `POST /api/admin/login-links/${id}/revoke` }, 201);
       }
 
       if (path === '/api/admin/login-links' && method === 'GET') {
@@ -4583,6 +4652,13 @@ export default {
         if (link && !/^https?:\/\/\S+$/i.test(link)) return json({ error: 'الرابط لازم يبدأ بـ https://' }, 400);
         const firstComment = String(form.get('first_comment') || '').trim().slice(0, 8000);
         const images = form.getAll('images').filter((f) => f && typeof f === 'object' && f.size > 0);
+        // نوع الصور من محتواها مش من اسمها: فيسبوك بيقبل صيغ معينة بس، وملف نصي
+        // اسمه صورة كان بيروح لفيسبوك ويترفض هناك بعد ما يكون اتحسب ونشر جزء من المنشور.
+        for (const img of images) {
+          let s = null;
+          try { s = sniffImage(new Uint8Array(await img.arrayBuffer())); } catch (_) { s = null; }
+          if (!s) return json({ error: 'الملف المرفوع مش صورة معتمدة (PNG/JPEG/WebP/GIF) — النوع بيتأكد من المحتوى', code: 'bad_media_type' }, 415);
+        }
         const dest = await env.DB.prepare('SELECT * FROM destinations WHERE key = ?').bind(destKey).first();
         if (!dest) return json({ error: 'الوجهة غير موجودة' }, 404);
         if (dest.kind !== 'facebook_page') return json({ error: 'الإنشاء المباشر متاح لصفحات فيسبوك بس' }, 409);
@@ -5338,6 +5414,10 @@ export default {
           const kind=type.startsWith('image/')||['jpg','jpeg','png','webp','tif','tiff','heic'].includes(ext)?'image':
             type.startsWith('video/')||['mp4','mov','mkv','avi','webm','m4v'].includes(ext)?'video':'other';
           const bytes=await file.arrayBuffer(),digest=await crypto.subtle.digest('SHA-256',bytes);
+          // النوع من البايتات: اسم الملف وcontent-type اللي جايين من المتصفح مش دليل.
+          const sniffed=sniffMedia(new Uint8Array(bytes));
+          if(sniffed.kind==='other')return json({error:'الملف مش صورة أو فيديو معروف من محتواه',code:'bad_media_type'},415);
+          if(sniffed.kind!==kind)return json({error:'النوع المعلن ('+kind+') مش مطابق لمحتوى الملف ('+sniffed.kind+')',code:'bad_media_type'},415);
           const sha=[...new Uint8Array(digest)].map(x=>x.toString(16).padStart(2,'0')).join('');
           const itemId=Number(form.get('item_id'))||null;
           if(itemId&&!await env.DB.prepare('SELECT id FROM content_items WHERE id=?').bind(itemId).first())return json({error:'المادة المرتبطة غير موجودة'},404);
@@ -5662,7 +5742,9 @@ export default {
           try {
             const ctl = new AbortController();
             const timer = setTimeout(() => ctl.abort(), 15000);
-            const r = await fetch(u, { signal: ctl.signal, headers: { 'user-agent': 'MersadBot/1.0', accept: 'application/json' } });
+            // عنوان المصدر جاي من قاعدة البيانات (المالك بضيفه)، وبرضه بيفوت من فلتر الـSSRF
+            // لأن مصدر مخترق أو عنوان اتغير يقدر يوجه الطلب لشبكة داخلية.
+            const r = await safeFetch(u, { signal: ctl.signal, headers: { 'user-agent': 'MersadBot/1.0', accept: 'application/json' } });
             clearTimeout(timer);
             if (r.headers.get('x-wp-total')) total = Number(r.headers.get('x-wp-total')) || total;
             if (!r.ok) { err = 'HTTP ' + r.status; break; }
@@ -6005,13 +6087,14 @@ export default {
         const pg = (acct.pages || []).find((x) => String(x.id) === pid);
         if (!pg || !pg.picture) return json({ ok: false, reason: 'مفيش صورة للصفحة دي', logo: null }, 200);
         try {
-          const r = await fetch(pg.picture);
+          const r = await safeFetch(pg.picture);
           if (!r.ok) return json({ ok: false, reason: 'فيسبوك رفض صورة الصفحة', logo: null }, 200);
           const buf = await r.arrayBuffer();
           if (buf.byteLength > 160000) return json({ ok: false, reason: 'صورة الصفحة كبيرة', logo: null }, 200);
-          const ct = String(r.headers.get('content-type') || 'image/jpeg').split(';')[0];
+          const sniffed = sniffImage(new Uint8Array(buf));
+          if (!sniffed) return json({ ok: false, reason: 'اللي رجع من فيسبوك مش صورة معروفة', logo: null }, 200);
           const b64 = base64Of(buf);
-          return json({ ok: true, page_id: pid, logo: 'data:' + ct + ';base64,' + b64, source: 'facebook' });
+          return json({ ok: true, page_id: pid, logo: 'data:' + sniffed.mime + ';base64,' + b64, source: 'facebook' });
         } catch (e) {
           return json({ ok: false, reason: 'تعذّر جلب صورة الصفحة', logo: null }, 200);
         }
@@ -6026,9 +6109,18 @@ export default {
           await audit(env, me.email, 'studio.page_logo_clear', 'page_logos', pid, null);
           return json({ ok: true, cleared: true });
         }
+        // اللوجو بيترسم على الكانفس وبيتحول لـdata URL، فالنوع لازم يتأكد من البايتات:
+        // data:image/svg+xml أو نص متسمّى صورة كان هيعدي على أنه صورة.
+        const lm = lg.match(/^data:([a-z0-9.+\/-]+);base64,([A-Za-z0-9+/=]+)$/i);
+        if (!lm) return json({ ok: false, reason: 'اللوجو لازم يبقى صورة مضمّنة (data URL)' }, 400);
+        let logoBytes = null;
+        try { logoBytes = unb64(lm[2]); } catch (e) { logoBytes = null; }
+        const logoSniff = logoBytes ? sniffImage(logoBytes) : null;
+        if (!logoSniff) return json({ ok: false, reason: 'محتوى الملف مش صورة PNG/JPEG/WebP/GIF حقيقية', code: 'bad_media_type' }, 415);
+        const storedLogo = 'data:' + logoSniff.mime + ';base64,' + lm[2];
         await env.DB.prepare('INSERT INTO page_logos (page_id, logo, updated_at) VALUES (?,?,?) ON CONFLICT(page_id) DO UPDATE SET logo = excluded.logo, updated_at = excluded.updated_at')
-          .bind(pid, lg, now()).run();
-        await audit(env, me.email, 'studio.page_logo', 'page_logos', pid, 'bytes ' + lg.length);
+          .bind(pid, storedLogo, now()).run();
+        await audit(env, me.email, 'studio.page_logo', 'page_logos', pid, 'bytes ' + storedLogo.length);
         return json({ ok: true, page_id: pid, saved_at: now() });
       }
       if (path === '/api/studio/projects' && method === 'POST') {
@@ -7029,8 +7121,8 @@ export default {
         try {
           const ctl = new AbortController();
           const timer = setTimeout(() => ctl.abort(), 15000);
-          const r = await fetch(u, {
-            signal: ctl.signal, redirect: 'follow',
+          const r = await safeFetch(u, {
+            signal: ctl.signal,
             headers: { 'user-agent': ua, accept: 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*' },
           });
           clearTimeout(timer);
@@ -7043,6 +7135,9 @@ export default {
           out.body_prefix = txt.slice(0, 700);
           out.looks_xml = /^\s*<\?xml|^\s*<(rss|feed)/i.test(txt.slice(0, 200));
         } catch (e) {
+          if (e && e.code) {
+            return json({ error: 'الرابط مرفوض: ' + e.code, code: 'blocked_url', url: u }, 400);
+          }
           out.error = String((e && e.message) || e);
           out.ms = Date.now() - t0;
         }
@@ -7281,7 +7376,7 @@ a{color:var(--gold);font-size:14px;text-decoration:none}
 </div>
 </div>
 <script>
-var K='mersad_token',q=new URLSearchParams(location.search),t=q.get('t');
+var K='mersad_token',q=new URLSearchParams(location.search),hs=new URLSearchParams(String(location.hash||'').replace(/^#/,'')),t=hs.get('t')||q.get('t');
 function say(s){document.getElementById('msg').textContent=s}
 function stop(){var s=document.getElementById('spin');if(s)s.remove()}
 function strip(){try{history.replaceState({},'','/login')}catch(e){}}

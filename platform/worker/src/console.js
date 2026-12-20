@@ -123,7 +123,7 @@ font-size:11.5px;margin-top:8px;line-height:1.55}
 @media(max-width:1000px){.wrap{grid-template-columns:1fr}.side{position:static;order:2}.kpis{grid-template-columns:repeat(2,1fr)}}
 @media(max-width:640px){.top{flex-wrap:wrap;gap:8px}.srch{order:3;max-width:none;width:100%}.who b,.who span{display:none}
 .kpis{grid-template-columns:1fr}.tools{grid-template-columns:repeat(2,1fr)}.brand em{display:none}}
-@media(max-width:400px){.kpi b{font-size:20px}.fp{display:none}}
+@media(max-width:400px){.kpi b{font-size:20px}}
 </style></head><body>
 <div class="top">
 <button class="ib" id="mnav" title="القائمة" aria-label="القائمة">☰</button>
@@ -132,9 +132,7 @@ font-size:11.5px;margin-top:8px;line-height:1.55}
 <form class="srch" id="sf" role="search"><span aria-hidden="true">⌕</span>
 <input id="sq" placeholder="ابحث في مرصد…" aria-label="بحث شامل"><kbd>Ctrl + K</kbd></form>
 <div class="acts">
-<button class="fp" id="fp" title="الدخول بالبصمة"><svg viewBox="0 0 24 24"><path d="M12 3a7 7 0 0 0-7 7v3a9 9 0 0 0 2 5.5"/><path d="M12 7a3 3 0 0 0-3 3v3a7 7 0 0 0 2 4.5"/><path d="M12 11v2a5 5 0 0 0 1 3"/><path d="M19 10a7 7 0 0 0-7-7"/><path d="M19 13v2a7 7 0 0 1-2 4.5"/></svg>دخول بالبصمة</button>
 <div class="who"><div class="av" id="ini">؟</div><div><b id="unm">—</b><span id="url">—</span></div></div>
-<button class="ib" id="msg" title="الرسائل">✉</button>
 <button class="ib" id="set" title="الإعدادات">⚙</button>
 <button class="ib" id="bell" title="الإشعارات">🔔<i class="dot" id="bellc" style="display:none">0</i></button>
 </div></div>
@@ -305,8 +303,6 @@ function wire(){
     body:JSON.stringify({mode:m,text:text})}).then(function(r){return r.json().then(function(j){return {ok:r.ok,j:j}})})
     .then(function(o){if(!o.ok||o.j.ok===false){alert('غير متاح: '+(o.j.reason||o.j.error||'الخدمة مش مضبوطة'));return}
      alert((o.j.items||[]).join(' · ')||o.j.summary||'مفيش نتيجة')}).catch(function(err){alert('فشل الطلب: '+err.message)})}});
- el('fp').addEventListener('click',function(){alert('الدخول بالبصمة مش متاح: المنصة بتدخل بلينك مباشر بس.')});
- el('msg').addEventListener('click',function(){alert('الرسائل الداخلية مش موجودة في المنصة بعد.')});
  el('bell').addEventListener('click',function(){location.href='/#/content'});
  el('set').addEventListener('click',function(){location.href='/#/settings'});
  el('mnav').addEventListener('click',function(){var s=el('side');s.style.display=(s.style.display==='none'?'':'none')});
