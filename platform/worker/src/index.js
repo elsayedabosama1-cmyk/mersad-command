@@ -108,6 +108,9 @@ function derEcdsaToRaw(sig){
 // روابط الدخول وأكواد الاسترجاع والبصمة. ما بيغيّرش أي منطق تحقق — بيوقف المحاولة قبلها فقط.
 const AUTH_LIMITS = {
   'login-link': { max: 10, windowSec: 900 },
+  // خلاصة يوتيوب العامة: الموقع العام بيقراها، وكل طلب منها (لو ملقاش كاش الحافة)
+  // بينادي YouTube Data API. حد معتدل بيمنع أي حد يستنزف الحصة بضرب المسار.
+  'yt_feed': { max: 60, windowSec: 900 },
   recovery: { max: 10, windowSec: 3600 },
   passkey: { max: 20, windowSec: 900 },
 };
@@ -2785,6 +2788,13 @@ export default {
 
       // عام: قائمة فيديوهات قناة مرصد بصيغة JSON ثابتة — بيانات عامة، بدون أي بيانات مستخدم.
       if ((path === '/api/youtube.json' || path === '/api/youtube') && method === 'GET') {
+        // حد لكل عنوان شبكة: المسار عام وبينادي جوجل، فما ينفعش يبقى باب خلفي لحرق الحصة.
+        const ytGate = await authThrottle(env, request, 'yt_feed');
+        if (ytGate.blocked) {
+          const limited = json({ ok: false, error: 'too many requests, try later', code: 'rate_limited', retry_after: ytGate.retry_after }, 429);
+          limited.headers.set('access-control-allow-origin', '*');
+          return limited;
+        }
         const buildYt = async () => {
           const key = await getSetting(env, 'youtube_key');
           if (!key) throw new Error('no_key');
@@ -2832,15 +2842,20 @@ export default {
           return okRes;
         } catch (e) {
           const reason = String((e && e.message) || e).slice(0, 160);
+          // سبب التعطل بيتسجل في لوجز العامل بس: نصه (no_key أو رسالة جوجل) بيوصف
+          // حالة داخلية، والمسارج العام ما بيرجّعش حالة داخلية.
+          console.error('youtube feed failed: ' + reason);
           const row = await env.DB.prepare("SELECT value, updated_at FROM app_settings WHERE key = 'youtube_json'").first().catch(() => null);
           if (row && row.value) {
             let cached = {};
             try { cached = JSON.parse(row.value); } catch (_) { cached = {}; }
-            const cachedRes = json(Object.assign({}, cached, { ok: true, stale: true, stale_reason: reason, cached_at: row.updated_at }));
+            const cachedRes = json(Object.assign({}, cached, { ok: true, stale: true, cached_at: row.updated_at }));
             cachedRes.headers.set('access-control-allow-origin', '*');
             return cachedRes;
           }
-          return json({ ok: false, error: reason, videos: [] }, 503);
+          const failed = json({ ok: false, error: 'feed_unavailable', videos: [] }, 503);
+          failed.headers.set('access-control-allow-origin', '*');
+          return failed;
         }
       }
 
