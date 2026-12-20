@@ -2475,27 +2475,51 @@ async function runForecastScore(env, limit, opts) {
 // ---------- المشغّل الواحد اللي الكرون بينداه ----------
 // عدّاد كتابة حقيقي: D1 بيرجّع meta.rows_written مع كل استعلام، وكل صف مكتوب
 // بيتحسب على الحصة اليومية (والفهارس بتزود العدد). بنلف env.DB عشان نقيس الدورة كلها.
+// اسم مختصر للاستعلام عشان نعرف مين اللي بيكتب: «VERB table» مع علامة ^ لو upsert.
+function sqlWriteKey(sql) {
+  const s = String(sql || '').replace(/\s+/g, ' ').trim();
+  const m = s.match(/^(insert|update|delete|replace)\s+(?:or\s+\w+\s+)?(?:into\s+)?([a-z_][a-z0-9_]*)/i);
+  if (!m) return 'other';
+  let k = m[1].toUpperCase() + ' ' + m[2];
+  if (/on conflict/i.test(s)) k += '^';
+  return k;
+}
+
 function meteredDb(db) {
-  const acc = { writes: 0, queries: 0, rows: 0 };
+  const acc = { writes: 0, queries: 0, rows: 0, by: {} };
+  // تفكيك الكتابة لكل استعلام: مين بيكتب كام صف في الدورة.
+  const addW = (key, n) => {
+    const v = Number(n) || 0;
+    if (!v) return;
+    acc.writes += v;
+    acc.by[key] = (acc.by[key] || 0) + v;
+  };
   // rows_read من D1 هو اللي بيتحاسب على الحصة المجانية، فبنقيسه هو مش عدد الاستعلامات بس.
   const note = (r) => { acc.rows += Number((r && r.meta && r.meta.rows_read) || 0); return r; };
-  const wrap = (st) => ({
-    bind: function () { return wrap(st.bind.apply(st, arguments)); },
-    run: async function () { const r = await st.run(); acc.writes += Number((r && r.meta && r.meta.rows_written) || 0); acc.queries++; return note(r); },
+  const wrap = (st, sql) => ({
+    bind: function () { return wrap(st.bind.apply(st, arguments), sql); },
+    run: async function () {
+      const r = await st.run();
+      addW(sqlWriteKey(sql), (r && r.meta && r.meta.rows_written) || 0);
+      acc.queries++;
+      return note(r);
+    },
     first: async function () { return note(await st.first.apply(st, arguments)); },
     all: async function () { return note(await st.all.apply(st, arguments)); },
     _st: st,
+    _sql: sql,
   });
   return {
-    prepare: (sql) => { acc.queries++; return wrap(db.prepare(sql)); },
+    prepare: (sql) => { acc.queries++; return wrap(db.prepare(sql), sql); },
     batch: async (stmts) => {
-      const raw = (stmts || []).map((x) => (x && x._st) || x);
+      const list = stmts || [];
+      const raw = list.map((x) => (x && x._st) || x);
       const res = await db.batch(raw);
       acc.queries++;
-      for (const r of res || []) {
-        acc.writes += Number((r && r.meta && r.meta.rows_written) || 0);
+      (res || []).forEach((r, i) => {
+        addW(sqlWriteKey(list[i] && list[i]._sql), (r && r.meta && r.meta.rows_written) || 0);
         acc.rows += Number((r && r.meta && r.meta.rows_read) || 0);
-      }
+      });
       return res;
     },
     exec: (q) => db.exec(q),
@@ -2621,7 +2645,9 @@ async function runAllJobs(env, reason) {
         ' news_ok=' + ((news && news.ok) || 0) + ' news_failed=' + ((news && news.failed) || 0) +
         ' news_cut=' + ((news && news.cut) || 0) + ' cut_names=' + (((news && news.cut_names) || []).join(',') || '-') +
         ' clusters_skipped=' + ((clusters && clusters.skipped_time) || 0) + ' clusters_created=' + ((clusters && clusters.created) || 0) +
-        ' pages_alt=' + ((track && track.alt) || 0) + ' subreq_track=' + sTrack + ' subreq_news=' + (sNews - sTrack) + ' subreq_total=' + sAll + ' subreq_cap=' + SUBREQ_CAP + ' subreq_skipped=' + SUB.skipped;
+        ' pages_alt=' + ((track && track.alt) || 0) + ' subreq_track=' + sTrack + ' subreq_news=' + (sNews - sTrack) + ' subreq_total=' + sAll + ' subreq_cap=' + SUBREQ_CAP + ' subreq_skipped=' + SUB.skipped +
+        // تفكيك الكتابة: أعلى ٦ استعلامات بالصفوف المكتوبة في الدورة دي
+        ' w_by=' + Object.keys(meter._acc.by || {}).sort((a, b) => meter._acc.by[b] - meter._acc.by[a]).slice(0, 6).map((k) => k + ':' + meter._acc.by[k]).join(',');
       const det = lastRun.detail ? String(lastRun.detail) + ' | ' + note : note;
       await env.DB.prepare('UPDATE track_runs SET detail = ? WHERE id = ?').bind(det.slice(-900), lastRun.id).run();
     }
