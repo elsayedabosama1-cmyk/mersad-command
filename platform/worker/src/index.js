@@ -1882,7 +1882,7 @@ async function runNews(env, maxSources) {
       for (const it of wpItems) {
         const ref = s.id + ':wp:' + String(it.key || it.link).slice(0, 120);
         stmtsWp.push(env.DB.prepare('INSERT INTO news_items (ref, source_id, source_name, title, link, published_at, fetched_at, body) VALUES (?,?,?,?,?,?,?,?) ' +
-          'ON CONFLICT(ref) DO UPDATE SET body = CASE WHEN news_items.body IS NULL OR news_items.body = \'\' THEN excluded.body ELSE news_items.body END WHERE news_items.body IS NULL OR news_items.body = \'\'')
+          'ON CONFLICT(ref) DO UPDATE SET body = CASE WHEN news_items.body IS NULL OR news_items.body = \'\' THEN excluded.body ELSE news_items.body END WHERE (news_items.body IS NULL OR news_items.body = \'\') AND excluded.body IS NOT NULL AND excluded.body <> \'\'')
           .bind(ref, s.id, s.name, it.title, it.link, it.published_at, now(), it.body || null));
       }
       let insWp = 0;
@@ -2003,7 +2003,7 @@ async function runNews(env, maxSources) {
     for (const it of items) {
       const ref = s.id + ':' + String(it.link || it.title).slice(0, 180);
       stmts.push(env.DB.prepare('INSERT INTO news_items (ref, source_id, source_name, title, link, published_at, fetched_at, body) VALUES (?,?,?,?,?,?,?,?) ' +
-        'ON CONFLICT(ref) DO UPDATE SET body = CASE WHEN news_items.body IS NULL OR news_items.body = \'\' THEN excluded.body ELSE news_items.body END WHERE news_items.body IS NULL OR news_items.body = \'\'')
+        'ON CONFLICT(ref) DO UPDATE SET body = CASE WHEN news_items.body IS NULL OR news_items.body = \'\' THEN excluded.body ELSE news_items.body END WHERE (news_items.body IS NULL OR news_items.body = \'\') AND excluded.body IS NOT NULL AND excluded.body <> \'\'')
         .bind(ref, s.id, s.name, it.title, it.link, it.published_at, now(), it.body || null));
     }
     let ins = 0;
@@ -2494,7 +2494,7 @@ function sqlWriteKey(sql) {
   const s = String(sql || '').replace(/\s+/g, ' ').trim();
   const m = s.match(/^(insert|update|delete|replace)\s+(?:or\s+\w+\s+)?(?:into\s+)?([a-z_][a-z0-9_]*)/i);
   if (!m) return 'other';
-  let k = m[1].toUpperCase() + ' ' + m[2];
+  let k = m[1].toUpperCase() + '_' + m[2];
   if (/on conflict/i.test(s)) k += '^';
   return k;
 }
@@ -5901,7 +5901,7 @@ function composeMeta(request, url) {
               if (!title) continue;
               const ref = src.id + ':wp:' + String(po.id || '');
               stmts.push(env.DB.prepare('INSERT INTO news_items (ref, source_id, source_name, title, link, published_at, fetched_at, body) VALUES (?,?,?,?,?,?,?,?) ' +
-                'ON CONFLICT(ref) DO UPDATE SET body = CASE WHEN news_items.body IS NULL OR news_items.body = \'\' THEN excluded.body ELSE news_items.body END WHERE news_items.body IS NULL OR news_items.body = \'\'')
+                'ON CONFLICT(ref) DO UPDATE SET body = CASE WHEN news_items.body IS NULL OR news_items.body = \'\' THEN excluded.body ELSE news_items.body END WHERE (news_items.body IS NULL OR news_items.body = \'\') AND excluded.body IS NOT NULL AND excluded.body <> \'\'')
                 .bind(ref, src.id, src.name, title.slice(0, 300), po.link || null, po.date ? new Date(po.date).toISOString() : null, now(),
                   stripHtml((po.content && po.content.rendered) || '').slice(0, 4000) || null));
             }
