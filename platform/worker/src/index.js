@@ -2856,16 +2856,21 @@ export default {
           const items = payload && Array.isArray(payload.items) ? payload.items : null;
           if (!items || !items.length) return qjson({ error: 'items required' }, 400);
           let stored = 0;
+          let written = 0;
           for (const item of items.slice(0, 500)) {
             const id = String((item && item.id) || '').slice(0, 80);
             if (!id) continue;
-            await env.DB.prepare(
+            // نفس حارس الأخبار: الصف بيتكتب بس لو فيه تغيير حقيقي. الطابور ٥٠٠ صف ثابت
+            // والاستيراد بيعيد بعتهم كل ٣٠ دقيقة، فكل إعادة كتابة من غير تغيير بتتصرف من حصة الكتابة.
+            const r = await env.DB.prepare(
               'INSERT INTO review_queue (id,payload,state,source,created_at,updated_at) VALUES (?,?,?,?,?,?) ' +
-              'ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, state=excluded.state, source=excluded.source, updated_at=excluded.updated_at'
+              'ON CONFLICT(id) DO UPDATE SET payload=excluded.payload, state=excluded.state, source=excluded.source, updated_at=excluded.updated_at ' +
+              "WHERE review_queue.payload <> excluded.payload OR COALESCE(review_queue.state,'') <> COALESCE(excluded.state,'') OR COALESCE(review_queue.source,'') <> COALESCE(excluded.source,'')"
             ).bind(id, JSON.stringify(item), String(item.st || ''), String(item.src || ''), now(), now()).run();
             stored += 1;
+            written += Number((r && r.meta && r.meta.changes) || 0);
           }
-          return qjson({ ok: true, stored, by });
+          return qjson({ ok: true, stored, written, by });
         }
         if (method === 'POST' && path === '/api/review-queue/resolve') {
           const auth = await userFromRequest(env, request);

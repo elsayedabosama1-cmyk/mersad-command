@@ -8,6 +8,8 @@ import worker from '../src/index.js';
 const TOKEN = 'a'.repeat(64);
 let role = 'owner';
 let inserts = [];
+let insertSqls = [];
+let changeVal = 1;
 let deletes = [];
 let updates = [];
 let rows = [];
@@ -23,10 +25,10 @@ const db = {
         return null;
       },
       async run() {
-        if (sql.indexOf('INSERT INTO review_queue') >= 0) inserts.push(st.args);
+        if (sql.indexOf('INSERT INTO review_queue') >= 0) { inserts.push(st.args); insertSqls.push(sql); }
         if (sql.indexOf('DELETE FROM review_queue') >= 0) deletes.push(st.args);
         if (sql.indexOf('UPDATE review_queue SET state') >= 0) updates.push(st.args);
-        return { meta: { last_row_id: 1, changes: 1 } };
+        return { meta: { last_row_id: 1, changes: changeVal } };
       },
       async all() {
         if (sql.indexOf('FROM review_queue') >= 0) return { results: rows };
@@ -134,5 +136,25 @@ r = await resolve({ authorization: 'Bearer ' + TOKEN }, { id: 'r3', state: 'publ
 check('resolve بدور محرر → 401', r.status === 401, r.status);
 role = 'owner';
 
-console.log(`\n${pass} نجح، ${fail} فشل`);
+
+// 8) حارس التغيير: الاستعلام نفسه بيقارن المحتوى قبل ما يكتب
+inserts = []; insertSqls = [];
+r = await post({ 'x-import-token': 'import-secret-123' }, { items: [{ id: 'r9', st: 'review', t: 'مسودة' }] });
+check('الـupsert فيه شرط تغيير على payload/state/source',
+  insertSqls.length === 1 && /ON CONFLICT\(id\) DO UPDATE[\s\S]*WHERE review_queue\.payload <> excluded\.payload/.test(insertSqls[0]) &&
+  /COALESCE\(review_queue\.state/.test(insertSqls[0]) && /COALESCE\(review_queue\.source/.test(insertSqls[0]), insertSqls[0]);
+
+// 9) صف ما اتغيرش (changes=0) → الرد يقول written=0
+changeVal = 0;
+r = await post({ 'x-import-token': 'import-secret-123' }, { items: [{ id: 'r9', st: 'review', t: 'مسودة' }] });
+j = await r.json();
+check('إعادة إرسال صف ثابت → stored=1 و written=0', r.status === 200 && j.stored === 1 && j.written === 0, j);
+
+// 10) صف اتغير (changes=1) → الرد يقول written=1
+changeVal = 1;
+r = await post({ 'x-import-token': 'import-secret-123' }, { items: [{ id: 'r9', st: 'published', t: 'مسودة' }] });
+j = await r.json();
+check('صف متغير → written=1', r.status === 200 && j.written === 1, j);
+
+console.log('\n' + pass + ' نجح، ' + fail + ' فشل');
 process.exit(fail ? 1 : 0);
