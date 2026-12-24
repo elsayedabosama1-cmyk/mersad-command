@@ -11,6 +11,8 @@ import {
   readBudget, addReadRows,
   writeHealthSnapshot, readHealthSnapshot,
 } from './d1-budget.js';
+// عدّاد كلاودفلير لكل قاعدة: المصدر الحقيقي لميزانية القراءة (عدّاد العامل بيقيس نفسه).
+import { sampleReadBudget, sampleFullDay, readAccountBudget } from './d1-account-budget.js';
 
 import { SQL_FILES } from './sql-bundle.js';
 import { safeFetch, blockedUrlReason, BlockedUrlError } from './guard.js';
@@ -1215,6 +1217,12 @@ async function ensureModules(env) {
        id INTEGER PRIMARY KEY AUTOINCREMENT, op TEXT NOT NULL, source_id INTEGER, payload TEXT, at TEXT, applied_at TEXT)`,
     // عدّاد قراءات D1 اليومي: صف واحد في اليوم، بيتكتب مرة كل دورة وما بيتقرأش كتير.
     `CREATE TABLE IF NOT EXISTS ops_meter (day TEXT PRIMARY KEY, rows_read INTEGER NOT NULL DEFAULT 0, updated_at TEXT)`,
+    // عدّاد كلاودفلير لكل قاعدة: صف لكل (يوم، قاعدة) + صف مجموع الحساب. rows_read بيتسيب
+    // NULL لما العدّاد ما يتقريش، عشان الغياب ما يتقريش كإنه صفر.
+    `CREATE TABLE IF NOT EXISTS read_budget_daily (
+       day TEXT NOT NULL, db TEXT NOT NULL, rows_read INTEGER, measured_at TEXT,
+       window_start TEXT, window_end TEXT, source TEXT, state TEXT, note TEXT,
+       PRIMARY KEY (day, db))`,
   ];
   await env.DB.batch(t.map((x) => env.DB.prepare(x)));
   try { await env.DB.prepare('ALTER TABLE posts ADD COLUMN deleted_at TEXT').run(); } catch (e) {}
@@ -2726,6 +2734,7 @@ export default {
       let ttl = 90;
       if (HEAVY.indexOf(u0.pathname) >= 0) ttl = 300;
       else if (u0.pathname === '/api/ops') ttl = 120;
+      else if (u0.pathname === '/api/ops/read-budget') ttl = 120;
       else if (u0.pathname === '/api/health') ttl = 60;
       hd.set('cache-control', 'public, max-age=' + ttl);
       hd.delete('x-d1-rows');
@@ -6734,7 +6743,20 @@ function composeMeta(request, url) {
         const insightLimits = rowsOf(2);
         stats.avg_seconds = last24.length ? Math.round(last24.reduce((x, y) => x + y, 0) / last24.length) : null;
         const queue = rowOf(3);
-        return json({ ok: true, stats, runs: parsed, tasks_open: open ? Number(open.n) || 0 : 0, daily, queue, insight_limits: insightLimits, read_budget: budget });
+        return json({ ok: true, stats, runs: parsed, tasks_open: open ? Number(open.n) || 0 : 0, daily, queue, insight_limits: insightLimits, read_budget: budget, account_budget: await readAccountBudget(env) });
+      }
+
+      // ===== سجل ميزانية القراءة من عدّاد كلاودفلير، يوم بيوم =====
+      if (path === '/api/ops/read-budget' && method === 'GET') {
+        const days = Math.min(Math.max(Number(url.searchParams.get('days') || 7) || 7, 1), 30);
+        const since = new Date(Date.now() - (days - 1) * 86400000).toISOString().slice(0, 10);
+        let rows = [];
+        try {
+          rows = await safeAll(env,
+            'SELECT day, db, rows_read, measured_at, window_start, window_end, source, state, note ' +
+            'FROM read_budget_daily WHERE day >= ? ORDER BY day DESC, db LIMIT 200', since);
+        } catch (_) { rows = []; }
+        return json({ ok: true, live: await readAccountBudget(env), days: rows });
       }
 
 
@@ -7392,6 +7414,18 @@ function composeMeta(request, url) {
     // كرون الخمس دقايق بيفرغ طلبات التشغيل اليدوي بس، ومش بيعمل دورة من نفسه.
     if (cron === '*/5 * * * *') {
       ctx.waitUntil(drainJobRequests(env).catch(() => {}));
+      return;
+    }
+    // كرون الساعة: قراءة واحدة من عدّاد كلاودفلير (مش من عدّاد العامل). بعد منتصف الليل UTC
+    // بناخد كمان يوم أمس كامل، عشان كل يوم يبقى له رقم نهائي مقيس بمدى ٢٤ ساعة.
+    if (cron === '0 * * * *') {
+      ctx.waitUntil((async () => {
+        const now = new Date();
+        await sampleReadBudget(env, now.getTime());
+        if (now.getUTCHours() === 0 && now.getUTCMinutes() < 15) {
+          await sampleFullDay(env, now.getTime() - 86400000, now.getTime());
+        }
+      })().catch((e) => console.error('read_budget_sample_failed: ' + String((e && e.message) || e).slice(0, 200))));
       return;
     }
     ctx.waitUntil(triggerMemoryIngest(env).catch((e) => console.error('memory ingest dispatch:', e.message)));
