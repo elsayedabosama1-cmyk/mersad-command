@@ -1017,6 +1017,9 @@ async function ensureIntelWarnings(env) {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     )`),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_topic_items_item ON intel_topic_items(item_id)'),
+    // عدّاد المواد لكل موضوع بيتحسب لكل صف في /api/intel/topics؛ الفهرس ده بيخلي العدّاد
+    // يقرا مدخلات الموضوع بس بدل مسح الجدول كله.
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS intel_topic_items_topic ON intel_topic_items(topic_id)'),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS early_warnings_status ON early_warnings(status,created_at)'),
     env.DB.prepare('CREATE INDEX IF NOT EXISTS warning_evidence_warning ON warning_evidence(warning_id)')
   ]);
@@ -1379,6 +1382,11 @@ async function ensureTrack(env) {
     `CREATE INDEX IF NOT EXISTS item_checks_scope_page ON item_checks (scope, page, ref, checked_at)`,
     `CREATE INDEX IF NOT EXISTS item_checks_scope_ref ON item_checks (scope, ref, checked_at)`,
     `CREATE INDEX IF NOT EXISTS news_items_source ON news_items (source_id, fetched_at)`,
+    // /api/forecast بيسأل لكل خيط: فيه تنبؤ مفتوح ولا لأ؟ من غير الفهرس ده السؤال بيمسح
+    // جدول forecasts كله لكل صف.
+    `CREATE INDEX IF NOT EXISTS forecasts_thread_status ON forecasts (thread_id, status)`,
+    // عدّاد «أخبار النهاردة» بيلف على مدى زمني، والفهرس ده بيخليه يقرا اليوم بس.
+    `CREATE INDEX IF NOT EXISTS news_items_fetched ON news_items (fetched_at)`,
     `CREATE TABLE IF NOT EXISTS check_latest (
        scope TEXT NOT NULL, ref TEXT NOT NULL, page TEXT, item_id INTEGER, platform TEXT,
        followers INTEGER, views INTEGER, reactions INTEGER, comments INTEGER, shares INTEGER,
@@ -1692,6 +1700,18 @@ async function ensureInsightSkip(env) {
   INSIGHT_ALT_READY = true;
 }
 
+// خريطة «آخر فحص» لكل مرجع. المصدر الافتراضي check_latest (صف واحد لكل ref) بدل مسح
+// item_checks لآخر يومين، والمسح القديم باقي كاحتياطي لو الجدول لسه مش موجود.
+async function lastCheckMap(env, scope) {
+  const has = await safeFirst(env, "SELECT name FROM sqlite_master WHERE type='table' AND name='check_latest'");
+  const rows = has
+    ? await safeAll(env, 'SELECT ref, checked_at AS at FROM check_latest WHERE scope = ?', scope)
+    : await safeAll(env, "SELECT ref, max(checked_at) AS at FROM item_checks WHERE scope = ? AND checked_at >= datetime('now','-2 days') GROUP BY ref", scope);
+  const map = {};
+  for (const r of rows) map[r.ref] = r.at;
+  return map;
+}
+
 async function runTrack(env, reason) {
   await ensureTrack(env);
   await ensureInsightSkip(env);
@@ -1725,9 +1745,7 @@ async function runTrack(env, reason) {
       failed++;
       notes.push('فيسبوك: ' + acct.reason);
     } else {
-      const lastPage = await safeAll(env, "SELECT ref, max(checked_at) AS at FROM item_checks WHERE scope = 'page' AND checked_at >= datetime('now','-2 days') GROUP BY ref");
-      const seen = {};
-      for (const r of lastPage) seen[r.ref] = r.at;
+      const seen = await lastCheckMap(env, 'page');
       for (const p of acct.pages) {
         // parseTs بتفهم الشكلين (ISO بـZ أو مسافة)؛ الطريقة القديمة كانت بتطلع NaN على ISO فتلغي قاعدة الـ٥٠ دقيقة
         const at = seen[p.id] ? (parseTs(seen[p.id]) || 0) : 0;
@@ -1753,9 +1771,7 @@ async function runTrack(env, reason) {
         "SELECT p.id, p.external_id, p.item_id, p.published_at, d.name AS page_name FROM posts p LEFT JOIN destinations d ON d.id = p.destination_id WHERE p.external_id IS NOT NULL AND p.deleted_at IS NULL AND p.published_at >= datetime('now','-14 days') ORDER BY p.published_at DESC LIMIT ?", POSTS_PER_RUN);
       // توفير في الكتابة: المنشور اللي اتفحص في آخر ٥٠ دقيقة ما بيتفحصش تاني في نفس الدورة،
       // لأن أرقامه مش بتتغير في نص ساعة، وكل صف فحص بيتحسب على حصة الكتابة اليومية.
-      const lastPost = await safeAll(env, "SELECT ref, max(checked_at) AS at FROM item_checks WHERE scope = 'post' AND checked_at >= datetime('now','-2 days') GROUP BY ref");
-      const seenPost = {};
-      for (const r of lastPost) seenPost[r.ref] = r.at;
+      const seenPost = await lastCheckMap(env, 'post');
       for (const po of posts) {
         const pid = String(po.external_id || '');
         const pat = seenPost[pid] ? (parseTs(seenPost[pid]) || 0) : 0;
@@ -2595,7 +2611,10 @@ async function drainJobRequests(env) {
   return { drained: true, waitS, runS, ok };
 }
 
-async function runAllJobs(env, reason) {
+async function runAllJobs(env, reason, opts = {}) {
+  // المراحل التقيلة (تجميع الخيوط + التنبؤ + التقييم) مش لازم تشتغل كل نص ساعة:
+  // الكرون بينداها على دورة من كل دورتين (كل ساعة). الرصد والأخبار تفضل كل نص ساعة.
+  const heavy = opts.heavy !== false;
   await ensureTrack(env);
   const last = await env.DB.prepare('SELECT id, started_at FROM track_runs ORDER BY id DESC LIMIT 1').first();
   if (last && last.started_at) {
@@ -2619,36 +2638,45 @@ async function runAllJobs(env, reason) {
   env2.skip = { posts: 0, prices: 0, threads: 0 };
   // نقيس كل مرحلة لوحدها عشان نعرف مين اللي بياكل حصة الكتابة.
   const wOf = () => meter._acc.writes;
+  // ونفس الحاجة للقراءة: صفوف D1 المقروءة في كل مرحلة، لأن دي اللي بتضرب السقف اليومي.
+  const rOf = () => meter._acc.rows;
   // بنقيس الوقت لكل مرحلة لوحدها، مش بس الكتابة.
   const ms = {};
   const tOf = (k, t) => { ms[k] = Date.now() - t; };
   const b0 = wOf();
+  const q0 = rOf();
   let t = Date.now();
   const track = await runTrack(env2, reason);
   tOf('track', t);
   const b1 = wOf();
+  const q1 = rOf();
   const sTrack = SUB.n;
   SUB.limit = SUBREQ_CAP - SUBREQ_RESERVE;
   t = Date.now();
   const news = await runNews(env2);
   tOf('news', t);
   const b2 = wOf();
+  const q2 = rOf();
   const sNews = SUB.n;
   SUB.limit = SUBREQ_CAP;
   t = Date.now();
-  const clusters = await runClusters(env2);
+  const clusters = heavy ? await runClusters(env2) : { skipped_heavy: true };
   tOf('clusters', t);
   const b3 = wOf();
+  const q3 = rOf();
   t = Date.now();
-  const forecasts = await runForecasts(env2, 2);
+  const forecasts = heavy ? await runForecasts(env2, 2) : { skipped_heavy: true };
   tOf('forecasts', t);
   const b4 = wOf();
+  const q4 = rOf();
   t = Date.now();
-  const scoring = await runForecastScore(env2, 5);
+  const scoring = heavy ? await runForecastScore(env2, 5) : { skipped_heavy: true };
   tOf('scoring', t);
   const b5 = wOf();
+  const q5 = rOf();
   const sAll = SUB.n;
   const parts = { track: b1 - b0, news: b2 - b1, clusters: b3 - b2, forecasts: b4 - b3, scoring: b5 - b4 };
+  const rparts = { track: q1 - q0, news: q2 - q1, clusters: q3 - q2, forecasts: q4 - q3, scoring: q5 - q4 };
   // نسجّل المقاس على صف الدورة نفسه عشان يبان من غير أدوات Cloudflare.
   try {
     // الصف بتاع الدورة دي تحديداً: لو فيه دورة تانية بدأت في نفس الوقت، «الأحدث» ممكن يكون بتاعها.
@@ -2662,6 +2690,8 @@ async function runAllJobs(env, reason) {
         ' saved_rows=' + saved + ' before_rows=' + (meter._acc.writes + saved) +
         ' w_track=' + parts.track + ' w_news=' + parts.news + ' w_clusters=' + parts.clusters +
         ' w_forecasts=' + parts.forecasts + ' w_scoring=' + parts.scoring +
+        ' r_track=' + rparts.track + ' r_news=' + rparts.news + ' r_clusters=' + rparts.clusters +
+        ' r_forecasts=' + rparts.forecasts + ' r_scoring=' + rparts.scoring + ' heavy=' + (heavy ? 1 : 0) +
         ' ms_track=' + ms.track + ' ms_news=' + ms.news + ' ms_clusters=' + ms.clusters +
         ' ms_forecasts=' + ms.forecasts + ' ms_scoring=' + ms.scoring + ' ms_total=' + (ms.track + ms.news + ms.clusters + ms.forecasts + ms.scoring) +
         ' news_ok=' + ((news && news.ok) || 0) + ' news_failed=' + ((news && news.failed) || 0) +
@@ -2676,7 +2706,7 @@ async function runAllJobs(env, reason) {
   } catch (_) { /* لو القياس فشل مش هنوقف الدورة */ }
   // عدّاد قراءات اليوم: بنسجل اللي الدورة قرأته فعلاً (مرة واحدة في نهاية الدورة).
   try { await addReadRows(env, meter._acc.rows, { force: true }); } catch (_) { /* العدّاد مش هيوقف الدورة */ }
-  return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries, reads: meter._acc.rows, skip: env2.skip, parts, ms, run_id: (track && track.run_id) || null };
+  return { track, news, clusters, forecasts, scoring, writes: meter._acc.writes, queries: meter._acc.queries, reads: meter._acc.rows, rparts, heavy, skip: env2.skip, parts, ms, run_id: (track && track.run_id) || null };
 }
 
 export default {
@@ -4183,7 +4213,9 @@ export default {
         const counts = await env.DB.prepare(
           'SELECT (SELECT count(*) FROM intake) AS intake, (SELECT count(*) FROM claims) AS claims'
         ).first();
-        const { results } = await env.DB.prepare(
+        // آخر فحص لكل مادة من check_latest (صف لكل ref) بدل تجميع item_checks كله في كل نداء.
+        // لو الجدول لسه مش موجود في القاعدة، بنرجع للاستعلام القديم بدل ما النداء يفشل.
+        const radarSql = (fromCheckLatest) =>
           `SELECT i.id, i.item_id, i.platform, i.state, i.publisher, i.title, i.published_at, i.url,
                   i.fetched_at, i.track_state, i.track_reason, i.material_kind, i.track_due_at, i.track_owner,
                   i.source_audio_at, i.audio_reused,
@@ -4193,9 +4225,14 @@ export default {
              LEFT JOIN (SELECT c2.item_id AS item_id, count(*) AS n
                           FROM claim_evidence ev JOIN claims c2 ON c2.id = ev.claim_id
                          GROUP BY c2.item_id) e ON e.item_id = i.item_id
-             LEFT JOIN (SELECT item_id, max(checked_at) AS last_check FROM item_checks GROUP BY item_id) k ON k.item_id = i.item_id
-            ORDER BY i.id DESC LIMIT 100`
-        ).all();
+             LEFT JOIN (SELECT item_id, max(checked_at) AS last_check FROM ${fromCheckLatest ? 'check_latest' : 'item_checks'} WHERE item_id IS NOT NULL GROUP BY item_id) k ON k.item_id = i.item_id
+            ORDER BY i.id DESC LIMIT 100`;
+        let results;
+        try {
+          results = (await env.DB.prepare(radarSql(true)).all()).results;
+        } catch (_) {
+          results = (await env.DB.prepare(radarSql(false)).all()).results;
+        }
         return json({ counts, items: results });
       }
 
@@ -7432,7 +7469,7 @@ function composeMeta(request, url) {
     // الكرون الدوري: الفحص من العامل نفسه، من غير أي caller خارجي.
     ctx.waitUntil(
       (async () => { await ensureTrack(env).catch(() => {}); await ensureCheckLatest(env).catch(() => {}); await ensureDailySnapshots(env).catch(() => {}); })()
-        .then(() => runAllJobs(env, 'cron:' + cron))
+        .then(() => runAllJobs(env, 'cron:' + cron, { heavy: new Date().getUTCMinutes() < 30 }))
         .then((out) => { ctx.waitUntil(writeHealthSnapshot(env, { at: now(), db_ok: true, run_id: (out && out.run_id) || null }).catch(() => {})); })
         .catch((e) => {
           // أثر للفشل في اللوج دايمًا، حتى لو الكتابة نفسها فاشلة.
