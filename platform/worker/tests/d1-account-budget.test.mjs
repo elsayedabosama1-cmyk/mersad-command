@@ -135,8 +135,12 @@ check('sumGroups بيجمع الحساب وكل قاعدة', JSON.stringify(sumG
 const src = readFileSync(new URL('../src/index.js', import.meta.url), 'utf8');
 const toml = readFileSync(new URL('../wrangler.toml', import.meta.url), 'utf8');
 check('جدول read_budget_daily في التهيئة', /CREATE TABLE IF NOT EXISTS read_budget_daily/.test(src));
-check('كرون الساعة موجود في wrangler', /crons = \[[^\]]*"0 \* \* \* \*"/.test(toml), toml.match(/crons = .*/));
-check('كرون الساعة بيروح للعدّاد مش للدورة', /cron === '0 \* \* \* \*'/.test(src) && /sampleReadBudget\(env, now\.getTime\(\)\)/.test(src));
+// سقف الحساب المجاني ٥ كرونات (code 10072): أي كرون سادس بيفشّل النشر كله.
+const cronLine = (toml.match(/crons = \[[^\]]*\]/) || [''])[0];
+check('مفيش كرون سادس (حد الحساب ٥)', !/"0 \* \* \* \*"/.test(cronLine) && (cronLine.match(/\*/g) || []).length >= 2, cronLine);
+check('العينة بتتاخد من كرون النص ساعة نفسه', /cron === '\*\/30 \* \* \* \*'/.test(src) && /getUTCMinutes\(\) >= 30/.test(src) && /sampleReadBudget\(env, now\.getTime\(\)\)/.test(src));
+check('العينة مرة في الساعة بس', /if \(now\.getUTCMinutes\(\) >= 30\) return;/.test(src));
+check('يوم أمس الكامل بعد منتصف الليل', /getUTCHours\(\) === 0\) await sampleFullDay/.test(src));
 check('/api/ops بيرجّع account_budget', /account_budget: await readAccountBudget\(env\)/.test(src));
 check('فيه مسار سجل بالأيام', /'\/api\/ops\/read-budget'/.test(src));
 

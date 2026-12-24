@@ -7416,17 +7416,17 @@ function composeMeta(request, url) {
       ctx.waitUntil(drainJobRequests(env).catch(() => {}));
       return;
     }
-    // كرون الساعة: قراءة واحدة من عدّاد كلاودفلير (مش من عدّاد العامل). بعد منتصف الليل UTC
-    // بناخد كمان يوم أمس كامل، عشان كل يوم يبقى له رقم نهائي مقيس بمدى ٢٤ ساعة.
-    if (cron === '0 * * * *') {
+    // عينة عدّاد كلاودفلير: كرون مستقل مستحيل — الحساب المجاني سقفه ٥ كرونات للحساب كله
+    // (code 10072)، وأي كرون سادس بيفشّل النشر كله عند خطوة الجداول. فالعينة بتتاخد من
+    // كرون النص ساعة نفسه، مرة واحدة في الساعة (أول نص ساعة). بعد منتصف الليل UTC بناخد
+    // كمان يوم أمس كامل، عشان كل يوم يبقى له رقم نهائي مقيس بمدى ٢٤ ساعة.
+    if (cron === '*/30 * * * *') {
       ctx.waitUntil((async () => {
         const now = new Date();
+        if (now.getUTCMinutes() >= 30) return;
         await sampleReadBudget(env, now.getTime());
-        if (now.getUTCHours() === 0 && now.getUTCMinutes() < 15) {
-          await sampleFullDay(env, now.getTime() - 86400000, now.getTime());
-        }
+        if (now.getUTCHours() === 0) await sampleFullDay(env, now.getTime() - 86400000, now.getTime());
       })().catch((e) => console.error('read_budget_sample_failed: ' + String((e && e.message) || e).slice(0, 200))));
-      return;
     }
     ctx.waitUntil(triggerMemoryIngest(env).catch((e) => console.error('memory ingest dispatch:', e.message)));
     // الكرون الدوري: الفحص من العامل نفسه، من غير أي caller خارجي.
