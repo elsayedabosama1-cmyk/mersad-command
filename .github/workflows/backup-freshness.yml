@@ -1,0 +1,36 @@
+name: backup freshness (36h)
+# تنبيه لو عدّى ٣٦ ساعة من غير نسخة احتياطية ناجحة.
+# بيفشل بصوت عالي بدل ما يعدّي أخضر — عشان الغياب ما يبقاش صامت.
+on:
+  schedule:
+    - cron: '15 * * * *'   # كل ساعة
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  freshness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: 'آخر نسخة ناجحة'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          API="https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/backup-d1.yml/runs"
+          curl -sS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$API?status=success&per_page=1" -o last.json
+          count=$(jq '.workflow_runs | length' last.json)
+          if [ "$count" -eq 0 ]; then
+            echo "::error::مفيش أي تشغيل ناجح لـbackup-d1 — مفيش نسخة احتياطية خالص"
+            exit 1
+          fi
+          created=$(jq -r '.workflow_runs[0].created_at' last.json)
+          number=$(jq -r '.workflow_runs[0].run_number' last.json)
+          age_h=$(( ( $(date -u +%s) - $(date -u -d "$created" +%s) ) / 3600 ))
+          echo "آخر نسخة ناجحة: #$number في $created (عمرها ${age_h} ساعة)"
+          if [ "$age_h" -ge 36 ]; then
+            echo "::error::عدّى ${age_h} ساعة من غير نسخة احتياطية ناجحة (الحد ٣٦) — آخر نسخة #$number في $created"
+            exit 1
+          fi
