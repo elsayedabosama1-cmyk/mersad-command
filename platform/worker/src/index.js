@@ -3040,39 +3040,39 @@ export default {
           return limited;
         }
         const buildYt = async () => {
-          const key = await getSetting(env, 'youtube_key');
-          if (!key) throw new Error('no_key');
-          const api = async (p2, params) => {
-            const q = new URLSearchParams(Object.assign({ key }, params)).toString();
-            const r = await fetch('https://www.googleapis.com/youtube/v3/' + p2 + '?' + q);
-            const j = await r.json().catch(() => ({}));
-            if (!r.ok || j.error) throw new Error(p2 + ': ' + ((j.error && j.error.message) || ('HTTP ' + r.status)));
-            return j;
-          };
-          const ch = await api('channels', { part: 'snippet,statistics,contentDetails', id: YT_CHANNEL_ID });
-          const item = (ch.items || [])[0];
-          if (!item) throw new Error('channel not found');
-          const uploads = item.contentDetails && item.contentDetails.relatedPlaylists && item.contentDetails.relatedPlaylists.uploads;
-          const pl = await api('playlistItems', { part: 'snippet,contentDetails', playlistId: uploads, maxResults: '50' });
-          const videos = (pl.items || []).map((v) => {
-            const vid = v.contentDetails && v.contentDetails.videoId;
+          // خلاصة القناة بقت من فيد videos.json اللي GitHub Actions بيحدّثه كل ٦ ساعات
+          // من فيد القناة نفسه. السبب: مفتاح YouTube Data API اتشال (app_settings.youtube_key
+          // فاضي)، فالمسار كان بيرجع لقطة ١٩ ديسمبر القديمة كل مرة. الفيد ده من غير أي مفتاح.
+          const feedUrl = 'https://elsayedabosama3.github.io/mirsad-news/data/videos.json';
+          const r = await fetch(feedUrl, { headers: { accept: 'application/json' }, cf: { cacheTtl: 600, cacheEverything: true } });
+          if (!r.ok) throw new Error('feed HTTP ' + r.status);
+          const j = await r.json().catch(() => ({}));
+          const list = Array.isArray(j.videos) ? j.videos : [];
+          const videos = list.map((v) => {
+            const id = v && v.id ? String(v.id) : null;
+            const at = v && v.at ? Number(v.at) : 0;
             return {
-              id: vid || null,
-              title: (v.snippet && v.snippet.title) || '',
-              published_at: (v.snippet && v.snippet.publishedAt) || '',
-              url: vid ? 'https://www.youtube.com/watch?v=' + vid : '',
+              id,
+              title: (v && (v.t || v.title)) || '',
+              published_at: at ? new Date(at).toISOString() : '',
+              url: id ? 'https://www.youtube.com/watch?v=' + id : '',
             };
           }).filter((v) => v.id);
-          const st = item.statistics || {};
+          if (!videos.length) throw new Error('feed empty');
+          // الفيد فيه أسماء وعناوين بس، مفيش أرقام مشتركين/مشاهدات. بنحتفظ بآخر أرقام
+          // معروفة من اللقطة المحفوظة بدل ما نعرض صفر، وبنحدّث عدد الفيديوهات بالعدد الحقيقي.
+          const prevRow = await env.DB.prepare("SELECT value FROM app_settings WHERE key = 'youtube_json'").first().catch(() => null);
+          let prevCh = {};
+          try { const pv = prevRow && prevRow.value ? JSON.parse(prevRow.value) : null; prevCh = (pv && pv.channel) || {}; } catch (_) { prevCh = {}; }
           return {
-            ok: true, generated_at: now(), source: 'YouTube Data API v3',
+            ok: true, generated_at: now(), source: 'mirsad-news videos.json',
             channel: {
-              id: YT_CHANNEL_ID,
-              title: (item.snippet && item.snippet.title) || 'مرصد',
-              url: 'https://www.youtube.com/channel/' + YT_CHANNEL_ID,
-              subscribers: Number(st.subscriberCount) || 0,
-              views: Number(st.viewCount) || 0,
-              video_count: Number(st.videoCount) || 0,
+              id: prevCh.id || YT_CHANNEL_ID,
+              title: (j.channel && String(j.channel)) || prevCh.title || 'مرصد',
+              url: (j.url && String(j.url)) || prevCh.url || ('https://www.youtube.com/channel/' + YT_CHANNEL_ID),
+              subscribers: Number(prevCh.subscribers) || 0,
+              views: Number(prevCh.views) || 0,
+              video_count: videos.length,
             },
             count: videos.length, videos,
           };
