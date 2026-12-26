@@ -418,6 +418,94 @@ async function snapshotDaily(env) {
   await env.DB.prepare(
     `INSERT INTO check_daily (day, scope, ref, page, followers, views, reactions, comments, shares, taken_at)
      SELECT date('now'), scope, ref, page, followers, views, reactions, comments, shares, checked_at FROM check_latest`).run();
+  try { await refreshStatCache(env); } catch (_) { }
+}
+
+// أرقام الشاشات: تتعدّ مرة كل دورة وتتخزن في صف واحد لكل عدّاد، زي check_latest بالظبط.
+// قبل كده كل فتح صفحة كان بيعيد count(*) على جداول كاملة (intel_comments وحدها ١٩٧٤ صف،
+// وnews_items ٢٦ ألف صف)، والقراءات دي هي اللي وصلت الحساب لحد الـ٥ مليون في ساعة واحدة.
+var STAT_CACHE_READY = false;
+var STAT_CACHE_KEYS = [
+  ['items', 'SELECT count(*) AS n FROM content_items'],
+  ['sources', 'SELECT count(*) AS n FROM sources'],
+  ['sources_on', 'SELECT count(*) AS n FROM sources WHERE active = 1'],
+  ['claims', 'SELECT count(*) AS n FROM claims'],
+  ['intake', 'SELECT count(*) AS n FROM intake'],
+  ['rights', 'SELECT count(*) AS n FROM rights'],
+  ['comments', 'SELECT count(*) AS n FROM intel_comments'],
+  ['tasks', "SELECT count(*) AS n FROM tasks WHERE status = 'open'"]
+];
+async function ensureStatCache(env) {
+  if (STAT_CACHE_READY) return;
+  try {
+    await env.DB.prepare('CREATE TABLE IF NOT EXISTS stat_cache (key TEXT PRIMARY KEY, n INTEGER NOT NULL, computed_at TEXT NOT NULL)').run();
+    STAT_CACHE_READY = true;
+  } catch (_) { }
+}
+// بيعيد حساب كل العدّادات ويكتبها في صف واحد لكل واحد. لو أي عدّاد فشل، بيسيب النسخة القديمة
+// زي ما هي بدل ما يكتب أصفار كاذبة.
+async function refreshStatCache(env) {
+  await ensureStatCache(env);
+  const at = now();
+  const vals = [];
+  for (let i = 0; i < STAT_CACHE_KEYS.length; i++) {
+    const k = STAT_CACHE_KEYS[i];
+    try {
+      const row = await env.DB.prepare(k[1]).first();
+      vals.push([k[0], Number(row && row.n) || 0, at]);
+    } catch (e) {
+      console.error('stat_cache_count_failed: ' + k[0] + ' ' + String(e && e.message || e).slice(0, 120));
+      return;
+    }
+  }
+  try {
+    await env.DB.batch(vals.map(function (v) {
+      return env.DB.prepare('INSERT OR REPLACE INTO stat_cache (key, n, computed_at) VALUES (?, ?, ?)').bind(v[0], v[1], v[2]);
+    }));
+  } catch (e) {
+    console.error('stat_cache_write_failed: ' + String(e && e.message || e).slice(0, 200));
+  }
+  // أرقام الأخبار: تمريرة واحدة على news_items بدل أربع، ومرة في الساعة بالكتير عشان الدورة
+  // نفسها ما تبقاش بتدفع ٢٦ ألف صف كل نص ساعة.
+  try {
+    const last = await env.DB.prepare("SELECT computed_at FROM stat_cache WHERE key = 'news_items'").first();
+    const stale = !last || !(Date.parse(last.computed_at) > Date.now() - 3600 * 1000);
+    if (stale) {
+      const c = await env.DB.prepare(
+        `SELECT COALESCE(sum(CASE WHEN excluded IS NULL THEN 1 ELSE 0 END), 0) AS news_items,
+                COALESCE(sum(CASE WHEN excluded IS NULL AND fetched_at >= datetime('now','-1 day') THEN 1 ELSE 0 END), 0) AS news_today,
+                COALESCE(sum(CASE WHEN excluded IS NOT NULL THEN 1 ELSE 0 END), 0) AS news_excluded,
+                COALESCE(sum(CASE WHEN excluded IS NULL AND body IS NOT NULL AND length(body) > 40 THEN 1 ELSE 0 END), 0) AS news_with_body
+           FROM news_items`).first();
+      const small = await env.DB.prepare(
+        "SELECT (SELECT count(*) FROM threads) AS threads, (SELECT count(*) FROM news_sources WHERE last_error IS NULL) AS sources_ok, (SELECT count(*) FROM news_sources WHERE last_error IS NOT NULL) AS sources_bad").first();
+      if (c && small) {
+        const rows = [['news_items', c.news_items], ['news_today', c.news_today], ['news_excluded', c.news_excluded],
+                      ['news_with_body', c.news_with_body], ['threads', small.threads],
+                      ['sources_ok', small.sources_ok], ['sources_bad', small.sources_bad]];
+        await env.DB.batch(rows.map(function (r) {
+          return env.DB.prepare('INSERT OR REPLACE INTO stat_cache (key, n, computed_at) VALUES (?, ?, ?)').bind(r[0], Number(r[1]) || 0, at);
+        }));
+      }
+    }
+  } catch (e) {
+    console.error('stat_cache_news_failed: ' + String(e && e.message || e).slice(0, 200));
+  }
+}
+// بترجع null لو الكاش لسه ما اتعملهوش ولا صف واحد، عشان المسار يرجع للاستعلام القديم بدل ما يعرض صفر غلط.
+async function readStatCache(env) {
+  await ensureStatCache(env);
+  try {
+    const r = await env.DB.prepare('SELECT key, n, computed_at FROM stat_cache').all();
+    const rows = (r && r.results) || [];
+    if (!rows.length) return null;
+    const out = {};
+    for (const x of rows) {
+      out[x.key] = Number(x.n) || 0;
+      if (!out.stats_at || String(x.computed_at) > out.stats_at) out.stats_at = String(x.computed_at);
+    }
+    return out;
+  } catch (_) { return null; }
 }
 
 // إعدادات متغيّرة (زي مفتاح يوتيوب) — من متغيّرات العامل لو موجودة، وإلا من الجدول.
@@ -5774,7 +5862,8 @@ function composeMeta(request, url) {
         await ensureModules(env);
         const one = async (sql, ...a) => await env.DB.prepare(sql).bind(...a).first();
         const all = async (sql, ...a) => (await env.DB.prepare(sql).bind(...a).all()).results;
-        const stats = await one(`SELECT
+        const cachedStats = await readStatCache(env);
+        const stats = cachedStats || await one(`SELECT
             (SELECT count(*) FROM content_items) AS items,
             (SELECT count(*) FROM sources) AS sources,
             (SELECT count(*) FROM sources WHERE active = 1) AS sources_on,
@@ -7243,8 +7332,24 @@ function composeMeta(request, url) {
         // الأرقام كانت بتتحسب بست قراءات كاملة لجدول الأخبار في كل نداء. قراءة واحدة بتمريرة واحدة،
         // ولو حصل أي خطأ في الصيغة بنرجع للاستعلام القديم بدل ما الصفحة تقع.
         let counts = null;
+        // أرقام دي كانت بتعدّ news_items (٢٦ ألف صف) في كل فتح صفحة. بقت صفوف صغيرة في stat_cache
+        // بتتحدّث مرة كل دورة (والأرقام الكبيرة مرة في الساعة)، واللي جانبها وقت آخر تحديث.
+        const cachedNews = await readStatCache(env);
+        if (cachedNews && cachedNews.news_items != null) {
+          counts = {
+            items: cachedNews.news_items,
+            today: cachedNews.news_today,
+            excluded: cachedNews.news_excluded,
+            with_body: cachedNews.news_with_body,
+            threads: cachedNews.threads,
+            sources_ok: cachedNews.sources_ok,
+            sources_bad: cachedNews.sources_bad,
+            body_pct: Math.round((1000 * Number(cachedNews.news_with_body || 0)) / Math.max(1, Number(cachedNews.news_items || 0))) / 10,
+            counts_at: cachedNews.stats_at || null
+          };
+        }
         try {
-          counts = await env.DB.prepare(
+          if (!counts) counts = await env.DB.prepare(
             `SELECT COALESCE(sum(CASE WHEN excluded IS NULL THEN 1 ELSE 0 END), 0) AS items,
                     COALESCE(sum(CASE WHEN excluded IS NULL AND fetched_at >= datetime('now','-1 day') THEN 1 ELSE 0 END), 0) AS today,
                     COALESCE(sum(CASE WHEN excluded IS NOT NULL THEN 1 ELSE 0 END), 0) AS excluded,
